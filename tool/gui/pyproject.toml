@@ -13,7 +13,7 @@ dependencies = [
   # Cap below 6.12: shiboken6 6.12.0 introduces a GC/refcount segfault during
   # dialog teardown in Python 3.11/3.12 (see test_ai_generator_dialog /
   # test_node_edit_dialog / test_guide_editor_and_preview).
-  "PySide6>=6.5,<6.12",
+  "PySide6>=6.5,<6.13",
   "PyPDF2>=3.0",
   "python-docx>=1.1",
   "keyring>=24.0",
