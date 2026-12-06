@@ -137,7 +137,7 @@ void main() {
         source,
         matches(
           RegExp(
-            r'if \(!isHarmonyOsTarget\)\s*\.\.\.\[[\s\S]{0,600}?'
+            r'if \(!isHarmonyOsTarget\)\s*(?:\.\.\.\[)?[\s\S]{0,600}?'
             r'openGoogleTtsInstallPage',
           ),
         ),

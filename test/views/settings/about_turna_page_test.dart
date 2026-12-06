@@ -29,12 +29,23 @@ void main() {
 - 一条
 ''';
 
+  const minimalSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"></svg>';
+
   Future<ByteData?> assetsHandler(ByteData? message) async {
     final key = message == null
         ? ''
-        : utf8.decode(message.buffer.asUint8List());
+        : utf8.decode(
+            message.buffer.asUint8List(
+              message.offsetInBytes,
+              message.lengthInBytes,
+            ),
+          );
     if (key.endsWith('changelog.md')) {
       return ByteData.sublistView(utf8.encode(minimalChangelog));
+    }
+    if (key.endsWith('.svg')) {
+      return ByteData.sublistView(utf8.encode(minimalSvg));
     }
     return null;
   }

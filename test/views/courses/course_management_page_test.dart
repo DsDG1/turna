@@ -133,12 +133,23 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(tester.takeException(), isNull);
+    final scrollable = find.byType(Scrollable).first;
+    await tester.scrollUntilVisible(
+      find.text(AppStrings.courseManagementImportTitle),
+      200,
+      scrollable: scrollable,
+    );
     expect(find.text(AppStrings.courseManagementImportTitle), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text(AppStrings.courseManagementImportPackTitle),
+      200,
+      scrollable: scrollable,
+    );
     expect(
       find.text(AppStrings.courseManagementImportPackTitle),
       findsOneWidget,
     );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('renders catalog with meta info and the import entry card', (

@@ -46,11 +46,29 @@ void main() {
 ---
 ''';
 
+  const minimalSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"></svg>';
+
+  String decodeAssetKey(ByteData? message) {
+    if (message == null) return '';
+    return utf8.decode(
+      message.buffer.asUint8List(message.offsetInBytes, message.lengthInBytes),
+    );
+  }
+
   Future<ByteData?> okHandler(ByteData? message) async {
+    final key = decodeAssetKey(message);
+    if (key.endsWith('.svg')) {
+      return ByteData.sublistView(utf8.encode(minimalSvg));
+    }
     return ByteData.sublistView(utf8.encode(fakeChangelog));
   }
 
   Future<ByteData?> failHandler(ByteData? message) async {
+    final key = decodeAssetKey(message);
+    if (key.endsWith('.svg')) {
+      return ByteData.sublistView(utf8.encode(minimalSvg));
+    }
     return null;
   }
 

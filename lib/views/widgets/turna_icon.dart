@@ -42,8 +42,7 @@ class TurnaIcon extends StatelessWidget {
       width: resolvedSize,
       height: resolvedSize,
       fit: BoxFit.contain,
-      excludeFromSemantics: semanticLabel == null,
-      semanticsLabel: semanticLabel,
+      excludeFromSemantics: true,
       colorFilter: ColorFilter.mode(resolvedColor, BlendMode.srcIn),
     );
 
