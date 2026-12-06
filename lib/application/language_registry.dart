@@ -12,10 +12,11 @@ class LanguageRegistry {
 
   static LanguageRegistry instance = LanguageRegistry._();
 
-  List<LanguageDescriptor> _languages = LanguageManifest.packedFallback;
+  List<LanguageDescriptor> _languages =
+      List.unmodifiable(LanguageManifest.packedFallback);
   bool _loaded = false;
 
-  List<LanguageDescriptor> get languages => List.unmodifiable(_languages);
+  List<LanguageDescriptor> get languages => _languages;
 
   String get defaultCode =>
       _languages.isEmpty ? LanguageCodes.turkish : _languages.first.code;
@@ -54,19 +55,20 @@ class LanguageRegistry {
   String assetDir(String code) => byCode(code).dir;
 
   Future<void> load({AssetBundle? bundle}) async {
-    _languages = await LanguageManifest.load(bundle: bundle);
+    if (_loaded && bundle == null) return;
+    _languages = List.unmodifiable(await LanguageManifest.load(bundle: bundle));
     _loaded = true;
   }
 
   @visibleForTesting
   void replaceForTest(List<LanguageDescriptor> languages) {
-    _languages = List.of(languages);
+    _languages = List.unmodifiable(languages);
     _loaded = true;
   }
 
   @visibleForTesting
   void resetForTest() {
-    _languages = LanguageManifest.packedFallback;
+    _languages = List.unmodifiable(LanguageManifest.packedFallback);
     _loaded = false;
   }
 }

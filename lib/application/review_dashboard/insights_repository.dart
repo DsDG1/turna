@@ -17,9 +17,13 @@ class InsightsQuery {
   final Set<MaturityBucket> maturity;
   final DueFilter due;
 
-  String cacheKey(int revision) =>
-      'insights:${range.name}:${source.id}:${type.name}:'
-      '${maturity.map((e) => e.name).join(',')}:${due.name}:$revision';
+  String cacheKey(int revision) {
+    final sortedMaturity = maturity.isEmpty
+        ? ''
+        : (maturity.map((e) => e.name).toList()..sort()).join(',');
+    return 'insights:${range.name}:${source.id}:${type.name}:'
+        '$sortedMaturity:${due.name}:$revision';
+  }
 }
 
 /// Revision-keyed insights cache with a generation guard. A slow old range
@@ -33,6 +37,7 @@ class InsightsRepository {
   final Future<ReviewProgressSnapshot> Function(ReviewProgressFilter) _loader;
   final ReviewDataRevision _revision;
   final Map<String, ReviewProgressSnapshot> _cache = {};
+  int _cachedRevision = -1;
   int _generation = 0;
   ReviewProgressSnapshot? _current;
 
@@ -42,7 +47,14 @@ class InsightsRepository {
   Future<ReviewProgressSnapshot> load(InsightsQuery query) async {
     final trace = Stopwatch()..start();
     final generation = ++_generation;
-    final key = query.cacheKey(_revision.value);
+    final rev = _revision.value;
+    // Drop stale snapshots from earlier revisions so _cache never leaks
+    // unbounded memory across reviews.
+    if (_cachedRevision != rev) {
+      _cache.clear();
+      _cachedRevision = rev;
+    }
+    final key = query.cacheKey(rev);
     final cached = _cache[key];
     if (cached != null) {
       if (generation == _generation) _current = cached;

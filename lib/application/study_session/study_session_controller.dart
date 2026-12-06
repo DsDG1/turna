@@ -149,10 +149,7 @@ class StudySessionController extends ChangeNotifier {
 
   Future<void> revealAnswer() async {
     if (!canReveal) return;
-    _locked = true;
     phase = StudyCardPhase.revealingAnswer;
-    notifyListeners();
-    _locked = false;
     notifyListeners();
   }
 
@@ -166,11 +163,7 @@ class StudySessionController extends ChangeNotifier {
         phase != StudyCardPhase.collectingAnswer) {
       return;
     }
-    _locked = true;
     phase = StudyCardPhase.showingFeedback;
-    notifyListeners();
-    _locked = false;
-    notifyListeners();
     if (answerReceipt != null &&
         answerReceipt!.matches(
           cardKey: item.cardKey,
@@ -180,6 +173,7 @@ class StudySessionController extends ChangeNotifier {
       await submitRecall(objectiveRecallOutcome(correct: correct));
     } else {
       _pendingObjective = correct;
+      notifyListeners();
     }
   }
 

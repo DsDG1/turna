@@ -91,11 +91,18 @@ class CardFacts {
   bool get anyContainsImage =>
       values.any((v) => v.contains('<img') || v.contains('[image:'));
 
-  bool get anyContainsClozeMarker =>
-      values.any((v) => RegExp(r'\{\{c\d+::').hasMatch(v));
+  static final RegExp _clozeMarkerRe = RegExp(r'\{\{c\d+::');
+  static final RegExp _inlineHandlerRe =
+      RegExp(r'on[a-z]+\s*=', caseSensitive: false);
+  static final RegExp _complexHtmlRe = RegExp(
+    r'<(table|svg|audio|video|iframe|canvas|object|embed|form|input|button)\b',
+    caseSensitive: false,
+  );
 
-  double get clozeMarkerRate =>
-      rateOf((v) => RegExp(r'\{\{c\d+::').hasMatch(v));
+  bool get anyContainsClozeMarker =>
+      values.any((v) => _clozeMarkerRe.hasMatch(v));
+
+  double get clozeMarkerRate => rateOf((v) => _clozeMarkerRe.hasMatch(v));
 
   double get plainShortRate => rateOf(
         (v) => CardText.isPlainTextSample(v) && CardText.isShortAnswer(v),
@@ -108,19 +115,15 @@ class CardFacts {
   double get looksLikeOptionsRate =>
       rateOf((v) => EmbeddedOptionsParser.looksLikeEmbeddedOptions(v));
 
-  bool get anyContainsScript => values.any(
-        (v) =>
-            v.toLowerCase().contains('<script') ||
-            v.toLowerCase().contains('javascript:') ||
-            RegExp(r'on[a-z]+\s*=', caseSensitive: false).hasMatch(v),
-      );
+  bool get anyContainsScript => values.any((v) {
+        final lower = v.toLowerCase();
+        return lower.contains('<script') ||
+            lower.contains('javascript:') ||
+            _inlineHandlerRe.hasMatch(v);
+      });
 
-  bool get anyContainsComplexHtml => values.any(
-        (v) => RegExp(
-          r'<(table|svg|audio|video|iframe|canvas|object|embed|form|input|button)\b',
-          caseSensitive: false,
-        ).hasMatch(v),
-      );
+  bool get anyContainsComplexHtml =>
+      values.any((v) => v.contains('<') && _complexHtmlRe.hasMatch(v));
 
   /// Parse the first non-empty value as an option pool.
   List<String> parseOptionPool() {

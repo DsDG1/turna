@@ -79,6 +79,8 @@ const Map<String, String> _kNumberToWord = {
 /// French course and Latin-script imports); every other script's runes become
 /// separators, so a transcript in the wrong language tokenizes to nothing and
 /// scores zero rather than half-matching by accident.
+final RegExp _readAloudWhitespaceRe = RegExp(r'\s+');
+
 List<ReadAloudToken> _tokenize(String text) {
   final buf = StringBuffer();
   for (final rune in text.runes) {
@@ -86,7 +88,7 @@ List<ReadAloudToken> _tokenize(String text) {
   }
   return buf
       .toString()
-      .split(RegExp(r'\s+'))
+      .split(_readAloudWhitespaceRe)
       .where((w) => w.isNotEmpty)
       .map((w) => (raw: w, folded: _normalizeFolded(w)))
       .toList();

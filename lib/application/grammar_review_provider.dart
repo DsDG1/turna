@@ -30,19 +30,20 @@ class GrammarReviewProvider extends SrsQueueProvider {
         sourceId: 'grammar',
       );
 
+  int? _cachedTotalSeen;
+
   /// Force [id] into the due queue immediately (mistake → grammar cross-route).
   Future<void> markDueNow(String id) async {
     final current = state;
     final existing = current[id];
-    if (existing == null) {
-      current[id] = SrsWord.fresh(id).copyWith(
-        sourceKind: SrsSourceKind.grammar,
-        sourceId: 'grammar',
-      );
-    } else {
-      current[id] = existing.copyWith(dueAt: DateTime.now());
-    }
-    await persist(current);
+    final updated = existing == null
+        ? SrsWord.fresh(id).copyWith(
+            sourceKind: SrsSourceKind.grammar,
+            sourceId: 'grammar',
+          )
+        : existing.copyWith(dueAt: DateTime.now());
+    current[id] = updated;
+    await persistOne(current, updated);
   }
 
   void registerAll(Iterable<String> ids) => registerAllItems(
@@ -84,6 +85,13 @@ class GrammarReviewProvider extends SrsQueueProvider {
   List<SrsWord> getDueGrammarPoints([DateTime? now]) => getDueItems(now: now);
 
   int get dueCount => primaryDueCount;
-  int get totalSeen => state.values.where((w) => w.reps >= 1).length;
+  int get totalSeen =>
+      _cachedTotalSeen ??= state.values.where((w) => w.reps >= 1).length;
   int get totalRegistered => state.length;
+
+  @override
+  void invalidateDueCaches() {
+    super.invalidateDueCaches();
+    _cachedTotalSeen = null;
+  }
 }

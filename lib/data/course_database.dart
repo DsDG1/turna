@@ -366,6 +366,10 @@ class CourseDatabase extends _$CourseDatabase {
           await _ensureGemEconomyTables(m.database);
           await _ensureV2CourseTreeView(m.database);
           await _backfillReviewSourceIdentity(m.database);
+          await _ensurePerformanceIndexes(m.database);
+        },
+        beforeOpen: (details) async {
+          await _ensurePerformanceIndexes(this);
         },
         onUpgrade: (m, from, to) async {
           if (from > to) {
@@ -1385,5 +1389,37 @@ class CourseDatabase extends _$CourseDatabase {
         effects_state TEXT NOT NULL DEFAULT 'applied'
       )
     ''');
+  /// Secondary lookup/covering indexes for hot read paths (tree open, lesson
+  /// open, Anki v2 shell/lock queries, per-card review counts, SRS queues, gem
+  /// ledger). Idempotent via `IF NOT EXISTS` and guarded individually so
+  /// partial migration test fixtures stay unaffected.
+  static Future<void> _ensurePerformanceIndexes(
+    GeneratedDatabase database,
+  ) async {
+    const statements = <String>[
+      'CREATE INDEX IF NOT EXISTS idx_units_lang_section_order '
+          'ON units(language_code, section_id, sort_order, id)',
+      'CREATE INDEX IF NOT EXISTS idx_units_id ON units(id)',
+      'CREATE INDEX IF NOT EXISTS idx_lessons_lang_unit_order '
+          'ON lessons(language_code, unit_id, sort_order, id)',
+      'CREATE INDEX IF NOT EXISTS idx_lessons_id ON lessons(id)',
+      'CREATE INDEX IF NOT EXISTS idx_anki_intro_source_status_card '
+          'ON anki_card_introduction_states(source_id, status, card_id)',
+      'CREATE INDEX IF NOT EXISTS idx_review_events_card_time '
+          'ON review_events(card_id, reviewed_at)',
+      'CREATE INDEX IF NOT EXISTS idx_srs_states_lang_queue_reviewed '
+          'ON srs_states(language_code, queue, last_reviewed_at DESC)',
+      'CREATE INDEX IF NOT EXISTS idx_gem_ledger_status_item_reason_time '
+          'ON gem_ledger(status, item_id, reason, created_at)',
+      'CREATE INDEX IF NOT EXISTS idx_anki_tree_source_section_unit_lesson '
+          'ON anki_course_tree_view(source_id, section_id, unit_id, lesson_id, card_id)',
+    ];
+    for (final sql in statements) {
+      try {
+        await database.customStatement(sql);
+      } catch (_) {
+        // Best-effort index creation: partial schema test fixtures may omit a table.
+      }
+    }
   }
 }

@@ -163,31 +163,30 @@ class ReviewDashboardRepository {
       logger.w('ReviewDashboard: due totals failed', error: e, stackTrace: st);
     }
 
-    // ── Today's events: bounded query, never allEvents() ────────────────
+    // ── Today's events + 7-day activity + daily stats in parallel ─────────
     final languageCode = _srs.languageFilter;
-    final todayEvents = await _reviewDao.eventsBetween(
-      startOfToday,
-      now,
-      languageCode: languageCode,
-    );
+    final (todayEvents, activity, dailyStats) = await (
+      _reviewDao.eventsBetween(
+        startOfToday,
+        now,
+        languageCode: languageCode,
+      ),
+      _reviewDao.dailyActivityBetween(
+        startOfToday.subtract(const Duration(days: 6)),
+        startOfToday.add(const Duration(days: 1)),
+        languageCode: languageCode,
+      ),
+      _studyLog.readAllDailyStats(
+        languageCode: languageCode,
+      ),
+    ).wait;
     final reviewedToday = todayEvents.length;
     final correctToday = todayEvents.where((e) => e.recalled).length;
     final completedCards = todayEvents.map((e) => e.cardId).toSet().length;
 
-    // ── 7-day activity: fixed 7 aggregated points ───────────────────────
-    final activity = await _reviewDao.dailyActivityBetween(
-      startOfToday.subtract(const Duration(days: 6)),
-      startOfToday.add(const Duration(days: 1)),
-      languageCode: languageCode,
-    );
     final reviewedByDay = <DateTime, int>{
       for (final row in activity) row.localDay: row.reviewedCount,
     };
-
-    // ── Study-log daily stats: minutes / XP / accuracy / active days ────
-    final dailyStats = await _studyLog.readAllDailyStats(
-      languageCode: languageCode,
-    );
     final minutesByDay = <DateTime, int>{};
     DailyStudyStats? todayStats;
     for (final s in dailyStats.values) {

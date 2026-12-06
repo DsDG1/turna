@@ -30,7 +30,11 @@ class AppBuildInfo {
     return '$versionName (+$buildNumber)';
   }
 
-  static Future<AppBuildInfo> load() async {
+  static Future<AppBuildInfo>? _cachedLoad;
+
+  static Future<AppBuildInfo> load() => _cachedLoad ??= _loadOnce();
+
+  static Future<AppBuildInfo> _loadOnce() async {
     try {
       final info = await PackageInfo.fromPlatform();
       return AppBuildInfo(
@@ -39,7 +43,8 @@ class AppBuildInfo {
       );
     } catch (_) {
       // package_info unavailable (exotic platform / harness): unknown, not
-      // a guessed number.
+      // a guessed number. Clear cache so a later call can retry if needed.
+      _cachedLoad = null;
       return const AppBuildInfo(
         versionName: unknownVersion,
         buildNumber: '',

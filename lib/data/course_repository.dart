@@ -101,7 +101,10 @@ class CourseRepository implements ICourseRepository {
       );
     }
     final rows = await query.get();
-    return [for (final r in rows) _toGrammarPoint(r)];
+    if (rows.length < 64) {
+      return [for (final r in rows) _toGrammarPoint(r)];
+    }
+    return Isolate.run(() => [for (final r in rows) _toGrammarPoint(r)]);
   }
 
   /// A single grammar point by id, or `null` if unknown. Pass
@@ -132,7 +135,10 @@ class CourseRepository implements ICourseRepository {
       );
     }
     final rows = await query.get();
-    return [for (final r in rows) _toExpression(r)];
+    if (rows.length < 64) {
+      return [for (final r in rows) _toExpression(r)];
+    }
+    return Isolate.run(() => [for (final r in rows) _toExpression(r)]);
   }
 
   /// A single expression by id, or `null` if unknown. Pass [languageCode]
@@ -226,23 +232,22 @@ class CourseRepository implements ICourseRepository {
 
     final lessonsByUnit = <String, List<Lesson>>{};
     if (unitRows.isNotEmpty) {
-      // Join on sectionId — single bind parameter, scales past 999 lessons.
+      // Join on (languageCode, unitId) — matches composite index and scales past 999 lessons.
       final lessonQuery = database.select(database.lessons).join([
         innerJoin(
           database.units,
-          database.units.id.equalsExp(database.lessons.unitId),
+          database.units.languageCode.equalsExp(database.lessons.languageCode) &
+              database.units.id.equalsExp(database.lessons.unitId),
         ),
       ])
-        ..where(database.units.sectionId.equals(id))
+        ..where(database.units.languageCode.equals(scopedCode) &
+            database.units.sectionId.equals(id))
         ..orderBy([
           OrderingTerm(expression: database.units.sortOrder),
           OrderingTerm(expression: database.units.id),
           OrderingTerm(expression: database.lessons.sortOrder),
           OrderingTerm(expression: database.lessons.id),
         ]);
-      if (languageCode != null) {
-        lessonQuery.where(database.units.languageCode.equals(scopedCode));
-      }
 
       final joined = await lessonQuery.get();
       for (final row in joined) {
@@ -292,11 +297,12 @@ class CourseRepository implements ICourseRepository {
     if (row == null) {
       throw ArgumentError('Unknown lesson id: $id');
     }
+    // Always scope by row.languageCode so SQLite performs a composite PK
+    // point lookup instead of a full table scan of lesson_contents.
     final contentQuery = database.select(database.lessonContents)
-      ..where((t) => t.lessonId.equals(id));
-    if (languageCode != null) {
-      contentQuery.where((t) => t.languageCode.equals(row.languageCode));
-    }
+      ..where(
+        (t) => t.languageCode.equals(row.languageCode) & t.lessonId.equals(id),
+      );
     final contentRow = await contentQuery.getSingleOrNull();
     final contentJson = contentRow?.contentJson;
     // crash-hunt PR1: official projection lessons cap at 512KB of JSON —
@@ -554,9 +560,15 @@ class CourseRepository implements ICourseRepository {
             .map((l) => l.id)
             .get();
         if (lessonIds.isNotEmpty) {
-          await (database.delete(database.lessonContents)
-                ..where((t) => t.lessonId.isIn(lessonIds)))
-              .go();
+          const chunkSize = 500;
+          for (var i = 0; i < lessonIds.length; i += chunkSize) {
+            final end =
+                i + chunkSize > lessonIds.length ? lessonIds.length : i + chunkSize;
+            final chunk = lessonIds.sublist(i, end);
+            await (database.delete(database.lessonContents)
+                  ..where((t) => t.lessonId.isIn(chunk)))
+                .go();
+          }
         }
         await (database.delete(database.lessons)
               ..where((t) => t.unitId.isIn(unitIds)))
@@ -934,17 +946,18 @@ class CourseRepository implements ICourseRepository {
     required Map<String, dynamic> rawPayload,
     required String defaultLanguageCode,
   }) async {
-    final rows = await database.select(database.sections).get();
-    final nextOrder = rows.isEmpty
-        ? 0
-        : rows.map((r) => r.sortOrder).fold<int>(0, (a, b) => a > b ? a : b) +
-            1;
     final code = LanguageCodes.canonicalize(
       '${rawPayload['language'] ?? defaultLanguageCode}',
     );
     await _assertNoCrossLanguageIdCollision(section, code);
 
     await database.transaction(() async {
+      final maxRow = await (database.selectOnly(database.sections)
+            ..addColumns([database.sections.sortOrder.max()]))
+          .getSingle();
+      final maxOrder = maxRow.read(database.sections.sortOrder.max());
+      final nextOrder = maxOrder == null ? 0 : maxOrder + 1;
+
       await database.into(database.sections).insertOnConflictUpdate(
             db.SectionsCompanion(
               id: Value(section.id),
@@ -957,51 +970,59 @@ class CourseRepository implements ICourseRepository {
             ),
           );
 
-      for (var uOrder = 0; uOrder < section.units.length; uOrder++) {
-        final u = section.units[uOrder];
-        await database.into(database.units).insertOnConflictUpdate(
-              db.UnitsCompanion(
-                id: Value(u.id),
+      await database.batch((b) {
+        for (var uOrder = 0; uOrder < section.units.length; uOrder++) {
+          final u = section.units[uOrder];
+          b.insert(
+            database.units,
+            db.UnitsCompanion(
+              id: Value(u.id),
+              languageCode: Value(code),
+              sectionId: Value(section.id),
+              name: Value(u.name),
+              description: Value(u.description),
+              prerequisiteUnitIds: Value(jsonEncode(u.prerequisiteUnitIds)),
+              sortOrder: Value(uOrder),
+            ),
+            mode: InsertMode.insertOrReplace,
+          );
+          for (var lOrder = 0; lOrder < u.lessons.length; lOrder++) {
+            final l = u.lessons[lOrder];
+            b.insert(
+              database.lessons,
+              db.LessonsCompanion(
+                id: Value(l.id),
                 languageCode: Value(code),
-                sectionId: Value(section.id),
-                name: Value(u.name),
-                description: Value(u.description),
-                prerequisiteUnitIds: Value(jsonEncode(u.prerequisiteUnitIds)),
-                sortOrder: Value(uOrder),
-              ),
-            );
-        for (var lOrder = 0; lOrder < u.lessons.length; lOrder++) {
-          final l = u.lessons[lOrder];
-          await database.into(database.lessons).insertOnConflictUpdate(
-                db.LessonsCompanion(
-                  id: Value(l.id),
-                  languageCode: Value(code),
-                  unitId: Value(u.id),
-                  name: Value(l.name),
-                  description: Value(l.description),
-                  type: Value(l.type.name),
-                  template: Value(l.template.name),
-                  prerequisiteLessonIds:
-                      Value(jsonEncode(l.prerequisiteLessonIds)),
-                  subLessonSummaries: Value(
-                    SubLessonSummariesCodec.encode(
-                      SubLessonSummariesCodec.fromSubLessons(
-                        l.content.subLessons,
-                      ),
+                unitId: Value(u.id),
+                name: Value(l.name),
+                description: Value(l.description),
+                type: Value(l.type.name),
+                template: Value(l.template.name),
+                prerequisiteLessonIds:
+                    Value(jsonEncode(l.prerequisiteLessonIds)),
+                subLessonSummaries: Value(
+                  SubLessonSummariesCodec.encode(
+                    SubLessonSummariesCodec.fromSubLessons(
+                      l.content.subLessons,
                     ),
                   ),
-                  sortOrder: Value(lOrder),
                 ),
-              );
-          await database.into(database.lessonContents).insertOnConflictUpdate(
-                db.LessonContentsCompanion(
-                  lessonId: Value(l.id),
-                  languageCode: Value(code),
-                  contentJson: Value(jsonEncode(l.content.toJson())),
-                ),
-              );
+                sortOrder: Value(lOrder),
+              ),
+              mode: InsertMode.insertOrReplace,
+            );
+            b.insert(
+              database.lessonContents,
+              db.LessonContentsCompanion(
+                lessonId: Value(l.id),
+                languageCode: Value(code),
+                contentJson: Value(jsonEncode(l.content.toJson())),
+              ),
+              mode: InsertMode.insertOrReplace,
+            );
+          }
         }
-      }
+      });
 
       await _writeAiResources(rawPayload, code);
     });
@@ -1011,51 +1032,50 @@ class CourseRepository implements ICourseRepository {
     Section section,
     String code,
   ) async {
-    String? otherLanguageOf(List<String> rowLanguages) =>
-        rowLanguages.where((c) => c != code).firstOrNull;
-    void check(String table, String id, String? owner) {
-      if (owner != null) {
-        throw StateError(
-          'Cannot save AI course into language "$code": $table id "$id" is '
-          'already used by language "$owner" (ids must be unique across '
-          'languages — runtime lookups are by bare id).',
-        );
-      }
+    void fail(String table, String id, String owner) {
+      throw StateError(
+        'Cannot save AI course into language "$code": $table id "$id" is '
+        'already used by language "$owner" (ids must be unique across '
+        'languages — runtime lookups are by bare id).',
+      );
     }
 
-    check(
-      'section',
-      section.id,
-      otherLanguageOf(
-        await (database.select(database.sections)
-              ..where((t) => t.id.equals(section.id)))
-            .map((r) => r.languageCode)
-            .get(),
-      ),
-    );
-    for (final unit in section.units) {
-      check(
-        'unit',
-        unit.id,
-        otherLanguageOf(
-          await (database.select(database.units)
-                ..where((t) => t.id.equals(unit.id)))
-              .map((r) => r.languageCode)
-              .get(),
-        ),
+    final secHit = await (database.select(database.sections)
+          ..where((t) => t.id.equals(section.id) & t.languageCode.isNotValue(code))
+          ..limit(1))
+        .getSingleOrNull();
+    if (secHit != null) {
+      fail('section', section.id, secHit.languageCode);
+    }
+
+    final unitIds = [for (final u in section.units) u.id];
+    const chunkSize = 500;
+    for (var i = 0; i < unitIds.length; i += chunkSize) {
+      final chunk = unitIds.sublist(
+        i,
+        i + chunkSize > unitIds.length ? unitIds.length : i + chunkSize,
       );
-      for (final lesson in unit.lessons) {
-        check(
-          'lesson',
-          lesson.id,
-          otherLanguageOf(
-            await (database.select(database.lessons)
-                  ..where((t) => t.id.equals(lesson.id)))
-                .map((r) => r.languageCode)
-                .get(),
-          ),
-        );
-      }
+      final hit = await (database.select(database.units)
+            ..where((t) => t.id.isIn(chunk) & t.languageCode.isNotValue(code))
+            ..limit(1))
+          .getSingleOrNull();
+      if (hit != null) fail('unit', hit.id, hit.languageCode);
+    }
+
+    final lessonIds = [
+      for (final u in section.units)
+        for (final l in u.lessons) l.id,
+    ];
+    for (var i = 0; i < lessonIds.length; i += chunkSize) {
+      final chunk = lessonIds.sublist(
+        i,
+        i + chunkSize > lessonIds.length ? lessonIds.length : i + chunkSize,
+      );
+      final hit = await (database.select(database.lessons)
+            ..where((t) => t.id.isIn(chunk) & t.languageCode.isNotValue(code))
+            ..limit(1))
+          .getSingleOrNull();
+      if (hit != null) fail('lesson', hit.id, hit.languageCode);
     }
   }
 
@@ -1064,55 +1084,65 @@ class CourseRepository implements ICourseRepository {
     String code,
   ) async {
     final words = (parsed['words'] as List?) ?? const [];
-    for (final w in words) {
-      if (w is! Map) continue;
-      await database.into(database.vocabulary).insertOnConflictUpdate(
-            db.VocabularyCompanion(
-              id: Value(w['id']?.toString() ?? ''),
-              languageCode: Value(code),
-              term: Value(w['term']?.toString() ?? ''),
-              translation: Value(w['translation']?.toString() ?? ''),
-              pronunciation: Value(w['pronunciation']?.toString()),
-              audioAsset: Value(w['audioAsset']?.toString()),
-              tags: Value(jsonEncode(w['tags'] ?? const [])),
-            ),
-          );
-    }
     final exprs = (parsed['expressions'] as List?) ?? const [];
-    for (final e in exprs) {
-      if (e is! Map) continue;
-      await database.into(database.expressions).insertOnConflictUpdate(
-            db.ExpressionsCompanion(
-              id: Value(e['id']?.toString() ?? ''),
-              languageCode: Value(code),
-              term: Value(e['term']?.toString() ?? ''),
-              translation: Value(e['translation']?.toString() ?? ''),
-              pronunciation: Value(e['pronunciation']?.toString()),
-              audioAsset: Value(e['audioAsset']?.toString()),
-              tags: Value(jsonEncode(e['tags'] ?? const [])),
-            ),
-          );
-    }
     final gps = (parsed['grammarPoints'] as List?) ?? const [];
-    for (final g in gps) {
-      if (g is! Map) continue;
-      await database.into(database.grammarPoints).insertOnConflictUpdate(
-            db.GrammarPointsCompanion(
-              id: Value(g['id']?.toString() ?? ''),
-              languageCode: Value(code),
-              title: Value(g['title']?.toString() ?? ''),
-              explanation: Value(g['explanation']?.toString() ?? ''),
-              exampleExpressionIds:
-                  Value(jsonEncode(g['exampleExpressionIds'] ?? const [])),
-              exampleSentenceIds:
-                  Value(jsonEncode(g['exampleSentenceIds'] ?? const [])),
-              practiceItems: Value(jsonEncode(g['practiceItems'] ?? const [])),
-            ),
-          );
-    }
+    if (words.isEmpty && exprs.isEmpty && gps.isEmpty) return;
+    await database.batch((b) {
+      for (final w in words) {
+        if (w is! Map) continue;
+        b.insert(
+          database.vocabulary,
+          db.VocabularyCompanion(
+            id: Value(w['id']?.toString() ?? ''),
+            languageCode: Value(code),
+            term: Value(w['term']?.toString() ?? ''),
+            translation: Value(w['translation']?.toString() ?? ''),
+            pronunciation: Value(w['pronunciation']?.toString()),
+            audioAsset: Value(w['audioAsset']?.toString()),
+            tags: Value(jsonEncode(w['tags'] ?? const [])),
+          ),
+          mode: InsertMode.insertOrReplace,
+        );
+      }
+      for (final e in exprs) {
+        if (e is! Map) continue;
+        b.insert(
+          database.expressions,
+          db.ExpressionsCompanion(
+            id: Value(e['id']?.toString() ?? ''),
+            languageCode: Value(code),
+            term: Value(e['term']?.toString() ?? ''),
+            translation: Value(e['translation']?.toString() ?? ''),
+            pronunciation: Value(e['pronunciation']?.toString()),
+            audioAsset: Value(e['audioAsset']?.toString()),
+            tags: Value(jsonEncode(e['tags'] ?? const [])),
+          ),
+          mode: InsertMode.insertOrReplace,
+        );
+      }
+      for (final g in gps) {
+        if (g is! Map) continue;
+        b.insert(
+          database.grammarPoints,
+          db.GrammarPointsCompanion(
+            id: Value(g['id']?.toString() ?? ''),
+            languageCode: Value(code),
+            title: Value(g['title']?.toString() ?? ''),
+            explanation: Value(g['explanation']?.toString() ?? ''),
+            exampleExpressionIds:
+                Value(jsonEncode(g['exampleExpressionIds'] ?? const [])),
+            exampleSentenceIds:
+                Value(jsonEncode(g['exampleSentenceIds'] ?? const [])),
+            practiceItems: Value(jsonEncode(g['practiceItems'] ?? const [])),
+          ),
+          mode: InsertMode.insertOrReplace,
+        );
+      }
+    });
   }
 
   static List<String> _decodeStringList(String encoded) {
+    if (encoded.isEmpty || encoded == '[]') return const <String>[];
     try {
       final list = jsonDecode(encoded);
       return (list as List).map((e) => e as String).toList(growable: false);

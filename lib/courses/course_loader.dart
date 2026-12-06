@@ -268,10 +268,14 @@ class CourseLoader {
       grouped.putIfAbsent(code, () => []).add(i);
     }
     final out = List<Section>.of(shells);
-    for (final entry in grouped.entries) {
-      final levels = await indexLevelsFor(entry.key);
+    final entries = grouped.entries.toList(growable: false);
+    final levelMaps = await Future.wait([
+      for (final entry in entries) indexLevelsFor(entry.key),
+    ]);
+    for (var e = 0; e < entries.length; e++) {
+      final levels = levelMaps[e];
       if (levels.isEmpty) continue;
-      for (final index in entry.value) {
+      for (final index in entries[e].value) {
         out[index] = overlaySectionLevel(out[index], levels);
       }
     }

@@ -44,6 +44,8 @@ class _AppShell extends StatefulWidget {
 
 class _AppShellState extends State<_AppShell> with WidgetsBindingObserver {
   late final _routeConfig = router.config();
+  Brightness? _lastOverlayBrightness;
+  bool? _lastOverlayHighContrast;
 
   @override
   void initState() {
@@ -106,14 +108,21 @@ class _AppShellState extends State<_AppShell> with WidgetsBindingObserver {
         routerConfig: _routeConfig,
         builder: (context, child) {
           // Keep Android/iOS status + nav bar in sync with the resolved
-          // theme (including ThemeMode.system and high-contrast).
+          // theme (including ThemeMode.system and high-contrast). Only call
+          // SystemChrome when brightness/highContrast actually change so
+          // keyboard MediaQuery frames don't spam the platform channel.
           final brightness = Theme.of(context).brightness;
-          SystemChrome.setSystemUIOverlayStyle(
-            TurnaTheme.systemUiOverlayFor(
-              brightness: brightness,
-              highContrast: acc.highContrast,
-            ),
-          );
+          if (brightness != _lastOverlayBrightness ||
+              acc.highContrast != _lastOverlayHighContrast) {
+            _lastOverlayBrightness = brightness;
+            _lastOverlayHighContrast = acc.highContrast;
+            SystemChrome.setSystemUIOverlayStyle(
+              TurnaTheme.systemUiOverlayFor(
+                brightness: brightness,
+                highContrast: acc.highContrast,
+              ),
+            );
+          }
 
           // Apply the accessibility MediaQuery overrides at the root so every
           // descendant inherits them: text magnification and (when reduced

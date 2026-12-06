@@ -23,11 +23,29 @@ import 'package:turna/l10n/app_strings.dart';
 import 'package:turna/routing/routing.gr.dart';
 import 'package:turna/views/home/components/light_top_bar.dart';
 
-class LearnTopBar extends StatelessWidget implements PreferredSizeWidget {
+class LearnTopBar extends StatefulWidget implements PreferredSizeWidget {
   const LearnTopBar({super.key});
 
   @override
   Size get preferredSize => const Size.fromHeight(TurnaTheme.tabAppBarHeight);
+
+  @override
+  State<LearnTopBar> createState() => _LearnTopBarState();
+}
+
+class _LearnTopBarState extends State<LearnTopBar> {
+  GameProvider? _gameProvider;
+  Stream<int>? _streakStream;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final provider = context.read<GameProvider>();
+    if (!identical(_gameProvider, provider)) {
+      _gameProvider = provider;
+      _streakStream = provider.getUserStreakStream();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -39,7 +57,7 @@ class LearnTopBar extends StatelessWidget implements PreferredSizeWidget {
         : LanguageRegistry.instance.displayName(LanguageCodes.turkish);
 
     return StreamBuilder<int>(
-      stream: context.read<GameProvider>().getUserStreakStream(),
+      stream: _streakStream,
       builder: (context, snapshot) {
         final streak = snapshot.data ?? 0;
         return LightTopBar(

@@ -40,6 +40,9 @@ class LanguageContentStore {
 
   static final Map<String, LanguageContentStore> _cache = {};
   static String _activeCode = LanguageCodes.turkish;
+  static LanguageContentStore? _publishedStore;
+  static int _publishedStoreVersion = 0;
+  int _loadVersion = 0;
 
   /// Bumped every time the published global maps change content wholesale
   /// (language switch via [publishGlobals], [drop] of the active language,
@@ -85,13 +88,17 @@ class LanguageContentStore {
 
   static void drop(String languageCode) {
     final code = LanguageCodes.canonicalize(languageCode);
-    _cache.remove(code);
+    final removed = _cache.remove(code);
+    if (identical(_publishedStore, removed)) {
+      _publishedStore = null;
+    }
     if (_activeCode == code) {
       vocabById.clear();
       vocabByTerm.clear();
       vocabByTranslation.clear();
       grammarPointById.clear();
       expressionsById.clear();
+      _publishedStore = null;
       _globalsGeneration++;
     }
   }
@@ -100,6 +107,8 @@ class LanguageContentStore {
   static void resetForTest() {
     _cache.clear();
     _activeCode = LanguageCodes.turkish;
+    _publishedStore = null;
+    _publishedStoreVersion = 0;
     vocabById.clear();
     vocabByTerm.clear();
     vocabByTranslation.clear();
@@ -123,19 +132,24 @@ class LanguageContentStore {
     }
     final course = await CourseLoader.load(languageCode);
     vocabulary = course.vocabulary;
-    vocabularyById = Map<String, WordEntry>.from(course.vocabularyById);
-    vocabularyByTerm = Map<String, WordEntry>.from(course.vocabularyByTerm);
-    vocabularyByTranslation =
-        Map<String, WordEntry>.from(course.vocabularyByTranslation);
+    vocabularyById = course.vocabularyById;
+    vocabularyByTerm = course.vocabularyByTerm;
+    vocabularyByTranslation = course.vocabularyByTranslation;
     grammarPoints = course.grammarPoints;
-    grammarIndex = Map<String, GrammarPoint>.from(course.grammarPointsById);
+    grammarIndex = course.grammarPointsById;
     expressions = course.expressions;
-    expressionIndex = Map<String, Expression>.from(course.expressionsById);
+    expressionIndex = course.expressionsById;
     _loaded = true;
+    _loadVersion++;
   }
 
   /// Copy this store into the process-global lookup maps.
+  /// No-op when this exact store version is already published.
   void publishGlobals() {
+    if (identical(_publishedStore, this) &&
+        _publishedStoreVersion == _loadVersion) {
+      return;
+    }
     vocabById
       ..clear()
       ..addAll(vocabularyById);
@@ -151,6 +165,8 @@ class LanguageContentStore {
     expressionsById
       ..clear()
       ..addAll(expressionIndex);
+    _publishedStore = this;
+    _publishedStoreVersion = _loadVersion;
     _globalsGeneration++;
   }
 

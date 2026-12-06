@@ -28,33 +28,43 @@ class MistakeRepository implements IMistakeRepository {
   }
 
   @override
-  Future<Map<String, int>> loadDailyCounts(String languageCode) async {
+  Future<({Map<String, int> dailyCounts, int masteredTotal})> loadAggregates(
+    String languageCode,
+  ) async {
     final code = LanguageCodes.canonicalize(languageCode);
     final row = await (_db.select(_db.mistakeAggregates)
           ..where((t) => t.languageCode.equals(code)))
         .getSingleOrNull();
-    if (row == null) return <String, int>{};
+    if (row == null) {
+      return (dailyCounts: <String, int>{}, masteredTotal: 0);
+    }
+    return (
+      dailyCounts: _decodeDailyCounts(row.dailyCountsJson),
+      masteredTotal: row.masteredTotal,
+    );
+  }
+
+  Map<String, int> _decodeDailyCounts(String raw) {
     try {
-      final decoded = jsonDecode(row.dailyCountsJson) as Map<String, dynamic>;
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
       return {
         for (final e in decoded.entries)
           if (e.value is num) e.key: (e.value as num).toInt(),
       };
     } catch (error) {
       logger.w('MistakeRepository: dailyCounts blob undecodable '
-          '(${row.dailyCountsJson.length} chars); treating as empty: $error');
+          '(${raw.length} chars); treating as empty: $error');
       return <String, int>{};
     }
   }
 
   @override
-  Future<int> loadMasteredTotal(String languageCode) async {
-    final code = LanguageCodes.canonicalize(languageCode);
-    final row = await (_db.select(_db.mistakeAggregates)
-          ..where((t) => t.languageCode.equals(code)))
-        .getSingleOrNull();
-    return row?.masteredTotal ?? 0;
-  }
+  Future<Map<String, int>> loadDailyCounts(String languageCode) async =>
+      (await loadAggregates(languageCode)).dailyCounts;
+
+  @override
+  Future<int> loadMasteredTotal(String languageCode) async =>
+      (await loadAggregates(languageCode)).masteredTotal;
 
   @override
   Future<void> replaceAll({

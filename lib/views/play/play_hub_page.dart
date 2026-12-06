@@ -166,13 +166,35 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
     );
   }
 
+  List<MistakeEntry>? _cachedMistakesSource;
+  int _cachedMistakeGrammarCount = 0;
+  int _cachedMistakeRewriteCount = 0;
+  List<MistakeEntry> _cachedRecentMistakes = const [];
+  List<WeakWordStat> _cachedWeakWords = const [];
+
+  void _updateMistakeMemo(List<MistakeEntry> mistakes) {
+    if (identical(_cachedMistakesSource, mistakes)) return;
+    _cachedMistakesSource = mistakes;
+    var grammarCount = 0;
+    var rewriteCount = 0;
+    for (final e in mistakes) {
+      if (e.grammarPointId != null) grammarCount++;
+      if (e.rewriteCount == 0) rewriteCount++;
+    }
+    _cachedMistakeGrammarCount = grammarCount;
+    _cachedMistakeRewriteCount = rewriteCount;
+    final sorted = List.of(mistakes)
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    _cachedRecentMistakes = sorted.take(3).toList(growable: false);
+    _cachedWeakWords = WeakWordQuizAssembler.aggregateWeakWords(mistakes);
+  }
+
   PlayQueueSnapshot _gatherSnapshot(BuildContext context) {
     final mistakes = context.select((MistakeProvider p) => p.entries);
-    final recentMistakes = List.of(mistakes)
-      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    _updateMistakeMemo(mistakes);
 
     final srsDue = context.select((SrsProvider p) => p.dueCount);
-    final ankiDueWords = context.select((SrsProvider p) => p.getDueAnkiWords());
+    final legacyAnkiDue = context.select((SrsProvider p) => p.dueAnkiCount);
 
     final dueRepo = OfficialFormalDueRepository.instance;
     final ankiUnavailable = dueRepo.snapshot.unavailable;
@@ -182,30 +204,25 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
 
     return PlayQueueSnapshot(
       mistakeCount: mistakes.length,
-      mistakeGrammarCount: mistakes
-          .where((e) => e.grammarPointId != null)
-          .length,
-      mistakeRewriteCount: mistakes.where((e) => e.rewriteCount == 0).length,
-      recentMistakes: recentMistakes.take(3).toList(),
+      mistakeGrammarCount: _cachedMistakeGrammarCount,
+      mistakeRewriteCount: _cachedMistakeRewriteCount,
+      recentMistakes: _cachedRecentMistakes,
       srsDue: srsDue,
       srsExpressionDue: context.select((SrsProvider p) => p.expressionDueCount),
       srsSeen: context.select((SrsProvider p) => p.totalSeen),
       srsRegistered: context.select((SrsProvider p) => p.totalRegistered),
-      srsLapse: context.select(
-        (SrsProvider p) =>
-            p.getLapseWords().length + p.getLapseExpressions().length,
-      ),
+      srsLapse: context.select((SrsProvider p) => p.lapseCount),
       grammarDue: context.select((GrammarReviewProvider p) => p.dueCount),
       grammarSeen: context.select((GrammarReviewProvider p) => p.totalSeen),
       grammarRegistered: context.select(
         (GrammarReviewProvider p) => p.totalRegistered,
       ),
-      legacyAnkiDue: ankiDueWords.length,
+      legacyAnkiDue: legacyAnkiDue,
       officialAnkiDue: ankiUnavailable
           ? null
           : dueRepo.snapshot.introducedOfficialDue,
       ankiUnavailable: ankiUnavailable,
-      weakWords: WeakWordQuizAssembler.aggregateWeakWords(mistakes),
+      weakWords: _cachedWeakWords,
       ankiCourse: ankiCourse,
     );
   }

@@ -356,15 +356,21 @@ class ReviewHistoryDao implements IReviewHistoryStore {
     final end = start.add(const Duration(days: 1));
     final startMs = start.millisecondsSinceEpoch;
     final endMs = end.millisecondsSinceEpoch;
-    final query = _db.select(_db.reviewEvents)
-      ..where((t) =>
-          t.cardId.equals(cardId) &
-          t.reviewedAt.isBiggerOrEqualValue(startMs) &
-          t.reviewedAt.isSmallerThanValue(endMs) &
-          t.quality.isSmallerThanValue(3));
-    _whereLanguage(query, languageCode);
-    final rows = await query.get();
-    return rows.length;
+    final countExp = _db.reviewEvents.id.count();
+    final query = _db.selectOnly(_db.reviewEvents)
+      ..addColumns([countExp])
+      ..where(_db.reviewEvents.cardId.equals(cardId) &
+          _db.reviewEvents.reviewedAt.isBiggerOrEqualValue(startMs) &
+          _db.reviewEvents.reviewedAt.isSmallerThanValue(endMs) &
+          _db.reviewEvents.quality.isSmallerThanValue(3));
+    if (languageCode != null) {
+      query.where(
+        _db.reviewEvents.languageCode
+            .equals(LanguageCodes.canonicalize(languageCode)),
+      );
+    }
+    final row = await query.getSingle();
+    return row.read(countExp) ?? 0;
   }
 
   void _whereLanguage(

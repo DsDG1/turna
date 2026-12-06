@@ -42,11 +42,31 @@ abstract class IAnkiUnificationStore {
     String? firstLessonId,
   });
 
+  /// Batch-insert initial rows for [cardIds] in one transaction without
+  /// clobbering existing introduced/retired rows.
+  Future<void> ensureInitialBatch({
+    required String courseId,
+    required String sourceId,
+    required Iterable<int> cardIds,
+    required Set<int> studiedCardIds,
+    required DateTime studiedIntroducedAt,
+  });
+
   /// Adopt imported review history: mark the card introduced at
   /// [adoptedAt] when it has no prior state.
   Future<bool> adoptImportedHistory({
     required String courseId,
     required CanonicalCardKey key,
+    required DateTime adoptedAt,
+  });
+
+  /// Batch-adopt imported review history for [cardIds] in one transaction,
+  /// returning the subset of card ids that were newly inserted or upgraded
+  /// from `unintroduced`.
+  Future<List<int>> adoptImportedHistoryBatch({
+    required String courseId,
+    required String sourceId,
+    required Iterable<int> cardIds,
     required DateTime adoptedAt,
   });
 

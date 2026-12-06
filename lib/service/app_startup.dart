@@ -21,9 +21,7 @@ import 'package:turna/application/settings_provider.dart';
 import 'package:turna/application/srs_provider.dart';
 import 'package:turna/core/logger.dart';
 import 'package:turna/core/ohos_target.dart';
-import 'package:turna/courses/languages/expressions.dart';
-import 'package:turna/courses/languages/grammar_points.dart';
-import 'package:turna/courses/languages/vocab.dart';
+import 'package:turna/courses/languages/language_content_store.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/domain/course/course_scope.dart';
 import 'package:turna/firebase_options.dart';
@@ -104,33 +102,30 @@ Future<void> continueTurnaStartup({bool retrySeed = false}) async {
 }
 
 Future<void> _hydrateAfterSeed() async {
-  await getIt<AiEngineConfigHolder>().loadPersisted();
-
-  // Must happen here, before `ready`, and not only from HomePage.initSession:
-  // the splash gate is `game.initialized && course.isLoaded`, and
-  // `ensureUserGameFields` is the only writer of that flag. When the only
-  // caller was HomePage, a profile with no prefs — fresh install, cleared
-  // data, a cloud-test device — could never open the gate it was itself
-  // waiting on: the splash sat on the spinner with no status label (the label
-  // is suppressed once the course is loaded) and never navigated. Observed on
-  // device 2026-10-20 as "app failed to start". Idempotent for profiles that
-  // already carry the flag.
-  await getIt<GameProvider>().ensureUserGameFields();
-
   final persistedScope = CourseScopeCodec.decode(
     getIt<AppPrefs>().courseScope.getValue(),
   );
   final preheatLanguage =
       persistedScope is BuiltinCourseScope ? persistedScope.languageCode : null;
-  await loadVocabulary(preheatLanguage);
-  await loadGrammarPoints(preheatLanguage);
-  await loadExpressions(preheatLanguage);
-
   final srsLanguage = preheatLanguage ?? LanguageRegistry.instance.defaultCode;
-  await getIt<SrsProvider>().setLanguageFilter(srsLanguage);
-  await getIt<GrammarReviewProvider>().setLanguageFilter(srsLanguage);
 
-  await OfficialAnkiCompositionRoot.initializeReadOnlyLocator();
+  // Run all independent hydration work concurrently instead of a 9-step serial
+  // waterfall on the splash screen critical path:
+  // - AI config (secure storage read)
+  // - GameProvider prefs initialization (splash gate)
+  // - Single LanguageContentStore.activate (replaces 3× vocab/grammar/expr
+  //   loads that each repopulated the global maps)
+  // - SRS & grammar queue language hydration
+  // - Official Anki read-only catalog locator
+  await Future.wait([
+    getIt<AiEngineConfigHolder>().loadPersisted(),
+    getIt<GameProvider>().ensureUserGameFields(),
+    LanguageContentStore.activate(srsLanguage),
+    getIt<SrsProvider>().setLanguageFilter(srsLanguage),
+    getIt<GrammarReviewProvider>().setLanguageFilter(srsLanguage),
+    OfficialAnkiCompositionRoot.initializeReadOnlyLocator(),
+  ]);
+
   await getIt<CourseProvider>().load();
 
   // AI practice library: rewrite jobs whose process died as interrupted, apply

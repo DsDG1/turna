@@ -15,6 +15,7 @@ import 'dart:math' as math;
 
 // Flutter imports:
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widget_previews.dart';
 
 // Project imports:
@@ -510,68 +511,127 @@ class ReportHeatmap extends StatelessWidget {
     final accentColor = accent ?? TurnaTheme.brandTeal;
     final track = TurnaTheme.dividerBg(context);
     final rows = (levels.length / columns).ceil();
+    // Precompute the 5-level palette once instead of calling Theme.of(context)
+    // 378 times inside a nested widget grid.
+    const alphas = [0.0, 0.18, 0.38, 0.62, 0.88];
+    final palette = List<Color>.generate(
+      5,
+      (lvl) => lvl == 0
+          ? track
+          : TurnaTheme.softTint(context, accentColor, alpha: alphas[lvl]),
+      growable: false,
+    );
+    final width = columns * cellSize + (columns - 1) * gap;
+    final height = rows * cellSize + (rows - 1) * gap;
 
     return Semantics(
       label: semanticsLabel,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var r = 0; r < rows; r++)
-            Padding(
-              padding: EdgeInsets.only(bottom: r == rows - 1 ? 0 : gap),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (var c = 0; c < columns; c++) ...[
-                    if (c > 0) SizedBox(width: gap),
-                    Builder(
-                      builder: (context) {
-                        final index = r * columns + c;
-                        final level = index < levels.length ? levels[index] : 0;
-                        final cell = Container(
-                          width: cellSize,
-                          height: cellSize,
-                          decoration: BoxDecoration(
-                            color: _cellColor(
-                              context,
-                              track,
-                              accentColor,
-                              level,
-                            ),
-                            borderRadius: TurnaTheme.borderRadius,
-                          ),
-                        );
-                        final raw = cellLabel?.call(index, level);
-                        final label = raw == null || raw.isEmpty ? null : raw;
-                        return label == null
-                            ? cell
-                            : Semantics(
-                                // container：逐格成为独立语义节点，否则会被
-                                // 合并进父级、逐日粒度丢失。
-                                container: true,
-                                label: label,
-                                excludeSemantics: true,
-                                child: cell,
-                              );
-                      },
-                    ),
-                  ],
-                ],
-              ),
-            ),
-        ],
+      child: RepaintBoundary(
+        child: CustomPaint(
+          size: Size(width, height),
+          painter: _ReportHeatmapPainter(
+            levels: levels,
+            columns: columns,
+            rows: rows,
+            palette: palette,
+            cellSize: cellSize,
+            gap: gap,
+            radius: TurnaTheme.radius,
+            cellLabel: cellLabel,
+          ),
+        ),
       ),
     );
   }
+}
 
-  /// 档位 → 色值。0 = 轨道；1–4 走 [TurnaTheme.softTint] 阶梯（浅色罩白、
-  /// 深色罩暗面，同一条主题感知混色）。
-  Color _cellColor(BuildContext context, Color track, Color accent, int level) {
-    if (level <= 0) return track;
-    const alphas = [0.0, 0.18, 0.38, 0.62, 0.88];
-    // 数据侧不保证截断，这里防御 0–4 之外的档位。
-    final clamped = level.clamp(0, 4);
-    return TurnaTheme.softTint(context, accent, alpha: alphas[clamped]);
+class _ReportHeatmapPainter extends CustomPainter {
+  _ReportHeatmapPainter({
+    required this.levels,
+    required this.columns,
+    required this.rows,
+    required this.palette,
+    required this.cellSize,
+    required this.gap,
+    required this.radius,
+    required this.cellLabel,
+  });
+
+  final List<int> levels;
+  final int columns;
+  final int rows;
+  final List<Color> palette;
+  final double cellSize;
+  final double gap;
+  final double radius;
+  final String Function(int index, int level)? cellLabel;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..style = PaintingStyle.fill;
+    final r = Radius.circular(radius);
+    final step = cellSize + gap;
+    final len = levels.length;
+    for (var row = 0; row < rows; row++) {
+      final y = row * step;
+      for (var col = 0; col < columns; col++) {
+        final index = row * columns + col;
+        final level = index < len ? levels[index].clamp(0, 4) : 0;
+        paint.color = palette[level];
+        final rect = Rect.fromLTWH(col * step, y, cellSize, cellSize);
+        canvas.drawRRect(RRect.fromRectAndRadius(rect, r), paint);
+      }
+    }
+  }
+
+  @override
+  SemanticsBuilderCallback? get semanticsBuilder {
+    final labelFn = cellLabel;
+    if (labelFn == null) return null;
+    return (Size size) {
+      final out = <CustomPainterSemantics>[];
+      final step = cellSize + gap;
+      final len = levels.length;
+      for (var row = 0; row < rows; row++) {
+        final y = row * step;
+        for (var col = 0; col < columns; col++) {
+          final index = row * columns + col;
+          final level = index < len ? levels[index] : 0;
+          final raw = labelFn(index, level);
+          if (raw.isEmpty) continue;
+          out.add(
+            CustomPainterSemantics(
+              rect: Rect.fromLTWH(col * step, y, cellSize, cellSize),
+              properties: SemanticsProperties(
+                label: raw,
+                textDirection: TextDirection.ltr,
+              ),
+            ),
+          );
+        }
+      }
+      return out;
+    };
+  }
+
+  @override
+  bool shouldRepaint(covariant _ReportHeatmapPainter old) {
+    if (old.columns != columns ||
+        old.rows != rows ||
+        old.cellSize != cellSize ||
+        old.gap != gap ||
+        old.radius != radius ||
+        old.levels.length != levels.length) {
+      return true;
+    }
+    for (var i = 0; i < palette.length; i++) {
+      if (old.palette[i] != palette[i]) return true;
+    }
+    if (identical(old.levels, levels)) return false;
+    for (var i = 0; i < levels.length; i++) {
+      if (old.levels[i] != levels[i]) return true;
+    }
+    return false;
   }
 }
 

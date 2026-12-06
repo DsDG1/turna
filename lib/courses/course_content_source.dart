@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart' show FlutterError;
 import 'package:flutter/services.dart' show AssetBundle, rootBundle;
@@ -215,8 +216,12 @@ class CourseContentSource {
     String code, {
     required bool downloaded,
   }) async {
-    final files = <String, String>{'index.json': await read('index.json')};
-    final index = jsonDecode(files['index.json']!);
+    final (indexRaw, expressions) = await (
+      read('index.json'),
+      _readOptional(read, 'expressions.json'),
+    ).wait;
+    final files = <String, String>{'index.json': indexRaw};
+    final index = jsonDecode(indexRaw);
     if (index
         case Map<String, dynamic> indexMap && {'sections': List<Object?> _}) {
       final version =
@@ -227,7 +232,6 @@ class CourseContentSource {
               LanguageCodes.canonicalize(language) != code)) {
         throw FormatException('Course index language does not match $code');
       }
-      final expressions = await _readOptional(read, 'expressions.json');
       var expressionsVersion = 0;
       if (expressions != null) {
         files['expressions.json'] = expressions;
@@ -264,7 +268,7 @@ class CourseContentSource {
   ) async {
     final files = Map<String, String>.of(metadata.files);
     final index = jsonDecode(files['index.json']!) as Map<String, dynamic>;
-    final sections = <Section>[];
+    final sectionSpecs = <(String id, String path)>[];
     final paths = <String>{};
     for (final entry in index['sections'] as List<dynamic>) {
       if (entry case {'id': String id, 'file': String path}) {
@@ -272,31 +276,49 @@ class CourseContentSource {
         if (!path.startsWith('sections/') || !paths.add(path)) {
           throw FormatException('Invalid or duplicate section path: $path');
         }
-        final raw = await read(path);
-        final section = parseSection(raw);
-        if (section.id != id) {
-          throw FormatException('Section id does not match index: $path');
-        }
-        sections.add(section);
-        files[path] = raw;
+        sectionSpecs.add((id, path));
       } else {
         throw const FormatException('Invalid course section index entry');
       }
     }
-    if (sections.isEmpty) {
+    if (sectionSpecs.isEmpty) {
       throw const FormatException('Downloaded course has no sections');
     }
-    files['vocab.json'] = await read('vocab.json');
-    final grammar = await _readOptional(read, 'grammar_points.json');
-    if (grammar != null) files['grammar_points.json'] = grammar;
-    validateCourse(
-      sections,
-      parseVocabulary(files['vocab.json']!),
-      files['expressions.json'] == null
-          ? const []
-          : parseExpressions(files['expressions.json']!),
-      grammar == null ? const [] : parseGrammarPoints(grammar),
-    );
+
+    // Read all section JSONs, vocab.json, and grammar_points.json concurrently.
+    final (sectionRaws, vocabRaw, grammarRaw) = await (
+      Future.wait([for (final (_, path) in sectionSpecs) read(path)]),
+      read('vocab.json'),
+      _readOptional(read, 'grammar_points.json'),
+    ).wait;
+
+    for (var i = 0; i < sectionSpecs.length; i++) {
+      files[sectionSpecs[i].$2] = sectionRaws[i];
+    }
+    files['vocab.json'] = vocabRaw;
+    if (grammarRaw != null) files['grammar_points.json'] = grammarRaw;
+
+    final expressionsRaw = files['expressions.json'];
+    // Offload heavy JSON parsing + full course graph validation to a worker
+    // isolate so OTA updates never freeze the UI isolate at startup.
+    await Isolate.run(() {
+      final sections = <Section>[];
+      for (var i = 0; i < sectionSpecs.length; i++) {
+        final (expectedId, path) = sectionSpecs[i];
+        final section = parseSection(sectionRaws[i]);
+        if (section.id != expectedId) {
+          throw FormatException('Section id does not match index: $path');
+        }
+        sections.add(section);
+      }
+      validateCourse(
+        sections,
+        parseVocabulary(vocabRaw),
+        expressionsRaw == null ? const [] : parseExpressions(expressionsRaw),
+        grammarRaw == null ? const [] : parseGrammarPoints(grammarRaw),
+      );
+    });
+
     return (
       version: metadata.version,
       files: Map<String, String>.unmodifiable(files),

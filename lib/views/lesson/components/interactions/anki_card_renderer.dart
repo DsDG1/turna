@@ -183,6 +183,10 @@ class _AnkiCardBodyState extends State<_AnkiCardBody>
 
   @override
   Widget build(BuildContext context) {
+    // Pre-build both faces once per build instead of reconstructing the entire
+    // card subtree on every 60–120Hz frame of the flip pulse animation.
+    final frontFace = _buildFront(context);
+    final backFace = _buildBack(context);
     return InteractionBody(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -198,22 +202,23 @@ class _AnkiCardBodyState extends State<_AnkiCardBody>
               key: const ValueKey('anki-flip-card-surface'),
               behavior: HitTestBehavior.opaque,
               onTap: _toggleFace,
-              child: AnimatedBuilder(
-                animation: _flipController,
-                builder: (context, child) {
-                  final t = _flipController.value;
-                  // Front while t < 0.5 (including reverse: back shrinks first).
-                  final showFront = t < 0.5;
-                  final scale = _pulseScale(t);
-                  return Transform.scale(
-                    scale: scale,
-                    alignment: Alignment.center,
-                    filterQuality: FilterQuality.medium,
-                    child: showFront
-                        ? _buildFront(context)
-                        : _buildBack(context),
-                  );
-                },
+              child: RepaintBoundary(
+                child: AnimatedBuilder(
+                  animation: _flipController,
+                  builder: (context, _) {
+                    final t = _flipController.value;
+                    // Front while t < 0.5 (including reverse: back shrinks first).
+                    final showFront = t < 0.5;
+                    final scale = _pulseScale(t);
+                    final face = showFront ? frontFace : backFace;
+                    if (scale == 1.0) return face;
+                    return Transform.scale(
+                      scale: scale,
+                      alignment: Alignment.center,
+                      child: face,
+                    );
+                  },
+                ),
               ),
             ),
           ),

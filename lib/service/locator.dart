@@ -337,8 +337,23 @@ class LocalStateKeys {
 ///    must only exist when the database actually opened;
 ///  * `RemoteBackupService`, whose factory closes over an async-resolved
 ///    `appSupport` directory and a WebDAV client builder.
+/// Cached application documents directory resolved during [setupLocator] so
+/// other startup consumers (e.g. `LogCapture.install`) avoid redundant
+/// platform-channel round-trips.
+Directory? cachedAppDocumentsDir;
+
 Future<void> setupLocator() async {
-  final preferences = await StreamingSharedPreferences.instance;
+  // Kick off independent platform-channel calls in parallel instead of
+  // awaiting them serially across 5+ separate round-trips.
+  final prefsFuture = StreamingSharedPreferences.instance;
+  final appSupportFuture = kIsWeb ? null : getApplicationSupportDirectory();
+  final appDocumentsFuture = kIsWeb ? null : getApplicationDocumentsDirectory();
+  final packageInfoFuture =
+      (!kIsWeb && !getIt.isRegistered<PackageInfo>())
+          ? PackageInfo.fromPlatform()
+          : null;
+
+  final preferences = await prefsFuture;
   getIt.registerLazySingleton<AppPrefs>(() => AppPrefs(preferences));
 
   // Study/backup mutual-exclusion boundary (plan P0). Entered by the
@@ -373,9 +388,12 @@ Future<void> setupLocator() async {
   // database or the official Anki engine opens — this is the only point in
   // the boot sequence where every data file is closed. Web has no local DBs.
   var remoteRestoreApplied = false;
+  Directory? appSupport;
+  Directory? appDocuments;
   if (!kIsWeb) {
-    final appSupport = await getApplicationSupportDirectory();
-    final appDocuments = await getApplicationDocumentsDirectory();
+    appSupport = await appSupportFuture!;
+    appDocuments = await appDocumentsFuture!;
+    cachedAppDocumentsDir = appDocuments;
     final outcome = await RestoreApplier(
       prefs: getIt<AppPrefs>(),
       appSupport: appSupport,
@@ -405,7 +423,7 @@ Future<void> setupLocator() async {
   // Open + migrate before the first frame so the registered handle is the
   // post-restore instance (a failed migrate swaps the database). Seeding and
   // scope repair wait for [ensureCourseDatabaseReady] so the splash can paint.
-  final db = await _openAndMigrateCourseDatabase();
+  final db = await _openAndMigrateCourseDatabase(appDocuments: appDocuments);
   getIt.registerSingleton<CourseDatabase>(db);
   getIt.registerSingleton<IAnkiUnificationStore>(AnkiUnificationDao(db));
   getIt.registerSingleton<IMistakeRepository>(MistakeRepository(db));
@@ -431,9 +449,9 @@ Future<void> setupLocator() async {
 
   // Remote backup (manual WebDAV backup / restore) — needs file-backed DBs.
   if (!kIsWeb) {
-    final appSupport = await getApplicationSupportDirectory();
-    if (!getIt.isRegistered<PackageInfo>()) {
-      getIt.registerSingleton<PackageInfo>(await PackageInfo.fromPlatform());
+    final supportDir = appSupport!;
+    if (packageInfoFuture != null && !getIt.isRegistered<PackageInfo>()) {
+      getIt.registerSingleton<PackageInfo>(await packageInfoFuture);
     }
     if (!getIt.isRegistered<RemoteBackupService>()) {
       getIt.registerLazySingleton<RemoteBackupService>(() {
@@ -442,7 +460,7 @@ Future<void> setupLocator() async {
           prefs: getIt<AppPrefs>(),
           configStore: configStore,
           snapshotService: getIt<BackupSnapshotService>(),
-          appSupport: appSupport,
+          appSupport: supportDir,
           activityGate: getIt<StudyActivityGate>(),
           storeFactory: (config) => WebDavRemoteBackupStore(
             WebDavClient.fromConfig(config),
@@ -492,7 +510,9 @@ Future<void> ensureCourseDatabaseReady() {
 /// On HarmonyOS the loader override points at the hap's bundled
 /// `libsqlite3.so`, the same library Official Anki uses — the ArkData RDB
 /// bridge that used to cover this platform is retired.
-Future<CourseDatabase> _openAndMigrateCourseDatabase() async {
+Future<CourseDatabase> _openAndMigrateCourseDatabase({
+  Directory? appDocuments,
+}) async {
   // Non-final: the backup-restore path replaces a broken database handle.
   CourseDatabase db;
 
@@ -503,14 +523,16 @@ Future<CourseDatabase> _openAndMigrateCourseDatabase() async {
     );
   }
 
-  final dir = await getApplicationDocumentsDirectory();
+  final dir = appDocuments ?? await getApplicationDocumentsDirectory();
   final file = File(p.join(dir.path, 'course.db'));
   // Pre-migration safety net: snapshot the file while nothing holds it.
-  // Same loader override as the background isolate below, applied to THIS
-  // isolate so the raw sqlite3 probe resolves the same native library
-  // (open.overrideFor is per-isolate state; the call is idempotent).
+  // Fast-path reads the 4-byte SQLite header user_version without opening
+  // sqlite3 on the UI isolate; only spawns an isolate on WAL/upgrade paths.
   ensureOfficialAnkiSqlite();
-  await backupCourseDbBeforeMigration(file);
+  await backupCourseDbBeforeMigration(
+    file,
+    isolateSetup: ensureOfficialAnkiSqlite,
+  );
   // SQL runs on a dedicated background isolate so large imports (Anki deck
   // assembly, SRS migration) never occupy the UI thread — every awaited
   // statement becomes a real suspension point and progress UI keeps
@@ -520,6 +542,14 @@ Future<CourseDatabase> _openAndMigrateCourseDatabase() async {
         NativeDatabase.createInBackground(
           file,
           isolateSetup: ensureOfficialAnkiSqlite,
+          setup: (rawDb) {
+            rawDb.execute('PRAGMA journal_mode = WAL');
+            rawDb.execute('PRAGMA synchronous = NORMAL');
+            rawDb.execute('PRAGMA busy_timeout = 5000');
+            rawDb.execute('PRAGMA temp_store = MEMORY');
+            rawDb.execute('PRAGMA cache_size = -16000');
+            rawDb.execute('PRAGMA mmap_size = 67108864');
+          },
         ),
       );
 

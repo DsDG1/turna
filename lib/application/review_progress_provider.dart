@@ -235,10 +235,13 @@ class ReviewProgressProvider {
         active: false,
       ));
     }
-    final officialIdSet = tagged
-        .where((t) => t.origin == ReviewSourceKind.ankiOfficial)
-        .map((t) => t.sourceId!)
-        .toSet()
+    final activeOfficialIds = <String>{
+      for (final card in tagged)
+        if (card.origin == ReviewSourceKind.ankiOfficial &&
+            card.sourceId != null)
+          card.sourceId!,
+    };
+    final officialIdSet = Set<String>.of(activeOfficialIds)
       ..addAll(historicalKeys
           .where((key) => key.startsWith('official:'))
           .map((key) => key.substring('official:'.length)));
@@ -249,9 +252,7 @@ class ReviewProgressProvider {
         id: 'official:$id',
         label: AppStrings.reviewProgressSourceAnki(id),
         importId: id,
-        active: tagged.any((card) =>
-            card.origin == ReviewSourceKind.ankiOfficial &&
-            card.sourceId == id),
+        active: activeOfficialIds.contains(id),
       ));
     }
     return sources;
@@ -267,16 +268,74 @@ class ReviewProgressProvider {
     final tagged = _allTagged();
     final now = DateTime.now();
 
-    final filtered = tagged.where((t) => _matchesCard(t, filter, now)).toList();
-    final aggregate = _aggregate(filtered, now);
-
     final rangeStart = _rangeStart(filter.eventRange, now);
     final historyFilter = _historyFilter(filter);
-    final retentionRows = await _reviewDao.retentionByIntervalBucket(
-      rangeStart,
-      now,
-      filter: historyFilter,
-    );
+    final allSourcesHistoryFilter =
+        _historyFilter(filter.copyWith(source: ReviewSource.all));
+    final heatmapStart = DateTime(now.year, now.month, now.day)
+        .subtract(const Duration(days: 364));
+
+    // Kick off all 3 independent SQLite aggregation queries concurrently while
+    // computing the in-memory FSRS aggregates on the same pass.
+    final dbQueriesFuture = (
+      _reviewDao.retentionByIntervalBucket(
+        rangeStart,
+        now,
+        filter: historyFilter,
+      ),
+      _reviewDao.sourceReviewCounts(
+        rangeStart,
+        now,
+        filter: allSourcesHistoryFilter,
+      ),
+      _reviewDao.activityBuckets(
+        heatmapStart,
+        now,
+        ActivityGranularity.day,
+        filter: historyFilter,
+      ),
+    ).wait;
+
+    // Single-pass per-card FSRS evaluation: compute retrievability + mastery
+    // ONCE per matching card and accumulate both the filtered aggregate and
+    // per-source breakdowns without 4× redundant FSRS passes or O(S × N) scans.
+    final baseFilter = filter.copyWith(source: ReviewSource.all);
+    final filteredAcc = _AggregateAccumulator();
+    final bySourceAcc = <String, _AggregateAccumulator>{};
+    final fsrsEngine = _scheduler is FsrsEngine ? _scheduler : null;
+
+    for (final t in tagged) {
+      if (!_matchesCard(t, baseFilter, now)) continue;
+      final w = t.word;
+      double? r;
+      double? m;
+      if (w.lastReviewedAt != null) {
+        if (fsrsEngine != null) {
+          final rm = fsrsEngine.retrievabilityAndMastery(w, now: now);
+          r = rm.retrievability;
+          m = rm.mastery;
+        } else {
+          r = _scheduler.retrievability(w, now: now);
+          m = _scheduler.masteryScore(w, now: now);
+        }
+      }
+      final diffDays = w.dueAt.difference(now).inMinutes / 1440.0;
+      final maturity = _maturityOf(w);
+
+      final srcKey = _sourceKeyOf(t);
+      if (srcKey != null) {
+        bySourceAcc
+            .putIfAbsent(srcKey, _AggregateAccumulator.new)
+            .add(r: r, m: m, diffDays: diffDays, maturity: maturity);
+      }
+      if (filter.source.isAll || _matchesSource(t, filter.source)) {
+        filteredAcc.add(r: r, m: m, diffDays: diffDays, maturity: maturity);
+      }
+    }
+
+    final aggregate = filteredAcc.build();
+    final (retentionRows, sourceCounts, activeBuckets) = await dbQueriesFuture;
+
     final curve = [
       for (final row in retentionRows)
         RetentionPoint(
@@ -286,22 +345,9 @@ class ReviewProgressProvider {
         ),
     ];
     final totalReviews = retentionRows.fold<int>(0, (n, row) => n + row.total);
-    final sourceCounts = await _reviewDao.sourceReviewCounts(
-      rangeStart,
-      now,
-      filter: _historyFilter(filter.copyWith(source: ReviewSource.all)),
-    );
     final available = await _listSources(
       tagged,
       historicalKeys: sourceCounts.keys.toSet(),
-    );
-    final heatmapStart = DateTime(now.year, now.month, now.day)
-        .subtract(const Duration(days: 364));
-    final activeBuckets = await _reviewDao.activityBuckets(
-      heatmapStart,
-      now,
-      ActivityGranularity.day,
-      filter: historyFilter,
     );
     final activity = _fillDailyActivity(activeBuckets, heatmapStart, 365);
     final fullAggregate = MemoryCurveSnapshot(
@@ -315,19 +361,15 @@ class ReviewProgressProvider {
       totalReviews: totalReviews,
     );
 
-    // Per-source rows: ignore source filter for breakdown, but apply other filters.
-    final baseFilter = filter.copyWith(source: ReviewSource.all);
-    final forSources =
-        tagged.where((t) => _matchesCard(t, baseFilter, now)).toList();
     final bySource = <SourceProgressRow>[];
-
-    void addSource(ReviewSource src, Iterable<_TaggedCard> cards) {
-      final list = cards.toList();
+    for (final src in available) {
+      if (src.isAll) continue;
+      final acc = bySourceAcc[src.id];
       final revCount = sourceCounts[src.id] ?? 0;
-      if (list.isEmpty && revCount == 0 && src.kind != ReviewSourceKind.all) {
-        return;
+      if ((acc == null || acc.totalCards == 0) && revCount == 0) {
+        continue;
       }
-      final agg = _aggregate(list, now);
+      final agg = acc?.build() ?? _AggregateAccumulator().build();
       bySource.add(SourceProgressRow(
         source: src,
         totalCards: agg.totalCards,
@@ -340,26 +382,6 @@ class ReviewProgressProvider {
       ));
     }
 
-    for (final src in available.where((s) => !s.isAll)) {
-      final cards = forSources.where((t) {
-        switch (src.kind) {
-          case ReviewSourceKind.course:
-            return t.origin == ReviewSourceKind.course;
-          case ReviewSourceKind.grammar:
-            return t.origin == ReviewSourceKind.grammar;
-          case ReviewSourceKind.ankiDeck:
-            return t.origin == ReviewSourceKind.ankiDeck &&
-                t.sourceId == src.importId;
-          case ReviewSourceKind.ankiOfficial:
-            return t.origin == ReviewSourceKind.ankiOfficial &&
-                t.sourceId == src.importId;
-          case ReviewSourceKind.all:
-            return true;
-        }
-      });
-      addSource(src, cards);
-    }
-
     return ReviewProgressSnapshot(
       aggregate: fullAggregate,
       bySource: bySource,
@@ -367,6 +389,38 @@ class ReviewProgressProvider {
       availableSources: available,
       activity: activity,
     );
+  }
+
+  static String? _sourceKeyOf(_TaggedCard card) {
+    switch (card.origin) {
+      case ReviewSourceKind.course:
+        return 'course';
+      case ReviewSourceKind.grammar:
+        return 'grammar';
+      case ReviewSourceKind.ankiDeck:
+        return card.sourceId == null ? null : 'anki:${card.sourceId}';
+      case ReviewSourceKind.ankiOfficial:
+        return card.sourceId == null ? null : 'official:${card.sourceId}';
+      case ReviewSourceKind.all:
+        return null;
+    }
+  }
+
+  static bool _matchesSource(_TaggedCard card, ReviewSource source) {
+    switch (source.kind) {
+      case ReviewSourceKind.all:
+        return true;
+      case ReviewSourceKind.course:
+        return card.origin == ReviewSourceKind.course;
+      case ReviewSourceKind.grammar:
+        return card.origin == ReviewSourceKind.grammar;
+      case ReviewSourceKind.ankiDeck:
+        return card.origin == ReviewSourceKind.ankiDeck &&
+            card.sourceId == source.importId;
+      case ReviewSourceKind.ankiOfficial:
+        return card.origin == ReviewSourceKind.ankiOfficial &&
+            card.sourceId == source.importId;
+    }
   }
 
   List<ActivityBucketRow> _fillDailyActivity(
@@ -537,55 +591,61 @@ class ReviewProgressProvider {
     return MaturityBucket.mature;
   }
 
-  MemoryCurveSnapshot _aggregate(List<_TaggedCard> cards, DateTime now) {
-    var retentionSum = 0.0;
-    var masterySum = 0.0;
-    var tracked = 0;
-    var dueToday = 0, due7 = 0, due30 = 0;
-    var newC = 0, young = 0, mature = 0, leech = 0;
+}
 
-    for (final t in cards) {
-      final w = t.word;
-      if (w.lastReviewedAt != null) {
-        retentionSum += _scheduler.retrievability(w, now: now);
-        masterySum += _scheduler.masteryScore(w, now: now);
-        tracked++;
-      }
-      final diffDays = w.dueAt.difference(now).inMinutes / 1440.0;
-      if (diffDays <= 0) dueToday++;
-      if (diffDays <= 7) due7++;
-      if (diffDays <= 30) due30++;
+class _AggregateAccumulator {
+  var retentionSum = 0.0;
+  var masterySum = 0.0;
+  var tracked = 0;
+  var totalCards = 0;
+  var dueToday = 0;
+  var due7 = 0;
+  var due30 = 0;
+  var newC = 0;
+  var young = 0;
+  var mature = 0;
+  var leech = 0;
 
-      switch (_maturityOf(w)) {
-        case MaturityBucket.leech:
-          leech++;
-          break;
-        case MaturityBucket.newCards:
-          newC++;
-          break;
-        case MaturityBucket.young:
-          young++;
-          break;
-        case MaturityBucket.mature:
-          mature++;
-          break;
-      }
+  void add({
+    required double? r,
+    required double? m,
+    required double diffDays,
+    required MaturityBucket maturity,
+  }) {
+    totalCards++;
+    if (r != null && m != null) {
+      retentionSum += r;
+      masterySum += m;
+      tracked++;
     }
-
-    return MemoryCurveSnapshot(
-      currentRetention: tracked > 0 ? retentionSum / tracked : 1.0,
-      meanMastery: tracked > 0 ? masterySum / tracked : 0.0,
-      trackedCards: tracked,
-      totalCards: cards.length,
-      forecast: Forecast(dueToday: dueToday, due7Days: due7, due30Days: due30),
-      maturity: MaturityBreakdown(
-        newCards: newC,
-        young: young,
-        mature: mature,
-        leech: leech,
-      ),
-      retentionByInterval: const [],
-      totalReviews: 0,
-    );
+    if (diffDays <= 0) dueToday++;
+    if (diffDays <= 7) due7++;
+    if (diffDays <= 30) due30++;
+    switch (maturity) {
+      case MaturityBucket.leech:
+        leech++;
+      case MaturityBucket.newCards:
+        newC++;
+      case MaturityBucket.young:
+        young++;
+      case MaturityBucket.mature:
+        mature++;
+    }
   }
+
+  MemoryCurveSnapshot build() => MemoryCurveSnapshot(
+        currentRetention: tracked > 0 ? retentionSum / tracked : 1.0,
+        meanMastery: tracked > 0 ? masterySum / tracked : 0.0,
+        trackedCards: tracked,
+        totalCards: totalCards,
+        forecast: Forecast(dueToday: dueToday, due7Days: due7, due30Days: due30),
+        maturity: MaturityBreakdown(
+          newCards: newC,
+          young: young,
+          mature: mature,
+          leech: leech,
+        ),
+        retentionByInterval: const [],
+        totalReviews: 0,
+      );
 }

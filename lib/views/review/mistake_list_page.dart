@@ -230,7 +230,11 @@ class _RevealOnMount extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Only animate the initial viewport; scrolled-in rows render immediately
+    // without per-row Opacity saveLayers or stagger delay while scrolling.
+    if (index >= 8) return child;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (reduceMotion) return child;
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(begin: 0, end: 1),
       duration: TurnaMotion.scaled(TurnaMotion.smooth, reduceMotion),

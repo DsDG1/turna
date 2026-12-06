@@ -104,29 +104,20 @@ class _TurnaLoaderState extends State<TurnaLoader>
 
     final glyph = Semantics(
       label: widget.label ?? 'Loading',
-      child: SizedBox(
-        width: widget.size,
-        height: widget.size,
-        child: reduced
-            ? CustomPaint(
-                painter: _BauhausLoaderPainter(
-                  progress: 0.25,
-                  accent: accent,
-                  track: track,
-                  strokeWidth: widget.strokeWidth,
-                ),
-              )
-            : AnimatedBuilder(
-                animation: _controller,
-                builder: (_, __) => CustomPaint(
-                  painter: _BauhausLoaderPainter(
-                    progress: _controller.value,
-                    accent: accent,
-                    track: track,
-                    strokeWidth: widget.strokeWidth,
-                  ),
-                ),
-              ),
+      child: RepaintBoundary(
+        child: SizedBox(
+          width: widget.size,
+          height: widget.size,
+          child: CustomPaint(
+            painter: _BauhausLoaderPainter(
+              animation: reduced ? null : _controller,
+              staticProgress: 0.25,
+              accent: accent,
+              track: track,
+              strokeWidth: widget.strokeWidth,
+            ),
+          ),
+        ),
       ),
     );
 
@@ -147,37 +138,45 @@ class _TurnaLoaderState extends State<TurnaLoader>
 }
 
 class _BauhausLoaderPainter extends CustomPainter {
-  const _BauhausLoaderPainter({
-    required this.progress,
+  _BauhausLoaderPainter({
+    required this.animation,
+    required this.staticProgress,
     required this.accent,
     required this.track,
     required this.strokeWidth,
-  });
+  })  : _trackPaint = Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = strokeWidth
+          ..color = track.withValues(alpha: 0.6),
+        _arcPaint = Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = strokeWidth
+          ..strokeCap = StrokeCap.butt
+          ..color = accent,
+        _dotPaint = Paint()..color = accent.withValues(alpha: 0.72),
+        super(repaint: animation);
 
-  final double progress;
+  final Animation<double>? animation;
+  final double staticProgress;
   final Color accent;
   final Color track;
   final double strokeWidth;
 
+  final Paint _trackPaint;
+  final Paint _arcPaint;
+  final Paint _dotPaint;
+
   @override
   void paint(Canvas canvas, Size size) {
+    final progress = animation?.value ?? staticProgress;
     final center = size.center(Offset.zero);
     final radius = (size.shortestSide - strokeWidth) / 2;
     final rect = Rect.fromCircle(center: center, radius: radius);
 
-    final trackPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..color = track.withValues(alpha: 0.6);
-    canvas.drawCircle(center, radius, trackPaint);
+    canvas.drawCircle(center, radius, _trackPaint);
 
     final startAngle = progress * math.pi * 2 - math.pi / 2;
-    final arcPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..strokeCap = StrokeCap.butt
-      ..color = accent;
-    canvas.drawArc(rect, startAngle, math.pi * 0.75, false, arcPaint);
+    canvas.drawArc(rect, startAngle, math.pi * 0.75, false, _arcPaint);
 
     // 中心包豪斯小方锚点
     final dotSize = math.max(3.0, size.shortestSide * 0.16);
@@ -186,12 +185,13 @@ class _BauhausLoaderPainter extends CustomPainter {
       width: dotSize,
       height: dotSize,
     );
-    canvas.drawRect(dotRect, Paint()..color = accent.withValues(alpha: 0.72));
+    canvas.drawRect(dotRect, _dotPaint);
   }
 
   @override
   bool shouldRepaint(_BauhausLoaderPainter oldDelegate) =>
-      oldDelegate.progress != progress ||
+      oldDelegate.animation != animation ||
+      oldDelegate.staticProgress != staticProgress ||
       oldDelegate.accent != accent ||
       oldDelegate.track != track ||
       oldDelegate.strokeWidth != strokeWidth;

@@ -281,27 +281,36 @@ class SystemHealthMonitor extends ChangeNotifier {
         '${_normalise(entry.error ?? '')}|${_normalise(stack)}|${_moduleFor(entry)}';
   }
 
+  static final RegExp _winPathRe = RegExp(r'[A-Za-z]:[\\/][^\s:]+');
+  static final RegExp _unixPathRe =
+      RegExp(r'/(?:Users|home|data|storage)/[^\s:]+');
+  static final RegExp _uuidRe =
+      RegExp(r'\b[0-9a-f]{8}-[0-9a-f-]{27,}\b', caseSensitive: false);
+  static final RegExp _hexIdRe =
+      RegExp(r'\b[0-9a-f]{16,}\b', caseSensitive: false);
+  static final RegExp _longNumberRe = RegExp(r'\b\d{4,}\b');
+  static final RegExp _multiSpaceRe = RegExp(r'\s+');
+  static final RegExp _secretRe = RegExp(
+    r'(sk-|key[-_ ]?|bearer )[A-Za-z0-9._-]{8,}',
+    caseSensitive: false,
+  );
+  static final RegExp _personalWinPathRe = RegExp(r'[A-Za-z]:[\\/][^\s]+');
+  static final RegExp _personalUnixPathRe = RegExp(r'/(?:Users|home)/[^\s]+');
+
   static String _normalise(String value) => value
-      .replaceAll(RegExp(r'[A-Za-z]:[\\/][^\s:]+'), '<path>')
-      .replaceAll(RegExp(r'/(?:Users|home|data|storage)/[^\s:]+'), '<path>')
-      .replaceAll(
-        RegExp(r'\b[0-9a-f]{8}-[0-9a-f-]{27,}\b', caseSensitive: false),
-        '<id>',
-      )
-      .replaceAll(RegExp(r'\b[0-9a-f]{16,}\b', caseSensitive: false), '<id>')
-      .replaceAll(RegExp(r'\b\d{4,}\b'), '<n>')
-      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceAll(_winPathRe, '<path>')
+      .replaceAll(_unixPathRe, '<path>')
+      .replaceAll(_uuidRe, '<id>')
+      .replaceAll(_hexIdRe, '<id>')
+      .replaceAll(_longNumberRe, '<n>')
+      .replaceAll(_multiSpaceRe, ' ')
       .trim()
       .toLowerCase();
 
   static String redact(String value) => value
-      .replaceAll(
-        RegExp(r'(sk-|key[-_ ]?|bearer )[A-Za-z0-9._-]{8,}',
-            caseSensitive: false),
-        '<redacted>',
-      )
-      .replaceAll(RegExp(r'[A-Za-z]:[\\/][^\s]+'), '<personal-path>')
-      .replaceAll(RegExp(r'/(?:Users|home)/[^\s]+'), '<personal-path>');
+      .replaceAll(_secretRe, '<redacted>')
+      .replaceAll(_personalWinPathRe, '<personal-path>')
+      .replaceAll(_personalUnixPathRe, '<personal-path>');
 
   static String _moduleFor(LogEntry entry) {
     final text = '${entry.message} ${entry.stackTrace ?? ''}'.toLowerCase();

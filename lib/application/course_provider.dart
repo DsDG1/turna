@@ -743,7 +743,6 @@ class CourseProvider extends ChangeNotifier {
     // Phase 2 — commit and cascade; any failure rolls back to `previous`.
     _scope = next;
     await _persistScope();
-    CourseLoader.invalidateCaches();
     try {
       await reloadCourse();
       // reloadCourse → load already ran a best-effort sync; the critical
@@ -838,39 +837,49 @@ class CourseProvider extends ChangeNotifier {
       firstFailure ??= error;
     }
 
-    try {
-      if (getIt.isRegistered<LanguageProvider>()) {
-        final languageProvider = getIt<LanguageProvider>();
-        languageProvider.setLanguageCode(code);
-        // Keep prefs in sync with the practice language. Awaited (plan P3):
-        // a failed preference write participates in the rollback instead of
-        // racing it as an unhandled fire-and-forget.
-        await languageProvider.cacheLanguage();
-      }
-    } catch (error) {
-      note(error, 'language sync');
-    }
-    try {
-      if (getIt.isRegistered<SrsProvider>()) {
-        await getIt<SrsProvider>().setLanguageFilter(code);
-      }
-    } catch (error) {
-      note(error, 'SRS language sync');
-    }
-    try {
-      if (getIt.isRegistered<GrammarReviewProvider>()) {
-        await getIt<GrammarReviewProvider>().setLanguageFilter(code);
-      }
-    } catch (error) {
-      note(error, 'grammar language sync');
-    }
-    try {
-      if (getIt.isRegistered<MistakeProvider>()) {
-        await getIt<MistakeProvider>().setLanguage(code);
-      }
-    } catch (error) {
-      note(error, 'mistake language sync');
-    }
+    await Future.wait([
+      () async {
+        try {
+          if (getIt.isRegistered<LanguageProvider>()) {
+            final languageProvider = getIt<LanguageProvider>();
+            languageProvider.setLanguageCode(code);
+            // Keep prefs in sync with the practice language. Awaited (plan P3):
+            // a failed preference write participates in the rollback instead of
+            // racing it as an unhandled fire-and-forget.
+            await languageProvider.cacheLanguage();
+          }
+        } catch (error) {
+          note(error, 'language sync');
+        }
+      }(),
+      () async {
+        try {
+          if (getIt.isRegistered<SrsProvider>()) {
+            await getIt<SrsProvider>().setLanguageFilter(code);
+          }
+        } catch (error) {
+          note(error, 'SRS language sync');
+        }
+      }(),
+      () async {
+        try {
+          if (getIt.isRegistered<GrammarReviewProvider>()) {
+            await getIt<GrammarReviewProvider>().setLanguageFilter(code);
+          }
+        } catch (error) {
+          note(error, 'grammar language sync');
+        }
+      }(),
+      () async {
+        try {
+          if (getIt.isRegistered<MistakeProvider>()) {
+            await getIt<MistakeProvider>().setLanguage(code);
+          }
+        } catch (error) {
+          note(error, 'mistake language sync');
+        }
+      }(),
+    ]);
     try {
       if (getIt.isRegistered<StudyStatsProvider>()) {
         getIt<StudyStatsProvider>().setLanguage(code);

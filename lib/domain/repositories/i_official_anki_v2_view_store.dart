@@ -31,6 +31,12 @@ abstract class IOfficialAnkiV2ViewStore {
 
   Future<List<OfficialAnkiV2ViewRow>> treeRows();
 
+  /// Lesson-level grouped projection for building section/unit/lesson shells
+  /// without transferring every individual card row across the DB isolate.
+  Future<List<OfficialAnkiV2LessonShellRow>> treeLessonShells({
+    Set<String>? sourceIds,
+  });
+
   Future<Set<String>> lessonIds();
 
   Future<Map<String, String>> lessonKeysById();

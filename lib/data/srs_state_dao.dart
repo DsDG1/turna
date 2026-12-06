@@ -101,18 +101,32 @@ class SrsStateDao implements ISrsStateStore {
     String? queue,
     String? languageCode,
   }) async {
-    final ids = wordIds.toSet();
+    final ids = wordIds.toSet().toList(growable: false);
     if (ids.isEmpty) return;
-    final query = _db.delete(_db.srsStates)..where((t) => t.wordId.isIn(ids));
-    if (queue != null) {
-      query.where((t) => t.queue.equals(queue));
+    final canonicalLang =
+        languageCode == null ? null : LanguageCodes.canonicalize(languageCode);
+    const chunkSize = 500;
+    Future<void> deleteChunk(List<String> chunk) async {
+      final query = _db.delete(_db.srsStates)..where((t) => t.wordId.isIn(chunk));
+      if (queue != null) {
+        query.where((t) => t.queue.equals(queue));
+      }
+      if (canonicalLang != null) {
+        query.where((t) => t.languageCode.equals(canonicalLang));
+      }
+      await query.go();
     }
-    if (languageCode != null) {
-      query.where(
-        (t) => t.languageCode.equals(LanguageCodes.canonicalize(languageCode)),
-      );
+
+    if (ids.length <= chunkSize) {
+      await deleteChunk(ids);
+      return;
     }
-    await query.go();
+    await _db.transaction(() async {
+      for (var i = 0; i < ids.length; i += chunkSize) {
+        final end = i + chunkSize > ids.length ? ids.length : i + chunkSize;
+        await deleteChunk(ids.sublist(i, end));
+      }
+    });
   }
 
   Future<void> deleteByLanguage(String languageCode) async {

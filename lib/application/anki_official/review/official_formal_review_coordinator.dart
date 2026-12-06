@@ -102,7 +102,10 @@ List<CanonicalMediaRef> formalReviewFlipMedia(
     if (tag.kind != OfficialAnkiAvKind.soundOrVideo) return null;
     final raw = tag.filename?.trim();
     if (raw == null || raw.isEmpty) return null;
-    final name = raw.split(RegExp(r'[/\\]')).last;
+    final slash = raw.lastIndexOf('/');
+    final backslash = raw.lastIndexOf('\\');
+    final sep = slash > backslash ? slash : backslash;
+    final name = sep >= 0 ? raw.substring(sep + 1) : raw;
     final dot = name.lastIndexOf('.');
     if (dot <= 0 || dot == name.length - 1) return null;
     final extension = name.substring(dot + 1).toLowerCase();

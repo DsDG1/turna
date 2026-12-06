@@ -161,7 +161,15 @@ class _TurnaGeometryBackdropState extends State<TurnaGeometryBackdrop> {
   static const _mutedBlurSigma = 6.0;
   static const _minimumMutedOpacity = 0.30;
 
-  double _parallaxOffset = 0;
+  // ValueNotifier decouples 60–120Hz scroll parallax updates from setState(),
+  // so scrolling never rebuilds the backdrop tree or restarts implicit tweens.
+  final ValueNotifier<double> _parallaxOffset = ValueNotifier<double>(0);
+
+  @override
+  void dispose() {
+    _parallaxOffset.dispose();
+    super.dispose();
+  }
 
   bool _onScrollNotification(ScrollNotification notification) {
     if (notification is! ScrollUpdateNotification ||
@@ -173,8 +181,8 @@ class _TurnaGeometryBackdropState extends State<TurnaGeometryBackdrop> {
     final next = (-notification.metrics.pixels * _parallaxFactor)
         .clamp(-_maxParallax, _maxParallax)
         .toDouble();
-    if (next == _parallaxOffset) return false;
-    setState(() => _parallaxOffset = next);
+    if (next == _parallaxOffset.value) return false;
+    _parallaxOffset.value = next;
     return false;
   }
 
@@ -213,9 +221,12 @@ class _TurnaGeometryBackdropState extends State<TurnaGeometryBackdrop> {
             child: result,
           );
         }
-        return result;
+        // Cache the already-blurred/muted bitmap outside ImageFiltered +
+        // Opacity so scroll translations composite a cached texture at 120fps
+        // instead of re-blurring on every scroll frame.
+        return RepaintBoundary(child: result);
       },
-      child: RepaintBoundary(child: field),
+      child: field,
     );
 
     return NotificationListener<ScrollNotification>(
@@ -228,13 +239,12 @@ class _TurnaGeometryBackdropState extends State<TurnaGeometryBackdrop> {
               child: ExcludeSemantics(
                 child: Align(
                   alignment: widget.alignment,
-                  child: TweenAnimationBuilder<double>(
-                    tween: Tween(end: reduceMotion ? 0 : _parallaxOffset),
-                    duration: duration,
-                    curve: TurnaMotion.easeOut,
+                  child: ValueListenableBuilder<double>(
+                    valueListenable: _parallaxOffset,
                     builder: (context, parallax, child) => Transform.translate(
                       key: const Key('turna-geometry-parallax'),
-                      offset: widget.offset + Offset(0, parallax),
+                      offset: widget.offset +
+                          Offset(0, reduceMotion ? 0 : parallax),
                       child: child,
                     ),
                     child: mutedField,

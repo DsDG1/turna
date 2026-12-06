@@ -1,3 +1,5 @@
+import 'dart:isolate';
+
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:turna/application/anki_official/official_anki_composition.dart';
@@ -40,65 +42,73 @@ class OfficialAnkiRetentionCurveService {
       return const [];
     }
 
-    ensureOfficialAnkiSqlite();
-
-    Database? db;
+    final collectionPath = collectionFile.path;
+    final idsCopy = List<int>.of(cardIds, growable: false);
     try {
-      db = sqlite3.open(collectionFile.path, mode: OpenMode.readOnly);
-      db.execute('PRAGMA busy_timeout = 3000');
+      // Offload read-only SQLite revlog aggregation to a worker isolate so
+      // large decks never stall the UI isolate.
+      return await Isolate.run(() {
+        ensureOfficialAnkiSqlite();
+        Database? db;
+        try {
+          db = sqlite3.open(collectionPath, mode: OpenMode.readOnly);
+          db.execute('PRAGMA busy_timeout = 3000');
 
-      final bucketTotal = <int, int>{};
-      final bucketRecalled = <int, int>{};
+          final bucketTotal = <int, int>{};
+          final bucketRecalled = <int, int>{};
 
-      const chunkSize = 500;
-      for (var i = 0; i < cardIds.length; i += chunkSize) {
-        final end =
-            (i + chunkSize < cardIds.length) ? i + chunkSize : cardIds.length;
-        final chunk = cardIds.sublist(i, end);
-        final placeholders = List.filled(chunk.length, '?').join(',');
+          const chunkSize = 500;
+          for (var i = 0; i < idsCopy.length; i += chunkSize) {
+            final end = (i + chunkSize < idsCopy.length)
+                ? i + chunkSize
+                : idsCopy.length;
+            final chunk = idsCopy.sublist(i, end);
+            final placeholders = List.filled(chunk.length, '?').join(',');
 
-        final rows = db.select('''
-          SELECT lastIvl, ease, COUNT(*) as cnt
-          FROM revlog
-          WHERE cid IN ($placeholders)
-            AND lastIvl > 0
-          GROUP BY lastIvl, ease
-        ''', chunk);
+            final rows = db.select('''
+              SELECT lastIvl, ease, COUNT(*) as cnt
+              FROM revlog
+              WHERE cid IN ($placeholders)
+                AND lastIvl > 0
+              GROUP BY lastIvl, ease
+            ''', chunk);
 
-        for (final row in rows) {
-          final lastIvl = row['lastIvl'] as int? ?? 0;
-          final ease = row['ease'] as int? ?? 0;
-          final count = row['cnt'] as int? ?? 0;
-          if (lastIvl <= 0 || count <= 0) continue;
+            for (final row in rows) {
+              final lastIvl = row['lastIvl'] as int? ?? 0;
+              final ease = row['ease'] as int? ?? 0;
+              final count = row['cnt'] as int? ?? 0;
+              if (lastIvl <= 0 || count <= 0) continue;
 
-          final b = _bucketFor(lastIvl);
-          bucketTotal[b] = (bucketTotal[b] ?? 0) + count;
-          if (ease > 1) {
-            bucketRecalled[b] = (bucketRecalled[b] ?? 0) + count;
+              final b = _bucketFor(lastIvl);
+              bucketTotal[b] = (bucketTotal[b] ?? 0) + count;
+              if (ease > 1) {
+                bucketRecalled[b] = (bucketRecalled[b] ?? 0) + count;
+              }
+            }
           }
-        }
-      }
 
-      final curve = <RetentionPoint>[];
-      for (final b in intervalBuckets) {
-        final total = bucketTotal[b] ?? 0;
-        if (total == 0) continue;
-        final recalled = bucketRecalled[b] ?? 0;
-        curve.add(RetentionPoint(
-          intervalBucketDays: b,
-          retention: recalled / total,
-          sampleSize: total,
-        ));
-      }
-      return curve;
+          final curve = <RetentionPoint>[];
+          for (final b in intervalBuckets) {
+            final total = bucketTotal[b] ?? 0;
+            if (total == 0) continue;
+            final recalled = bucketRecalled[b] ?? 0;
+            curve.add(RetentionPoint(
+              intervalBucketDays: b,
+              retention: recalled / total,
+              sampleSize: total,
+            ));
+          }
+          return curve;
+        } finally {
+          try {
+            db?.dispose();
+          } catch (_) {/* best-effort db dispose */}
+        }
+      });
     } catch (e, st) {
       logger.w(
           '[OfficialAnkiRetentionCurveService] error reading revlog: $e\n$st');
       return const [];
-    } finally {
-      try {
-        db?.dispose();
-      } catch (_) {/* best-effort db dispose */}
     }
   }
 }

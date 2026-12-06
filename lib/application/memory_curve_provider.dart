@@ -7,8 +7,8 @@ import 'package:injectable/injectable.dart';
 import 'package:turna/application/grammar_review_provider.dart';
 import 'package:turna/application/srs_provider.dart';
 import 'package:turna/core/fsrs_engine.dart';
-import 'package:turna/core/srs_scheduler.dart';
 import 'package:turna/domain/repositories/i_review_history_store.dart';
+import 'package:turna/domain/review/review_history.dart';
 import 'package:turna/domain/course/srs_word.dart';
 
 /// Computes the memory-curve / retention snapshot shown on the profile stats
@@ -28,7 +28,7 @@ class MemoryCurveProvider {
   final GrammarReviewProvider _grammar;
 
   /// Shared FSRS math for \(R(t,S)\) (no fuzz / no side effects).
-  final SrsScheduler _scheduler = FsrsEngine(enableFuzzing: false);
+  final FsrsEngine _scheduler = FsrsEngine(enableFuzzing: false);
 
   /// Interval buckets (days) used to bin the empirical retention curve.
   static const List<int> intervalBuckets = [1, 4, 7, 14, 21, 30, 60, 90, 180];
@@ -41,82 +41,111 @@ class MemoryCurveProvider {
       _snapshotForPrefix('anki-$importId-');
 
   Future<MemoryCurveSnapshot> _snapshotForPrefix(String? prefix) async {
-    final all = <SrsWord>[..._srs.state.values, ..._grammar.state.values]
-        .where((w) => prefix == null || w.wordId.startsWith(prefix))
-        .toList();
     final now = DateTime.now();
 
-    // Current retention: mean FSRS R over reviewed cards.
+    // Start SQL-side retention bucket aggregation immediately (O(9 rows) instead
+    // of loading the entire review_events table into Dart memory).
+    final Future<({List<RetentionPoint> curve, int totalReviews})>
+        retentionFuture = prefix == null
+            ? _reviewDao
+                .retentionByIntervalBucket(
+                  DateTime.fromMillisecondsSinceEpoch(0),
+                  now.add(const Duration(days: 1)),
+                  filter: ReviewHistoryFilter(languageCode: _srs.languageFilter),
+                )
+                .then((rows) => (
+                      curve: [
+                        for (final row in rows)
+                          RetentionPoint(
+                            intervalBucketDays: row.intervalBucketDays,
+                            retention:
+                                row.total == 0 ? 0 : row.recalled / row.total,
+                            sampleSize: row.total,
+                          ),
+                      ],
+                      totalReviews:
+                          rows.fold<int>(0, (n, row) => n + row.total),
+                    ))
+            : _reviewDao.allEvents().then((allEvents) {
+                final bucketRecalled = <int, int>{};
+                final bucketTotal = <int, int>{};
+                var matchedCount = 0;
+                for (final e in allEvents) {
+                  if (!e.cardId.startsWith(prefix)) continue;
+                  matchedCount++;
+                  final b = _bucketFor(e.prevIntervalDays);
+                  bucketTotal[b] = (bucketTotal[b] ?? 0) + 1;
+                  if (e.recalled) {
+                    bucketRecalled[b] = (bucketRecalled[b] ?? 0) + 1;
+                  }
+                }
+                final curve = <RetentionPoint>[];
+                for (final b in intervalBuckets) {
+                  final total = bucketTotal[b] ?? 0;
+                  if (total == 0) continue;
+                  final recalled = bucketRecalled[b] ?? 0;
+                  curve.add(RetentionPoint(
+                    intervalBucketDays: b,
+                    retention: recalled / total,
+                    sampleSize: total,
+                  ));
+                }
+                return (curve: curve, totalReviews: matchedCount);
+              });
+
+    // Single pass across all SRS + grammar cards for retention, mastery,
+    // forecast, and maturity buckets.
     var retentionSum = 0.0;
     var masterySum = 0.0;
     var tracked = 0;
-    for (final w in all) {
-      if (w.lastReviewedAt != null) {
-        final r = _scheduler.retrievability(w, now: now);
-        retentionSum += r;
-        masterySum += _scheduler.masteryScore(w, now: now);
-        tracked++;
-      }
-    }
-    final currentRetention = tracked > 0 ? retentionSum / tracked : 1.0;
-    final meanMastery = tracked > 0 ? masterySum / tracked : 0.0;
-
-    // Forecast: cards due within 1 / 7 / 30 days (inclusive of overdue).
+    var totalCards = 0;
     var dueToday = 0;
     var due7Days = 0;
     var due30Days = 0;
-    for (final w in all) {
-      final diffDays = w.dueAt.difference(now).inMinutes / 1440.0;
-      if (diffDays <= 0) dueToday++;
-      if (diffDays <= 7) due7Days++;
-      if (diffDays <= 30) due30Days++;
-    }
+    var newCards = 0;
+    var young = 0;
+    var mature = 0;
+    var leech = 0;
 
-    // Maturity breakdown.
-    var newCards = 0, young = 0, mature = 0, leech = 0;
-    for (final w in all) {
-      if (w.isLeech) {
-        leech++;
-      } else if (w.reps == 0) {
-        newCards++;
-      } else if (w.intervalDays < 21) {
-        young++;
-      } else {
-        mature++;
+    void visit(Iterable<SrsWord> words) {
+      for (final w in words) {
+        if (prefix != null && !w.wordId.startsWith(prefix)) continue;
+        totalCards++;
+        if (w.lastReviewedAt != null) {
+          final rm = _scheduler.retrievabilityAndMastery(w, now: now);
+          retentionSum += rm.retrievability;
+          masterySum += rm.mastery;
+          tracked++;
+        }
+        final diffDays = w.dueAt.difference(now).inMinutes / 1440.0;
+        if (diffDays <= 0) dueToday++;
+        if (diffDays <= 7) due7Days++;
+        if (diffDays <= 30) due30Days++;
+
+        if (w.isLeech) {
+          leech++;
+        } else if (w.reps == 0) {
+          newCards++;
+        } else if (w.intervalDays < 21) {
+          young++;
+        } else {
+          mature++;
+        }
       }
     }
 
-    // Empirical retention curve: recall rate bucketed by the interval that was
-    // in effect *before* each review (prevIntervalDays).
-    final events = (await _reviewDao.allEvents(
-      languageCode: prefix == null ? _srs.languageFilter : null,
-    ))
-        .where((e) => prefix == null || e.cardId.startsWith(prefix))
-        .toList();
-    final bucketRecalled = <int, int>{};
-    final bucketTotal = <int, int>{};
-    for (final e in events) {
-      final b = _bucketFor(e.prevIntervalDays);
-      bucketTotal[b] = (bucketTotal[b] ?? 0) + 1;
-      if (e.recalled) bucketRecalled[b] = (bucketRecalled[b] ?? 0) + 1;
-    }
-    final curve = <RetentionPoint>[];
-    for (final b in intervalBuckets) {
-      final total = bucketTotal[b] ?? 0;
-      if (total == 0) continue;
-      final recalled = bucketRecalled[b] ?? 0;
-      curve.add(RetentionPoint(
-        intervalBucketDays: b,
-        retention: recalled / total,
-        sampleSize: total,
-      ));
-    }
+    visit(_srs.state.values);
+    visit(_grammar.state.values);
+
+    final currentRetention = tracked > 0 ? retentionSum / tracked : 1.0;
+    final meanMastery = tracked > 0 ? masterySum / tracked : 0.0;
+    final retention = await retentionFuture;
 
     return MemoryCurveSnapshot(
       currentRetention: currentRetention,
       meanMastery: meanMastery,
       trackedCards: tracked,
-      totalCards: all.length,
+      totalCards: totalCards,
       forecast: Forecast(
           dueToday: dueToday, due7Days: due7Days, due30Days: due30Days),
       maturity: MaturityBreakdown(
@@ -125,8 +154,8 @@ class MemoryCurveProvider {
         mature: mature,
         leech: leech,
       ),
-      retentionByInterval: curve,
-      totalReviews: events.length,
+      retentionByInterval: retention.curve,
+      totalReviews: retention.totalReviews,
     );
   }
 

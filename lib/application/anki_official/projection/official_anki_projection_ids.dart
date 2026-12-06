@@ -3,14 +3,22 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+final Map<String, String> _profileKeyCache = <String, String>{};
+final Map<String, int> _stableTopDeckIdCache = <String, int>{};
+
 String officialAnkiProfileKey(String profileId) {
-  return sha256.convert(utf8.encode(profileId)).toString().substring(0, 12);
+  return _profileKeyCache.putIfAbsent(
+    profileId,
+    () => sha256.convert(utf8.encode(profileId)).toString().substring(0, 12),
+  );
 }
 
 /// Stable stand-in for a top-deck id when the deck tree did not supply one.
 int officialAnkiStableTopDeckId(String topDeckName) {
-  final bytes = sha256.convert(utf8.encode(topDeckName)).bytes;
-  return ByteData.sublistView(Uint8List.fromList(bytes)).getUint32(0);
+  return _stableTopDeckIdCache.putIfAbsent(topDeckName, () {
+    final bytes = sha256.convert(utf8.encode(topDeckName)).bytes;
+    return ByteData.sublistView(Uint8List.fromList(bytes)).getUint32(0);
+  });
 }
 
 String officialAnkiSectionId({

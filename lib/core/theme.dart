@@ -776,8 +776,15 @@ class TurnaTheme {
     );
   }
 
+  static final Map<int, Color> _glassCalmCache = <int, Color>{};
+
   /// 混色前先降 accent 的饱和度。[glassChroma] 只动彩度，不动浓度。
   static Color _glassCalm(Color accent) {
+    final key = accent.toARGB32();
+    return _glassCalmCache[key] ??= _computeGlassCalm(accent);
+  }
+
+  static Color _computeGlassCalm(Color accent) {
     final hsl = HSLColor.fromColor(accent);
     return hsl
         .withSaturation((hsl.saturation * glassChroma).clamp(0.0, 1.0))

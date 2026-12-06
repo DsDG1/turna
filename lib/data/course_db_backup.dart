@@ -1,5 +1,7 @@
 // Dart imports:
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 // Package imports:
 import 'package:path/path.dart' as p;
@@ -27,29 +29,73 @@ import 'package:turna/data/course_database.dart';
 ///
 /// Failures never block startup — the migration already ran unbacked before
 /// this existed, so logging and continuing is strictly no worse.
-Future<File?> backupCourseDbBeforeMigration(File dbFile) async {
+/// Fast-path check of the SQLite header's big-endian `user_version` (bytes
+/// 60..63). Returns `null` when the file is too small, lacks the SQLite magic
+/// header, or has a non-empty `-wal` sidecar (which might hold an uncheckpointed
+/// `user_version` update) so the caller falls back to opening SQLite.
+Future<int?> _tryReadHeaderUserVersion(File dbFile) async {
+  final wal = File('${dbFile.path}-wal');
+  if (await wal.exists() && await wal.length() > 0) return null;
+  final raf = await dbFile.open();
+  try {
+    final header = await raf.read(64);
+    if (header.length < 64) return null;
+    // Verify "SQLite format 3\0" magic prefix (first 16 bytes).
+    const magic = 'SQLite format 3\x00';
+    for (var i = 0; i < 16; i++) {
+      if (header[i] != magic.codeUnitAt(i)) return null;
+    }
+    final data = ByteData.sublistView(header);
+    return data.getInt32(60, Endian.big);
+  } finally {
+    await raf.close();
+  }
+}
+
+Future<File?> backupCourseDbBeforeMigration(
+  File dbFile, {
+  void Function()? isolateSetup,
+}) async {
   try {
     if (!await dbFile.exists()) return null;
-    final raw = sqlite3.sqlite3.open(dbFile.path);
-    try {
-      final version =
-          raw.select('PRAGMA user_version').first['user_version'] as int;
-      if (version <= 0 || version == CourseDatabase.kSchemaVersion) {
-        return null;
-      }
-      final target = File('${dbFile.path}.v$version.bak');
-      if (await target.exists()) {
-        await target.delete();
-      }
-      final literal = target.path.replaceAll("'", "''");
-      raw.execute("VACUUM INTO '$literal'");
-      logger.i(
-        'Course DB pre-migration backup written: ${target.path} (v$version)',
-      );
-      return target;
-    } finally {
-      raw.dispose();
+    // Fast path: when no WAL frames are pending, read the 4-byte user_version
+    // directly from the SQLite header instead of opening sqlite3 on startup.
+    final headerVersion = await _tryReadHeaderUserVersion(dbFile);
+    if (headerVersion != null &&
+        (headerVersion <= 0 || headerVersion == CourseDatabase.kSchemaVersion)) {
+      return null;
     }
+
+    final dbPath = dbFile.path;
+    const expectedSchema = CourseDatabase.kSchemaVersion;
+    // Offload raw sqlite3 open + optional VACUUM INTO off the UI isolate so
+    // neither WAL header reads nor full DB snapshots stall the first frame.
+    final result = await Isolate.run(() {
+      isolateSetup?.call();
+      final raw = sqlite3.sqlite3.open(dbPath);
+      try {
+        final version =
+            raw.select('PRAGMA user_version').first['user_version'] as int;
+        if (version <= 0 || version == expectedSchema) {
+          return null;
+        }
+        final targetPath = '$dbPath.v$version.bak';
+        final target = File(targetPath);
+        if (target.existsSync()) {
+          target.deleteSync();
+        }
+        final literal = targetPath.replaceAll("'", "''");
+        raw.execute("VACUUM INTO '$literal'");
+        return (path: targetPath, version: version);
+      } finally {
+        raw.dispose();
+      }
+    });
+    if (result == null) return null;
+    logger.i(
+      'Course DB pre-migration backup written: ${result.path} (v${result.version})',
+    );
+    return File(result.path);
   } catch (error) {
     logger.w('Course DB pre-migration backup failed (continuing): $error');
     return null;

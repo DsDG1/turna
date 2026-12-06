@@ -161,6 +161,53 @@ class AnkiUnificationDao implements IAnkiUnificationStore {
     );
   }
 
+  @override
+  Future<void> ensureInitialBatch({
+    required String courseId,
+    required String sourceId,
+    required Iterable<int> cardIds,
+    required Set<int> studiedCardIds,
+    required DateTime studiedIntroducedAt,
+  }) async {
+    final ids = cardIds is List<int> ? cardIds : cardIds.toList(growable: false);
+    if (ids.isEmpty) return;
+    final studiedMs = studiedIntroducedAt.millisecondsSinceEpoch;
+    const chunkSize = 120; // 120 * 7 = 840 bind params (< 999 SQLite floor)
+    await _db.transaction(() async {
+      for (var start = 0; start < ids.length; start += chunkSize) {
+        final end =
+            start + chunkSize > ids.length ? ids.length : start + chunkSize;
+        final chunk = ids.sublist(start, end);
+        final placeholders = List.filled(
+          chunk.length,
+          '(?, ?, ?, ?, ?, ?, NULL, NULL, 1)',
+        ).join(',');
+        final args = <Object?>[];
+        for (final cardId in chunk) {
+          final studied = studiedCardIds.contains(cardId);
+          args.add(courseId);
+          args.add(sourceId);
+          args.add(cardId);
+          args.add(
+            studied
+                ? CardIntroductionStatus.introduced.name
+                : CardIntroductionStatus.unintroduced.name,
+          );
+          args.add(studied ? CardIntroducedBy.importedHistory.name : null);
+          args.add(studied ? studiedMs : null);
+        }
+        await _db.customStatement(
+          'INSERT INTO anki_card_introduction_states ('
+          'course_id, source_id, card_id, status, introduced_by, '
+          'introduced_at, first_lesson_id, last_studied_at, version'
+          ') VALUES $placeholders '
+          'ON CONFLICT(course_id, source_id, card_id) DO NOTHING',
+          args,
+        );
+      }
+    });
+  }
+
   /// Upgrades one card's introduction row to introduced because imported
   /// history (reps>=1) proves it was already studied. Returns whether the
   /// row was inserted or upgraded; rows already introduced or retired are
@@ -197,6 +244,89 @@ class AnkiUnificationDao implements IAnkiUnificationStore {
       ],
     );
     return affected > 0;
+  }
+
+  @override
+  Future<List<int>> adoptImportedHistoryBatch({
+    required String courseId,
+    required String sourceId,
+    required Iterable<int> cardIds,
+    required DateTime adoptedAt,
+  }) async {
+    final ids = cardIds.toSet().toList(growable: false);
+    if (ids.isEmpty) return const <int>[];
+    final adoptedMs = adoptedAt.millisecondsSinceEpoch;
+    final changed = <int>[];
+    await _db.transaction(() async {
+      // Find cards already in a terminal/non-unintroduced state so we skip them
+      // and know the exact changed subset without relying on SQLite RETURNING.
+      final alreadyHandled = <int>{};
+      const selectChunk = 450;
+      for (var start = 0; start < ids.length; start += selectChunk) {
+        final end = start + selectChunk > ids.length
+            ? ids.length
+            : start + selectChunk;
+        final chunk = ids.sublist(start, end);
+        final placeholders = List.filled(chunk.length, '?').join(',');
+        final rows = await _db.customSelect(
+          'SELECT card_id FROM anki_card_introduction_states '
+          'WHERE course_id = ? AND source_id = ? '
+          "AND status != 'unintroduced' AND card_id IN ($placeholders)",
+          variables: [
+            Variable.withString(courseId),
+            Variable.withString(sourceId),
+            for (final id in chunk) Variable.withInt(id),
+          ],
+        ).get();
+        for (final row in rows) {
+          alreadyHandled.add(row.read<int>('card_id'));
+        }
+      }
+
+      final toUpgrade = [
+        for (final id in ids)
+          if (!alreadyHandled.contains(id)) id,
+      ];
+      if (toUpgrade.isEmpty) return;
+
+      const writeChunk = 180; // 180 * 5 = 900 bind params
+      for (var start = 0; start < toUpgrade.length; start += writeChunk) {
+        final end = start + writeChunk > toUpgrade.length
+            ? toUpgrade.length
+            : start + writeChunk;
+        final chunk = toUpgrade.sublist(start, end);
+        final placeholders = List.filled(
+          chunk.length,
+          "(?, ?, ?, 'introduced', 'importedHistory', ?, NULL, ?, 1)",
+        ).join(',');
+        final args = <Object?>[];
+        for (final cardId in chunk) {
+          args.add(courseId);
+          args.add(sourceId);
+          args.add(cardId);
+          args.add(adoptedMs);
+          args.add(adoptedMs);
+        }
+        await _db.customStatement(
+          'INSERT INTO anki_card_introduction_states ('
+          'course_id, source_id, card_id, status, introduced_by, '
+          'introduced_at, first_lesson_id, last_studied_at, version'
+          ') VALUES $placeholders '
+          'ON CONFLICT(course_id, source_id, card_id) DO UPDATE SET '
+          "status = 'introduced', "
+          'introduced_by = COALESCE('
+          "anki_card_introduction_states.introduced_by, 'importedHistory'), "
+          'introduced_at = COALESCE('
+          'anki_card_introduction_states.introduced_at, excluded.introduced_at), '
+          'last_studied_at = excluded.last_studied_at, '
+          'version = anki_card_introduction_states.version + 1 '
+          "WHERE anki_card_introduction_states.status = 'unintroduced'",
+          args,
+        );
+      }
+      changed.addAll(toUpgrade);
+    });
+    return changed;
   }
 
   /// P5F-31: drop every unification row owned by [courseId] (official source

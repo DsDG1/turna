@@ -72,6 +72,7 @@ class _AnkiCardBrowserPageState extends State<AnkiCardBrowserPage> {
   /// 自带 LRU，这里只记「已取回的终值」让行随 setState 升级。
   final Map<int, (String front, String back)> _loadedPreviews = {};
   final Set<int> _previewsInFlight = {};
+  Timer? _previewFlushTimer;
 
   @override
   void initState() {
@@ -82,6 +83,7 @@ class _AnkiCardBrowserPageState extends State<AnkiCardBrowserPage> {
   @override
   void dispose() {
     _burstDebounce?.cancel();
+    _previewFlushTimer?.cancel();
     _searchController.dispose();
     _tagController.dispose();
     super.dispose();
@@ -180,8 +182,12 @@ class _AnkiCardBrowserPageState extends State<AnkiCardBrowserPage> {
           cached.$2 == preview.back) {
         return;
       }
-      setState(() {
-        _loadedPreviews[row.cardId] = (preview.front, preview.back);
+      _loadedPreviews[row.cardId] = (preview.front, preview.back);
+      // Coalesce rapid preview completions while scrolling into a single
+      // batched rebuild (~2 frames) instead of N full-page setState() storms.
+      _previewFlushTimer ??= Timer(const Duration(milliseconds: 32), () {
+        _previewFlushTimer = null;
+        if (mounted) setState(() {});
       });
     } finally {
       _previewsInFlight.remove(row.cardId);

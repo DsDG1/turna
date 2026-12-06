@@ -175,10 +175,12 @@ class OfficialAnkiSourceAwareStats {
     var unintroducedCount = 0;
     var userSuspended = 0;
     try {
-      retentionCurve = await const OfficialAnkiRetentionCurveService()
-          .retentionCurveForCards(ids);
-      final introduced = await CardIntroductionStore.resolve()
-          .introducedCardIdsFromLedger(src.sourceId);
+      final (curve, introduced) = await (
+        const OfficialAnkiRetentionCurveService().retentionCurveForCards(ids),
+        CardIntroductionStore.resolve()
+            .introducedCardIdsFromLedger(src.sourceId),
+      ).wait;
+      retentionCurve = curve;
       unintroducedCount =
           cards.where((c) => !introduced.contains(c.cardId)).length;
       userSuspended = (suspendedCards > unintroducedCount)

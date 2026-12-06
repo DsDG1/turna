@@ -187,13 +187,6 @@ class OfficialAnkiHomeDueSync {
         // fail the refresh — the next pass retries.
         await _adoptImportedHistory(session);
 
-        // P1 lock reconcile: unintroduced cards of every projected source
-        // stay suspended in the scheduler, so the due/learn/new searches
-        // below already exclude them. Also self-heals anything that slipped
-        // past the publish hook (imports pre-dating P1, a failed unlock).
-        // Failures never fail the refresh — the next pass retries.
-        await _reconcileLocks();
-
         Future<Set<int>> fetchByQuery(String query) async {
           final ids = <int>{};
           String? pageToken;
@@ -214,35 +207,72 @@ class OfficialAnkiHomeDueSync {
           return ids;
         }
 
-        Future<Set<int>> fetchSuspendedCardIds({int? deckId}) => fetchByQuery(
-            deckId == null ? 'is:suspended' : 'deck:$deckId is:suspended');
+        // Fetch suspended/buried once so lock reconciliation can skip cards
+        // that are ALREADY suspended (0 FFI writes in steady state instead of
+        // 100+ write calls every 2 minutes) and due collection can reuse them.
+        final prefetchedSuspended = await fetchByQuery('is:suspended');
+
+        // P1 lock reconcile: unintroduced cards of every projected source
+        // stay suspended in the scheduler, so the due/learn/new searches
+        // below already exclude them. Also self-heals anything that slipped
+        // past the publish hook (imports pre-dating P1, a failed unlock).
+        // Failures never fail the refresh — the next pass retries.
+        await _reconcileLocks(alreadySuspended: prefetchedSuspended);
+
+        var firstCollect = true;
+        Future<Set<int>> fetchSuspendedCardIds({int? deckId}) {
+          if (deckId == null && firstCollect) {
+            firstCollect = false;
+            return Future.value(prefetchedSuspended);
+          }
+          return fetchByQuery(
+              deckId == null ? 'is:suspended' : 'deck:$deckId is:suspended');
+        }
 
         Future<Set<int>> fetchBuriedCardIds({int? deckId}) => fetchByQuery(
             deckId == null ? 'is:buried' : 'deck:$deckId is:buried');
 
-        // Exact card-id formal due (ADR 0044): all six sets
-        // per source, never count approximation. The router is pure — it
-        // only collects. `is:new`/`is:learn` match on card type, so the
-        // due search must negate suspended/buried explicitly (the formula
-        // subtracts the same sets as defense in depth); the un-negated
-        // search keeps the raw counts that feed the "unintroduced new"
-        // hint.
-        Future<Set<int>> searchSchedulerDue({required int deckId}) =>
-            fetchByQuery(
-              'did:$deckId (is:due OR is:learn OR is:new) '
-              '-is:suspended -is:buried',
-            );
+        // Exact card-id formal due (ADR 0044): memoize the unfiltered deck
+        // search per pass so we issue ONE full-deck paginated FFI sweep per
+        // deck instead of two identical sweeps differing only by
+        // `-is:suspended -is:buried`.
+        final unfilteredCache = <int, Set<int>>{};
+        Future<Set<int>> fetchUnfilteredDeck(int deckId) async {
+          final cached = unfilteredCache[deckId];
+          if (cached != null) return cached;
+          final result = await fetchByQuery(
+            'did:$deckId (is:due OR is:learn OR is:new)',
+          );
+          unfilteredCache[deckId] = result;
+          return result;
+        }
+
+        final prefetchedBuried = await fetchBuriedCardIds();
+        var firstBuried = true;
+        Future<Set<int>> fetchBuriedCardIdsCached({int? deckId}) {
+          if (deckId == null && firstBuried) {
+            firstBuried = false;
+            return Future.value(prefetchedBuried);
+          }
+          return fetchBuriedCardIds(deckId: deckId);
+        }
+
+        Future<Set<int>> searchSchedulerDue({required int deckId}) async {
+          final unfiltered = await fetchUnfilteredDeck(deckId);
+          return unfiltered
+              .difference(prefetchedSuspended)
+              .difference(prefetchedBuried);
+        }
+
         Future<Set<int>> searchUnfilteredDue({required int deckId}) =>
-            fetchByQuery(
-              'did:$deckId (is:due OR is:learn OR is:new)',
-            );
+            fetchUnfilteredDeck(deckId);
         final baseGeneration = repo.generation;
         final collected = await _collectFormalDueCardIds(
           sources: sources,
           searchSchedulerDueCardIds: searchSchedulerDue,
           searchUnfilteredDueCardIds: searchUnfilteredDue,
           getSuspendedCardIds: fetchSuspendedCardIds,
-          getBuriedCardIds: fetchBuriedCardIds,
+          getBuriedCardIds: fetchBuriedCardIdsCached,
         );
         if (repo.isStale(baseGeneration)) {
           // A mutation or concurrent refresh landed while we were
@@ -252,13 +282,25 @@ class OfficialAnkiHomeDueSync {
             '[OfficialAnkiHomeDueSync] generation moved during collect; '
             'retrying once',
           );
+          unfilteredCache.clear();
+          final retrySuspended = await fetchByQuery('is:suspended');
+          final retryBuried = await fetchByQuery('is:buried');
           final retryBase = repo.generation;
           final retried = await _collectFormalDueCardIds(
             sources: sources,
-            searchSchedulerDueCardIds: searchSchedulerDue,
+            searchSchedulerDueCardIds: ({required int deckId}) async {
+              final unfiltered = await fetchUnfilteredDeck(deckId);
+              return unfiltered
+                  .difference(retrySuspended)
+                  .difference(retryBuried);
+            },
             searchUnfilteredDueCardIds: searchUnfilteredDue,
-            getSuspendedCardIds: fetchSuspendedCardIds,
-            getBuriedCardIds: fetchBuriedCardIds,
+            getSuspendedCardIds: ({int? deckId}) => deckId == null
+                ? Future.value(retrySuspended)
+                : fetchSuspendedCardIds(deckId: deckId),
+            getBuriedCardIds: ({int? deckId}) => deckId == null
+                ? Future.value(retryBuried)
+                : fetchBuriedCardIds(deckId: deckId),
           );
           final result = repo.commit(
             const OfficialFormalDueSnapshotBuilder().build(
@@ -321,7 +363,7 @@ class OfficialAnkiHomeDueSync {
     _lastLockReconciliation = null;
   }
 
-  Future<void> _reconcileLocks() async {
+  Future<void> _reconcileLocks({Set<int>? alreadySuspended}) async {
     final last = _lastLockReconciliation;
     final now = DateTime.now();
     if (last != null && now.difference(last) < const Duration(minutes: 2)) {
@@ -336,7 +378,10 @@ class OfficialAnkiHomeDueSync {
       final reconciler = OfficialAnkiLockReconciler.resolve();
       for (final s in sources) {
         if (s.state == 'active') {
-          await reconciler.reconcileSource(sourceId: s.sourceId);
+          await reconciler.reconcileSource(
+            sourceId: s.sourceId,
+            alreadySuspended: alreadySuspended,
+          );
         }
       }
       _lastLockReconciliation = DateTime.now();

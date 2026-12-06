@@ -169,10 +169,22 @@ class ChangelogFromAsset extends StatelessWidget {
     this.showFallbackBanner = false,
   });
 
+  static final Map<String, Future<({String raw, List<ChangelogRelease> releases})>>
+      _parsedAssetCache = {};
+
+  static Future<({String raw, List<ChangelogRelease> releases})> _loadParsed(
+    String path,
+  ) {
+    return _parsedAssetCache.putIfAbsent(path, () async {
+      final raw = await rootBundle.loadString(path);
+      return (raw: raw, releases: parseChangelogMarkdown(raw));
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<String>(
-      future: rootBundle.loadString(assetPath),
+    return FutureBuilder<({String raw, List<ChangelogRelease> releases})>(
+      future: _loadParsed(assetPath),
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return Center(
@@ -201,8 +213,8 @@ class ChangelogFromAsset extends StatelessWidget {
             sourceText: null,
           );
         }
-        final releases = parseChangelogMarkdown(snapshot.data!);
-        if (releases.isEmpty) {
+        final data = snapshot.data!;
+        if (data.releases.isEmpty) {
           return _ReleaseList(
             releases: fallbackReleases,
             banner: showFallbackBanner ? AppStrings.changeloadFallback : null,
@@ -210,9 +222,9 @@ class ChangelogFromAsset extends StatelessWidget {
           );
         }
         return _ReleaseList(
-          releases: releases,
+          releases: data.releases,
           banner: null,
-          sourceText: snapshot.data,
+          sourceText: data.raw,
         );
       },
     );

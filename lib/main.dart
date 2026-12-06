@@ -5,6 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+// Package imports:
+import 'package:flutter_svg/flutter_svg.dart';
+
 // Project imports:
 import 'package:turna/application/ai/ai_explain_prefs.dart';
 import 'package:turna/application/ai/ai_prompt_overrides.dart';
@@ -42,16 +45,14 @@ Future<void> main() async {
   _installGlobalErrorHandlers();
 
   WidgetsFlutterBinding.ensureInitialized();
+  // Hold all 109 bundled SVGs (icons + illustrations) in memory without LRU
+  // eviction and re-parsing on tab switches (default cap is 100).
+  svg.cache.maximumSize = 256;
   configureDependencies();
 
   // AppPrefs (and other async-native services) must be registered before the
   // first frame because MultiProvider creates ThemeProvider immediately.
   await setupLocator();
-
-  // 透明度报告:挂上本地日志捕获,跨重启保留。
-  // 必须在 configureDependencies 之后,这样 logger 已是单例;
-  // 放在 runApp 之前,确保第一帧之前的早期日志也能进入。
-  await LogCapture.instance.install();
 
   // When companion explain prefs change (language/depth), drop engine cache so
   // stale replies in the wrong language are not replayed.
@@ -61,18 +62,19 @@ Future<void> main() async {
     } catch (_) {/* AiEngine may be unregistered — best-effort cache clear */}
   };
 
-  // 用户对系统提示词的追加要求。必须在第一帧前读回：provider 在首次请求时
-  // 直接同步取文本，晚一步加载会让第一轮对话用不上自定义。
-  await AiPromptOverridesStore.resolve().load();
-
-  // Lock the app to portrait unless the user has enabled auto-rotation in
-  // Settings (default off). Applied before the first frame so the splash is
-  // already portrait; the live toggle is handled by _OrientationController.
-  await SystemChrome.setPreferredOrientations(
-    getIt<SettingsProvider>().autoRotateEnabled
-        ? []
-        : [DeviceOrientation.portraitUp],
-  );
+  // Run independent pre-first-frame tasks concurrently:
+  // 1) Local transparency log capture (reuses cached appDocuments dir);
+  // 2) User AI prompt overrides (read synchronously on first request);
+  // 3) Portrait orientation lock before splash paints.
+  await Future.wait([
+    LogCapture.instance.install(documentsDir: cachedAppDocumentsDir),
+    AiPromptOverridesStore.resolve().load(),
+    SystemChrome.setPreferredOrientations(
+      getIt<SettingsProvider>().autoRotateEnabled
+          ? []
+          : [DeviceOrientation.portraitUp],
+    ),
+  ]);
 
   // Kick off the course load on the first frame instead of blocking before
   // runApp. CourseTree renders its own loading indicator until the shells

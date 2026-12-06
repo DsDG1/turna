@@ -253,86 +253,91 @@ class DatabaseSeeder {
     return wrote;
   }
 
-  Future<bool> _seedLanguageIfNeeded(LanguageDescriptor language) =>
-      db.transaction(() async {
-        final uninstalled = await _readMeta(metaUninstalledFor(language.code));
-        if (uninstalled != null) {
-          return false;
-        }
-        final indexRaw =
-            await _tryLoadAsset(CourseLoader.indexAssetFor(language.code));
-        if (indexRaw == null) {
-          logger.w(
-            'Skipping seed for ${language.code}: missing '
-            '${CourseLoader.indexAssetFor(language.code)}',
-          );
-          return false;
-        }
-        final index = jsonDecode(indexRaw) as Map<String, dynamic>;
-        final indexLanguage = LanguageCodes.canonicalize(
-          '${index['language'] ?? language.code}',
-        );
-        if (indexLanguage != language.code) {
-          throw StateError(
-            'Language manifest/index mismatch: manifest ${language.code} '
-            'vs index.json $indexLanguage',
-          );
-        }
-        final indexVersion = '${index['version'] ?? 0}';
+  Future<bool> _seedLanguageIfNeeded(LanguageDescriptor language) async {
+    // Perform read-only version checks and asset I/O outside a write
+    // transaction so we never hold a SQLite write lock during asset reads.
+    final uninstalled = await _readMeta(metaUninstalledFor(language.code));
+    if (uninstalled != null) {
+      return false;
+    }
+    final (indexRaw, expressionsRaw) = await (
+      _tryLoadAsset(CourseLoader.indexAssetFor(language.code)),
+      _tryLoadAsset(CourseLoader.expressionsAssetFor(language.code)),
+    ).wait;
+    if (indexRaw == null) {
+      logger.w(
+        'Skipping seed for ${language.code}: missing '
+        '${CourseLoader.indexAssetFor(language.code)}',
+      );
+      return false;
+    }
+    final index = jsonDecode(indexRaw) as Map<String, dynamic>;
+    final indexLanguage = LanguageCodes.canonicalize(
+      '${index['language'] ?? language.code}',
+    );
+    if (indexLanguage != language.code) {
+      throw StateError(
+        'Language manifest/index mismatch: manifest ${language.code} '
+        'vs index.json $indexLanguage',
+      );
+    }
+    final indexVersion = '${index['version'] ?? 0}';
+    final expressionsVersion = expressionsRaw == null
+        ? '0'
+        : '${(jsonDecode(expressionsRaw) as Map<String, dynamic>)['version'] ?? 0}';
+    final assetVersion = '$indexVersion+$expressionsVersion';
 
-        final expressionsRaw = await _tryLoadAsset(
-          CourseLoader.expressionsAssetFor(language.code),
-        );
-        final expressionsVersion = expressionsRaw == null
-            ? '0'
-            : '${(jsonDecode(expressionsRaw) as Map<String, dynamic>)['version'] ?? 0}';
-        final assetVersion = '$indexVersion+$expressionsVersion';
+    final (storedMeta, legacyMeta, existingSections) = await (
+      _readMeta(metaContentVersionFor(language.code)),
+      language.code == LanguageCodes.turkish
+          ? _readMeta(metaContentVersion)
+          : Future<String?>.value(null),
+      (db.select(db.sections)
+            ..where((t) => t.languageCode.equals(language.code))
+            ..limit(1))
+          .get(),
+    ).wait;
+    var storedVersion = storedMeta;
+    if (language.code == LanguageCodes.turkish) {
+      if (storedVersion == null) {
+        storedVersion = legacyMeta;
+      } else if (legacyMeta != null &&
+          legacyMeta != storedVersion &&
+          legacyMeta != assetVersion) {
+        storedVersion = legacyMeta;
+      }
+    }
+    final hasSections = existingSections.isNotEmpty;
 
-        var storedVersion =
-            await _readMeta(metaContentVersionFor(language.code));
-        if (language.code == LanguageCodes.turkish) {
-          final legacy = await _readMeta(metaContentVersion);
-          if (storedVersion == null) {
-            storedVersion = legacy;
-          } else if (legacy != null &&
-              legacy != storedVersion &&
-              legacy != assetVersion) {
-            storedVersion = legacy;
-          }
-        }
-        final existingSections = await (db.select(db.sections)
-              ..where((t) => t.languageCode.equals(language.code))
-              ..limit(1))
-            .get();
-        final hasSections = existingSections.isNotEmpty;
+    if (storedVersion == assetVersion && hasSections) {
+      return false;
+    }
 
-        if (storedVersion == assetVersion && hasSections) {
-          return false;
-        }
+    if (storedVersion != null && storedVersion != assetVersion) {
+      logger.i(
+        'Course ${language.code} version $storedVersion → $assetVersion; reseeding',
+      );
+    } else if (storedVersion == assetVersion && !hasSections) {
+      logger.i(
+        'Course ${language.code} version $assetVersion matches but sections '
+        'missing; reseeding',
+      );
+    } else {
+      logger.i(
+        'Course ${language.code} empty or unversioned; seeding $assetVersion',
+      );
+    }
 
-        if (storedVersion != null && storedVersion != assetVersion) {
-          logger.i(
-            'Course ${language.code} version $storedVersion → $assetVersion; reseeding',
-          );
-        } else if (storedVersion == assetVersion && !hasSections) {
-          logger.i(
-            'Course ${language.code} version $assetVersion matches but sections '
-            'missing; reseeding',
-          );
-        } else {
-          logger.i(
-            'Course ${language.code} empty or unversioned; seeding $assetVersion',
-          );
-        }
-
-        await _clearLanguageTables(language.code);
-        await _seedLanguage(language, indexRaw: indexRaw, index: index);
-        await _writeMeta(metaContentVersionFor(language.code), assetVersion);
-        if (language.code == LanguageCodes.turkish) {
-          await _writeMeta(metaContentVersion, assetVersion);
-        }
-        return true;
-      });
+    return db.transaction(() async {
+      await _clearLanguageTables(language.code);
+      await _seedLanguage(language, indexRaw: indexRaw, index: index);
+      await _writeMeta(metaContentVersionFor(language.code), assetVersion);
+      if (language.code == LanguageCodes.turkish) {
+        await _writeMeta(metaContentVersion, assetVersion);
+      }
+      return true;
+    });
+  }
 
   Future<String?> _readMeta(String key) async {
     final row = await (db.select(db.courseMeta)

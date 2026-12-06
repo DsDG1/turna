@@ -643,12 +643,16 @@ class _DashedBorderPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = _strokeWidth;
     final metric = path.computeMetrics().first;
+    // Accumulate all dash segments into a single Path so the GPU executes 1
+    // drawPath command instead of ~60–100 separate draw calls per card.
+    final dashed = Path();
     var distance = 0.0;
     while (distance < metric.length) {
       final next = math.min(distance + _dashWidth, metric.length);
-      canvas.drawPath(metric.extractPath(distance, next), paint);
+      dashed.addPath(metric.extractPath(distance, next), Offset.zero);
       distance = next + _dashGap;
     }
+    canvas.drawPath(dashed, paint);
   }
 
   @override

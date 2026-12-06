@@ -185,10 +185,30 @@ class FsrsEngine implements SrsScheduler {
 
   @override
   double retrievability(SrsWord word, {DateTime? now}) {
-    final card = _toFsrsCard(word);
-    if (card.stability == null || card.lastReview == null) {
+    final lastReviewedAt = word.lastReviewedAt;
+    if (lastReviewedAt == null) {
       return word.reps == 0 ? 0.0 : 1.0;
     }
+    final stability = word.stability ??
+        (word.reps > 0 ? max(0.001, word.intervalDays.toDouble()) : null);
+    if (stability == null) {
+      return word.reps == 0 ? 0.0 : 1.0;
+    }
+    final state = fsrs.State.fromValue(
+      (word.stability != null && word.difficulty != null
+              ? word.fsrsState
+              : (word.reps > 0 ? 2 : 1))
+          .clamp(1, 3),
+    );
+    final card = fsrs.Card(
+      cardId: word.wordId.hashCode,
+      state: state,
+      step: word.learningStep,
+      stability: stability,
+      difficulty: word.difficulty,
+      due: word.dueAt.toUtc(),
+      lastReview: lastReviewedAt.toUtc(),
+    );
     return _scheduler
         .getCardRetrievability(
           card,
@@ -197,14 +217,25 @@ class FsrsEngine implements SrsScheduler {
         .clamp(0.0, 1.0);
   }
 
-  @override
-  double masteryScore(SrsWord word, {DateTime? now}) {
+  /// Single-pass computation of both [retrievability] and [masteryScore] to
+  /// avoid evaluating the forgetting curve twice per card in dashboards.
+  ({double retrievability, double mastery}) retrievabilityAndMastery(
+    SrsWord word, {
+    DateTime? now,
+  }) {
     final r = retrievability(word, now: now);
     final s = word.stability ??
         (word.reps > 0 ? max(0.001, word.intervalDays.toDouble()) : 0.0);
     final stabilityFactor = 1.0 - exp(-s / masteryStabilityRefDays);
-    return (r * stabilityFactor).clamp(0.0, 1.0);
+    return (
+      retrievability: r,
+      mastery: (r * stabilityFactor).clamp(0.0, 1.0),
+    );
   }
+
+  @override
+  double masteryScore(SrsWord word, {DateTime? now}) =>
+      retrievabilityAndMastery(word, now: now).mastery;
 
   static fsrs.Rating _toRating(int quality) {
     if (quality <= 2) return fsrs.Rating.again;

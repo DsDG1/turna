@@ -443,7 +443,7 @@ class _CourseTreeState extends State<CourseTree> with TickerProviderStateMixin {
     required Widget tile,
   }) {
     final reveal = _revealByUnit[item.revealControllerKey];
-    if (reveal == null) {
+    if (reveal == null || reveal.status == AnimationStatus.completed) {
       return KeyedSubtree(key: item.key, child: tile);
     }
     final sizeFactor = reveal.drive(

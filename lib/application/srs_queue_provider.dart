@@ -832,6 +832,22 @@ abstract class SrsQueueProvider extends ChangeNotifier {
     _bumpReviewDataRevision();
   }
 
+  /// Persist a single modified [word] without rewriting the entire queue table.
+  @protected
+  Future<void> persistOne(Map<String, SrsWord> map, SrsWord word) async {
+    _commit(map);
+    try {
+      await srsDao.upsert(
+        queueId,
+        word,
+        languageCode: _languageFilter,
+      );
+    } catch (e, st) {
+      logger.w('$logTag persistOne failed: $e', stackTrace: st);
+    }
+    _bumpReviewDataRevision();
+  }
+
   Future<void> _writeBatch(
     Iterable<SrsWord> words, {
     String? languageCode,

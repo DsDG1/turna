@@ -115,8 +115,11 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  final ValueNotifier<bool> _barHidden = ValueNotifier<bool>(false);
+
   @override
   void dispose() {
+    _barHidden.dispose();
     _courseProvider?.removeListener(_onCourseContentChanged);
     getIt<TabRouter>().index.removeListener(_onTabRouteChanged);
     super.dispose();
@@ -134,7 +137,7 @@ class _HomePageState extends State<HomePage> {
         scrollDelta: notification.scrollDelta,
       );
       if (changed) {
-        setState(() {});
+        _barHidden.value = _hidePolicy.hidden;
       }
     } else if (notification is UserScrollNotification &&
         notification.direction == ScrollDirection.idle) {
@@ -261,8 +264,12 @@ class _HomePageState extends State<HomePage> {
         backgroundColor: Colors.transparent,
         appBar: appBars[currentIndex],
         extendBody: true,
-        bottomNavigationBar: ScrollHideBar(
-          hidden: _hidePolicy.hidden,
+        bottomNavigationBar: ValueListenableBuilder<bool>(
+          valueListenable: _barHidden,
+          builder: (_, hidden, child) => ScrollHideBar(
+            hidden: hidden,
+            child: child!,
+          ),
           child: TextTabBar(
             items: [
               TextTabItem(label: AppStrings.commonNavLearn),

@@ -91,18 +91,32 @@ List<DictionaryHit> searchDictionary(String query, {int limit = 50}) {
   return hits;
 }
 
+(int, int, int, int)? _cachedDirectoryKey;
+List<DictionaryHit>? _cachedDirectory;
+
 /// Full entry directory in stable store order (vocab → expressions →
 /// grammar) — the dictionary landing list before any query.
 ///
-/// Same data source [searchDictionary] scans, just unfiltered; vocabulary and
-/// grammar indexes are bounded by the loaded course, so the whole list is
-/// cheap to build and rendered lazily by the page.
+/// Same data source [searchDictionary] scans, just unfiltered; memoized by
+/// `(globalsGeneration, lengths)` so opening/rebuilding the dictionary page
+/// never re-allocates all entries unnecessarily.
 List<DictionaryHit> listDictionaryEntries() {
-  return [
+  final key = (
+    LanguageContentStore.globalsGeneration,
+    vocabById.length,
+    expressionsById.length,
+    grammarPointById.length,
+  );
+  final cached = _cachedDirectory;
+  if (cached != null && _cachedDirectoryKey == key) return cached;
+  final built = List<DictionaryHit>.unmodifiable([
     for (final entry in vocabById.values) _vocabHit(entry),
     for (final exp in expressionsById.values) _expressionHit(exp),
     for (final gp in grammarPointById.values) _grammarHit(gp),
-  ];
+  ]);
+  _cachedDirectoryKey = key;
+  _cachedDirectory = built;
+  return built;
 }
 
 DictionaryHit _vocabHit(WordEntry entry) {

@@ -76,28 +76,40 @@ class OfficialAnkiV2CourseRead {
   /// 课时 id 驱动，卡映射经 lesson card index 的 v2 分支解析——视图是
   /// 结构事实的唯一来源，正文派生自卡（D3：可重建）。
   Future<List<Section>> sectionShells() async {
-    final summaries = await viewStore.sectionSummaries();
-    if (summaries.isEmpty) return const [];
     final activeSources = _activeV2SourceIds();
+    if (activeSources.isEmpty) return const [];
+    final (summaries, shellRows) = await (
+      viewStore.sectionSummaries(),
+      viewStore.treeLessonShells(sourceIds: activeSources),
+    ).wait;
+    if (summaries.isEmpty) return const [];
 
     final unitNames = <String, String>{}; // unitId → 名
     final lessonNames = <String, String>{}; // lessonId → 名
-    final lessonUnits = <String, String>{}; // lessonId → unitId
+    final unitLessons = <String, List<String>>{}; // unitId → lessonIds (O(L) 分组)
     final sectionUnits = <String, Set<String>>{}; // sectionId → unitIds
     // 树序：lesson_id/unit_id 都是 hash，不能当排序键；按组内首卡
     // （最小 card_id）排序，切分课时后 Lesson 1..N 才按卡序出现。
     final lessonOrder = <String, int>{}; // lessonId → 最小 cardId
     final unitOrder = <String, int>{}; // unitId → 最小 cardId
-    for (final row in await viewStore.treeRows()) {
+    for (final row in shellRows) {
       if (!activeSources.contains(row.sourceId)) continue;
       unitNames.putIfAbsent(
         row.unitId,
         () => row.unitKey.isEmpty ? row.lessonKey : row.unitKey,
       );
       lessonNames.putIfAbsent(row.lessonId, () => row.lessonKey);
-      lessonUnits.putIfAbsent(row.lessonId, () => row.unitId);
-      lessonOrder.putIfAbsent(row.lessonId, () => row.cardId);
-      unitOrder.putIfAbsent(row.unitId, () => row.cardId);
+      if (!lessonOrder.containsKey(row.lessonId)) {
+        unitLessons.putIfAbsent(row.unitId, () => <String>[]).add(row.lessonId);
+      }
+      final prevLesson = lessonOrder[row.lessonId];
+      if (prevLesson == null || row.firstCardId < prevLesson) {
+        lessonOrder[row.lessonId] = row.firstCardId;
+      }
+      final prevUnit = unitOrder[row.unitId];
+      if (prevUnit == null || row.firstCardId < prevUnit) {
+        unitOrder[row.unitId] = row.firstCardId;
+      }
       sectionUnits.putIfAbsent(row.sectionId, () => <String>{}).add(row.unitId);
     }
 
@@ -109,10 +121,11 @@ class OfficialAnkiV2CourseRead {
           .toList()
         ..sort((a, b) => (unitOrder[a] ?? 0).compareTo(unitOrder[b] ?? 0));
       for (final unitId in unitIds) {
-        final unitLessonIds = [
-          for (final entry in lessonUnits.entries)
-            if (entry.value == unitId) entry.key,
-        ]..sort((a, b) => (lessonOrder[a] ?? 0).compareTo(lessonOrder[b] ?? 0));
+        final unitLessonIds =
+            List<String>.of(unitLessons[unitId] ?? const <String>[])
+              ..sort(
+                (a, b) => (lessonOrder[a] ?? 0).compareTo(lessonOrder[b] ?? 0),
+              );
         // 同一 unit 内多个课时共用同一 lessonKey（切分的 part 片）时按
         // 卡序加 (n) 后缀，避免 N 个课时同名；不同 lessonKey 互不加缀。
         final namesInUnit = <String, int>{}; // lessonKey → 片数

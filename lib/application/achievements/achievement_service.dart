@@ -87,14 +87,13 @@ class AchievementService extends ChangeNotifier {
     return latest;
   }
 
-  bool _isPublishedTier(String tierId) {
-    final tier = AchievementCatalog.tierById(tierId);
-    if (tier == null) return false;
-    final series = AchievementCatalog.allSeries
-        .where((s) => s.tiers.contains(tier))
-        .firstOrNull;
-    return series?.published ?? false;
-  }
+  static final Map<String, AchievementSeriesDefinition> _seriesByTierId = {
+    for (final series in AchievementCatalog.allSeries)
+      for (final tier in series.tiers) tier.id: series,
+  };
+
+  bool _isPublishedTier(String tierId) =>
+      _seriesByTierId[tierId]?.published ?? false;
 
   /// Progress views for every published series, in catalog order.
   List<AchievementSeriesProgress> progressViews(
@@ -155,9 +154,7 @@ class AchievementService extends ChangeNotifier {
     final tier = AchievementCatalog.tierById(tierId);
     final tierState = state.tierState(tierId);
     if (tier == null || tierState == null) return null;
-    final series = AchievementCatalog.allSeries
-        .where((s) => s.tiers.contains(tier))
-        .firstOrNull;
+    final series = _seriesByTierId[tierId];
     if (series == null) return null;
     return AchievementUnlockResult(
       seriesId: series.id,
@@ -180,8 +177,9 @@ class AchievementService extends ChangeNotifier {
     } catch (e) {
       logger.w('Achievement migration failed (will retry next start): $e');
     }
-    await refreshSnapshot();
     await recoverPendingRewards();
+    // evaluateAndReward() builds and stores `_lastSnapshot`, avoiding a
+    // redundant full-log scan on cold start.
     await evaluateAndReward();
   }
 

@@ -210,26 +210,27 @@ class CardIntroductionStore {
     required Iterable<int> cardIds,
     Set<int> studiedCardIds = const {},
   }) async {
+    final ids = cardIds is List<int> ? cardIds : cardIds.toList(growable: false);
+    if (ids.isEmpty) return;
     final courseId =
         CardIntroductionEligibility.courseIdForOfficialSource(sourceId);
-    var memoryAdded = false;
-    for (final cardId in cardIds) {
-      final key = CanonicalCardKey(
-        backend: AnkiBackendKind.official,
-        profileId: CardIntroductionEligibility.defaultProfileId,
-        sourceId: sourceId,
-        cardId: cardId,
-      );
-      final studied = studiedCardIds.contains(cardId);
-      await _dao?.ensureInitial(
+    final dao = _dao;
+    if (dao != null) {
+      await dao.ensureInitialBatch(
         courseId: courseId,
-        key: key,
-        status: eligibility.initialStatus(reps: studied ? 1 : 0),
-        introducedBy: studied ? CardIntroducedBy.importedHistory : null,
-        introducedAt: studied ? DateTime.now() : null,
+        sourceId: sourceId,
+        cardIds: ids,
+        studiedCardIds: studiedCardIds,
+        studiedIntroducedAt: DateTime.now(),
       );
-      if (studied && _introduced.add(_cardToken(sourceId, cardId))) {
-        memoryAdded = true;
+    }
+    var memoryAdded = false;
+    if (studiedCardIds.isNotEmpty) {
+      for (final cardId in ids) {
+        if (studiedCardIds.contains(cardId) &&
+            _introduced.add(_cardToken(sourceId, cardId))) {
+          memoryAdded = true;
+        }
       }
     }
     if (memoryAdded) _recountIntroducedBySource();
@@ -245,23 +246,21 @@ class CardIntroductionStore {
     required String sourceId,
     required Iterable<int> cardIds,
   }) async {
+    final ids = cardIds is List<int> ? cardIds : cardIds.toList(growable: false);
+    if (ids.isEmpty) return;
     final courseId =
         CardIntroductionEligibility.courseIdForOfficialSource(sourceId);
     final dao = _dao;
-    for (final cardId in cardIds) {
-      final key = CanonicalCardKey(
-        backend: AnkiBackendKind.official,
-        profileId: CardIntroductionEligibility.defaultProfileId,
-        sourceId: sourceId,
-        cardId: cardId,
-      );
-      final changed = dao == null ||
-          await dao.adoptImportedHistory(
+    final changedIds = dao == null
+        ? ids
+        : await dao.adoptImportedHistoryBatch(
             courseId: courseId,
-            key: key,
+            sourceId: sourceId,
+            cardIds: ids,
             adoptedAt: DateTime.now(),
           );
-      if (!changed) continue;
+    if (changedIds.isEmpty) return;
+    for (final cardId in changedIds) {
       _rememberIntroducedCard(sourceId: sourceId, cardId: cardId);
     }
   }

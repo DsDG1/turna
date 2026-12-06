@@ -169,51 +169,45 @@ class _AnkiReviewBodyState extends State<_AnkiReviewBody> {
             AppSpacing.pageMargin,
             AppSpacing.xl,
           ),
-          sliver: SliverToBoxAdapter(
-            child: ReorderableListView.builder(
-              padding: EdgeInsets.zero,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              buildDefaultDragHandles: false,
-              itemCount: ankiSections.length,
-              onReorderItem: (oldIndex, newIndex) =>
-                  _reorderDecks(context, ankiSections, oldIndex, newIndex),
-              itemBuilder: (context, index) {
-                final section = ankiSections[index];
-                final importId = LegacyAnkiIdentifiers.importIdFromSectionId(
-                  section.id,
-                );
-                return KeyedSubtree(
-                  key: ValueKey(section.id),
-                  child: _AnkiSectionCard(
-                    index: index,
-                    sectionId: section.id,
-                    sectionName: section.name,
-                    description: section.description,
-                    dueCount: _dueForSection(importId),
-                    onTap: () => _startReview(
-                      context,
-                      section.id,
-                      entry: FormalReviewEntryKind.deckSection,
-                    ),
-                    onStats: () => context.router.push(
-                      AnkiDeckStatsRoute(
-                        importId: importId,
-                        title: section.name,
-                      ),
-                    ),
-                    onBrowse: () => context.router.push(
-                      AnkiCardBrowserRoute(
-                        importId: importId,
-                        title: section.name,
-                        sectionId: section.id,
-                      ),
-                    ),
-                    onPin: () => _pinDeck(context, section.id),
+          sliver: SliverReorderableList(
+            itemCount: ankiSections.length,
+            onReorder: (oldIndex, newIndex) =>
+                _reorderDecks(context, ankiSections, oldIndex, newIndex),
+            itemBuilder: (context, index) {
+              final section = ankiSections[index];
+              final importId = LegacyAnkiIdentifiers.importIdFromSectionId(
+                section.id,
+              );
+              return KeyedSubtree(
+                key: ValueKey(section.id),
+                child: _AnkiSectionCard(
+                  index: index,
+                  sectionId: section.id,
+                  sectionName: section.name,
+                  description: section.description,
+                  dueCount: _dueForSection(importId),
+                  onTap: () => _startReview(
+                    context,
+                    section.id,
+                    entry: FormalReviewEntryKind.deckSection,
                   ),
-                );
-              },
-            ),
+                  onStats: () => context.router.push(
+                    AnkiDeckStatsRoute(
+                      importId: importId,
+                      title: section.name,
+                    ),
+                  ),
+                  onBrowse: () => context.router.push(
+                    AnkiCardBrowserRoute(
+                      importId: importId,
+                      title: section.name,
+                      sectionId: section.id,
+                    ),
+                  ),
+                  onPin: () => _pinDeck(context, section.id),
+                ),
+              );
+            },
           ),
         ),
       ],
@@ -382,7 +376,7 @@ class _AnkiDueHero extends StatelessWidget {
       child: GlassSurface(
         key: const Key('anki-review-hub-hero'),
         accent: TurnaTheme.brandTeal,
-        frost: true,
+        level: GlassLevel.l2,
         radius: TurnaTheme.borderRadius,
         onTap: onReviewAll,
         padding: const EdgeInsets.all(AppSpacing.xl),
