@@ -415,5 +415,186 @@ void main() {
             'dividerBg, etc.) instead of bare Colors.white / Colors.black.',
       );
     });
+
+    test('empty catch blocks must explain why silencing is safe', () {
+      final offenders = <String>[];
+      final catchPattern = RegExp(r'\bcatch\s*\([^)]*\)\s*\{');
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel)) continue;
+        final src = file.readAsStringSync();
+        for (final match in catchPattern.allMatches(src)) {
+          // Verify the `catch` is not inside a comment line.
+          final lineStart = src.lastIndexOf('\n', match.start) + 1;
+          final prefix = src.substring(lineStart, match.start).trimLeft();
+          if (prefix.startsWith('//') || prefix.startsWith('*')) continue;
+
+          // Scan balanced braces for the catch body.
+          var i = match.end;
+          var depth = 1;
+          while (i < src.length && depth > 0) {
+            final ch = src[i];
+            if (ch == '{') {
+              depth++;
+            } else if (ch == '}') {
+              depth--;
+            }
+            i++;
+          }
+          if (depth != 0) continue;
+          final body = src.substring(match.end, i - 1).trim();
+          if (body.isEmpty) {
+            final line = '\n'.allMatches(src.substring(0, match.start)).length + 1;
+            offenders.add('$rel:$line');
+          }
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason:
+            'Empty catch blocks must include a comment explaining why silencing '
+            'is safe (or log with logger.w):\n${offenders.join('\n')}',
+      );
+    });
+
+    test('manual GetIt registrations are restricted to lib/di/ and locator.dart', () {
+      const allowed = {'lib/service/locator.dart'};
+      final registerCall = RegExp(
+        r'\bregister(?:Lazy)?Singleton(?:Async)?\s*[<(]|\bregisterFactory(?:Async)?\s*[<(]',
+      );
+      final offenders = <String>[];
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel) ||
+            rel.startsWith('lib/di/') ||
+            allowed.contains(rel)) {
+          continue;
+        }
+        final tokens = _tokenizeDart(file.readAsStringSync());
+        if (registerCall.hasMatch(tokens.codeOnly)) {
+          offenders.add(rel);
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason:
+            'Use @injectable/@lazySingleton under lib/di/ instead of manual '
+            'GetIt.register* calls:\n${offenders.join('\n')}',
+      );
+    });
+
+    test('static-only utility classes must be declared abstract final class', () {
+      final classDecl = RegExp(
+        r'(?:^|\n)((?:abstract\s+|final\s+|sealed\s+|base\s+|interface\s+|mixin\s+)*)class\s+([A-Za-z_]\w*)(?:\s+extends\s+\w+|\s+with\s+\w+|\s+implements\s+\w+)?\s*\{',
+      );
+      final offenders = <String>[];
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel)) continue;
+        final src = file.readAsStringSync();
+        for (final m in classDecl.allMatches(src)) {
+          final header = m.group(0)!;
+          final mods = m.group(1)!;
+          final name = m.group(2)!;
+          if (header.contains(' extends ') ||
+              header.contains(' implements ') ||
+              header.contains(' with ') ||
+              mods.contains('abstract final') ||
+              mods.contains('sealed')) {
+            continue;
+          }
+          var i = m.end;
+          var depth = 1;
+          while (i < src.length && depth > 0) {
+            if (src[i] == '{') {
+              depth++;
+            } else if (src[i] == '}') {
+              depth--;
+            }
+            i++;
+          }
+          if (depth != 0) continue;
+          final body = _tokenizeDart(src.substring(m.end, i - 1)).codeOnly;
+          final memberLines = body
+              .split('\n')
+              .map((l) => l.trim())
+              .where((l) => l.isNotEmpty && l != '}')
+              .toList();
+          if (memberLines.isEmpty) continue;
+          final hasCtor = RegExp('\\b$name\\s*(?:\\.|\\()').hasMatch(body);
+          final allStatic = memberLines.every(
+            (l) => l.startsWith('static ') || l.startsWith('@'),
+          );
+          if (!hasCtor && allStatic) {
+            offenders.add('$rel: class $name');
+          }
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason:
+            'Static-only namespace/utility classes must use `abstract final class`:\n'
+            '${offenders.join('\n')}',
+      );
+    });
+
+    test('cardTextScale is consumed only by Anki card renderers and settings/backup', () {
+      const allowed = {
+        'lib/application/accessibility_provider.dart',
+        'lib/application/accessibility_capabilities.dart',
+        'lib/application/backup/backup_manifest_policy.dart',
+        'lib/application/backup/backup_validator.dart',
+        'lib/service/locator.dart',
+        'lib/views/settings/components/settings_accessibility_section.dart',
+        'lib/views/review/components/official_template_webview_body.dart',
+        'lib/views/anki_official/official_anki_reviewer_stage.dart',
+      };
+      final needle = RegExp(r'\bcardTextScale(?:Of)?\b');
+      final offenders = <String>[];
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel) || allowed.contains(rel)) continue;
+        final tokens = _tokenizeDart(file.readAsStringSync());
+        if (needle.hasMatch(tokens.codeOnly)) {
+          offenders.add(rel);
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason:
+            'cardTextScale is scoped to Anki card renderers only:\n'
+            '${offenders.join('\n')}',
+      );
+    });
+
+    test('google_fonts and dyslexiaFont remain banned (ANR regression guard)', () {
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      expect(
+        pubspec.contains('google_fonts'),
+        isFalse,
+        reason: 'Use system fonts; google_fonts caused runtime ANR.',
+      );
+      final fontPattern = RegExp(r'\b(?:google_fonts|GoogleFonts|dyslexiaFont)\b');
+      final offenders = <String>[];
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel)) continue;
+        final tokens = _tokenizeDart(file.readAsStringSync());
+        if (fontPattern.hasMatch(tokens.codeOnly) ||
+            fontPattern.hasMatch(tokens.stringLiterals)) {
+          offenders.add(rel);
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason: 'google_fonts / dyslexiaFont must not be reintroduced:\n'
+            '${offenders.join('\n')}',
+      );
+    });
   });
 }

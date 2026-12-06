@@ -74,7 +74,7 @@ class AiExplainPrefsSnapshot {
 }
 
 /// Preference keys for companion explain settings (prefs-backed).
-class AiExplainPrefKeys {
+abstract final class AiExplainPrefKeys {
   static const replyLanguage = 'ai.replyLanguage';
   static const depth = 'ai.depth';
   static const allowRevealAnswer = 'ai.allowRevealAnswer';

@@ -200,17 +200,86 @@ void main() {
       );
     });
 
-    test('application/domain/core/service must not import views', () {
+    test('application/domain/core/courses/service must not import views', () {
       // The UI layer is a leaf; nothing below it may depend on it. DI
       // modules under lib/di are exempt by design (they wire renderers).
       expect(
         _scanPrefix(
-          ['lib/application', 'lib/domain', 'lib/core', 'lib/service'],
+          [
+            'lib/application',
+            'lib/domain',
+            'lib/core',
+            'lib/courses',
+            'lib/service',
+          ],
           'lib/views',
         ),
         isEmpty,
         reason: 'downward layer imports views; move the shared symbol '
             '(theme, state model, data class) into core/application/domain',
+      );
+    });
+
+    test('courses must not import the data layer (documented exceptions)', () {
+      const allowedCoursesDataImports = {
+        'lib/courses/course_loader.dart': {
+          'lib/data/anki_unification_dao.dart',
+          'lib/data/course_database.dart',
+          'lib/data/course_repository.dart',
+          'lib/data/official_anki_v2_view_store.dart',
+        },
+      };
+      final violations = <String>[];
+      for (final file in _dartFiles('lib/courses')) {
+        final path = file.path.replaceAll('\\', '/');
+        final imports = _importedLibPaths(file);
+        final dataHits =
+            imports.where((t) => t.startsWith('lib/data/')).toSet();
+        final allowed = allowedCoursesDataImports[path] ?? const <String>{};
+        for (final hit in dataHits.difference(allowed)) {
+          violations.add('$path imports $hit');
+        }
+        for (final stale in allowed.difference(dataHits)) {
+          violations.add(
+              '$path allowlists $stale but no longer imports it — prune the exception');
+        }
+      }
+      expect(
+        violations,
+        isEmpty,
+        reason: 'courses → data import outside allowlist:\n${violations.join('\n')}',
+      );
+    });
+
+    test('LLM/HTTP client stays behind lib/application/ai/engine/', () {
+      const allowedHttpClientExceptionUsers = {
+        'lib/application/ai/ai_error_mapper.dart',
+      };
+      final violations = <String>[];
+      for (final root in ['lib/views', 'lib/domain', 'lib/application']) {
+        for (final file in _dartFiles(root)) {
+          final path = file.path.replaceAll('\\', '/');
+          if (path.startsWith('lib/application/ai/engine/')) continue;
+          final content = file.readAsStringSync();
+          for (final line in content.split('\n')) {
+            final match = _directivePattern.firstMatch(line);
+            if (match == null) continue;
+            final target = match.group(2)!;
+            if (target.startsWith('package:http/')) {
+              violations.add('$path imports $target');
+            } else if (target ==
+                    'package:turna/application/ai/engine/ai_http_client.dart' &&
+                !allowedHttpClientExceptionUsers.contains(path)) {
+              violations.add('$path imports $target');
+            }
+          }
+        }
+      }
+      expect(
+        violations,
+        isEmpty,
+        reason: 'Pages and non-engine code must route LLM calls through AiEngine:\n'
+            '${violations.join('\n')}',
       );
     });
 

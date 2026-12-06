@@ -8,7 +8,7 @@ library;
 
 import 'package:flutter/foundation.dart' show kDebugMode;
 
-class Very {
+abstract final class Very {
   /// When `true`, gated debug logs emit their full payload (e.g. prefs
   /// values). When `false` (default), they emit a trimmed form (e.g. key
   /// only) to cut noise and avoid potential data leakage in logs.

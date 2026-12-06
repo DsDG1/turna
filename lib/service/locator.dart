@@ -118,7 +118,7 @@ class AppPrefs {
   }
 }
 
-class PrefsConstants {
+abstract final class PrefsConstants {
   static const String authUser = 'authUser';
   static const String currentLanguage = 'currentLanguage';
   static const String courseScope = 'courseScope';
@@ -129,7 +129,7 @@ class PrefsConstants {
 }
 
 /// Local user state keys — single source of truth for all game progression.
-class LocalStateKeys {
+abstract final class LocalStateKeys {
   // Marker: true after [GameProvider.ensureUserGameFields] has seeded defaults.
   static const String initialized = 'game.initialized';
 
