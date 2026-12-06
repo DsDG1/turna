@@ -192,6 +192,12 @@ class _FlakyDashboardMistakeRepo implements IMistakeRepository {
   Future<int> loadMasteredTotal(String languageCode) async => 0;
 
   @override
+  Future<({Map<String, int> dailyCounts, int masteredTotal})> loadAggregates(
+    String languageCode,
+  ) async =>
+      (dailyCounts: const <String, int>{}, masteredTotal: 0);
+
+  @override
   Future<void> replaceAll({
     required String languageCode,
     required List<MistakeEntry> entries,

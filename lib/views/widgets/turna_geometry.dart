@@ -241,10 +241,17 @@ class _TurnaGeometryBackdropState extends State<TurnaGeometryBackdrop> {
                   alignment: widget.alignment,
                   child: ValueListenableBuilder<double>(
                     valueListenable: _parallaxOffset,
-                    builder: (context, parallax, child) => Transform.translate(
-                      key: const Key('turna-geometry-parallax'),
-                      offset: widget.offset +
-                          Offset(0, reduceMotion ? 0 : parallax),
+                    builder: (context, targetParallax, child) =>
+                        TweenAnimationBuilder<double>(
+                      tween: Tween(end: reduceMotion ? 0 : targetParallax),
+                      duration: duration,
+                      curve: TurnaMotion.easeOut,
+                      builder: (context, parallax, cachedChild) =>
+                          Transform.translate(
+                        key: const Key('turna-geometry-parallax'),
+                        offset: widget.offset + Offset(0, parallax),
+                        child: cachedChild,
+                      ),
                       child: child,
                     ),
                     child: mutedField,

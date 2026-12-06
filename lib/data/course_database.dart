@@ -1389,6 +1389,8 @@ class CourseDatabase extends _$CourseDatabase {
         effects_state TEXT NOT NULL DEFAULT 'applied'
       )
     ''');
+  }
+
   /// Secondary lookup/covering indexes for hot read paths (tree open, lesson
   /// open, Anki v2 shell/lock queries, per-card review counts, SRS queues, gem
   /// ledger). Idempotent via `IF NOT EXISTS` and guarded individually so

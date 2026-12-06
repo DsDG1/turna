@@ -15,7 +15,6 @@ import 'dart:math' as math;
 
 // Flutter imports:
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/widget_previews.dart';
 
 // Project imports:
@@ -511,127 +510,78 @@ class ReportHeatmap extends StatelessWidget {
     final accentColor = accent ?? TurnaTheme.brandTeal;
     final track = TurnaTheme.dividerBg(context);
     final rows = (levels.length / columns).ceil();
-    // Precompute the 5-level palette once instead of calling Theme.of(context)
-    // 378 times inside a nested widget grid.
+    // Precompute the 5-level BoxDecorations ONCE instead of calling
+    // Theme.of(context) and allocating new BoxDecorations 378 times, and
+    // eliminate all 378 unnecessary Builder wrappers while preserving exact
+    // per-cell Semantics widgets for screen readers & tests.
     const alphas = [0.0, 0.18, 0.38, 0.62, 0.88];
-    final palette = List<Color>.generate(
+    final decorations = List<BoxDecoration>.generate(
       5,
-      (lvl) => lvl == 0
-          ? track
-          : TurnaTheme.softTint(context, accentColor, alpha: alphas[lvl]),
+      (lvl) => BoxDecoration(
+        color: lvl == 0
+            ? track
+            : TurnaTheme.softTint(context, accentColor, alpha: alphas[lvl]),
+        borderRadius: TurnaTheme.borderRadius,
+      ),
       growable: false,
     );
-    final width = columns * cellSize + (columns - 1) * gap;
-    final height = rows * cellSize + (rows - 1) * gap;
+    final gapBox = SizedBox(width: gap);
+    final len = levels.length;
+    final labelFn = cellLabel;
 
     return Semantics(
       label: semanticsLabel,
       child: RepaintBoundary(
-        child: CustomPaint(
-          size: Size(width, height),
-          painter: _ReportHeatmapPainter(
-            levels: levels,
-            columns: columns,
-            rows: rows,
-            palette: palette,
-            cellSize: cellSize,
-            gap: gap,
-            radius: TurnaTheme.radius,
-            cellLabel: cellLabel,
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var r = 0; r < rows; r++)
+              Padding(
+                padding: EdgeInsets.only(bottom: r == rows - 1 ? 0 : gap),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var c = 0; c < columns; c++) ...[
+                      if (c > 0) gapBox,
+                      _buildCell(
+                        r * columns + c,
+                        len,
+                        decorations,
+                        labelFn,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+          ],
         ),
       ),
     );
   }
-}
 
-class _ReportHeatmapPainter extends CustomPainter {
-  _ReportHeatmapPainter({
-    required this.levels,
-    required this.columns,
-    required this.rows,
-    required this.palette,
-    required this.cellSize,
-    required this.gap,
-    required this.radius,
-    required this.cellLabel,
-  });
-
-  final List<int> levels;
-  final int columns;
-  final int rows;
-  final List<Color> palette;
-  final double cellSize;
-  final double gap;
-  final double radius;
-  final String Function(int index, int level)? cellLabel;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()..style = PaintingStyle.fill;
-    final r = Radius.circular(radius);
-    final step = cellSize + gap;
-    final len = levels.length;
-    for (var row = 0; row < rows; row++) {
-      final y = row * step;
-      for (var col = 0; col < columns; col++) {
-        final index = row * columns + col;
-        final level = index < len ? levels[index].clamp(0, 4) : 0;
-        paint.color = palette[level];
-        final rect = Rect.fromLTWH(col * step, y, cellSize, cellSize);
-        canvas.drawRRect(RRect.fromRectAndRadius(rect, r), paint);
-      }
-    }
-  }
-
-  @override
-  SemanticsBuilderCallback? get semanticsBuilder {
-    final labelFn = cellLabel;
-    if (labelFn == null) return null;
-    return (Size size) {
-      final out = <CustomPainterSemantics>[];
-      final step = cellSize + gap;
-      final len = levels.length;
-      for (var row = 0; row < rows; row++) {
-        final y = row * step;
-        for (var col = 0; col < columns; col++) {
-          final index = row * columns + col;
-          final level = index < len ? levels[index] : 0;
-          final raw = labelFn(index, level);
-          if (raw.isEmpty) continue;
-          out.add(
-            CustomPainterSemantics(
-              rect: Rect.fromLTWH(col * step, y, cellSize, cellSize),
-              properties: SemanticsProperties(
-                label: raw,
-                textDirection: TextDirection.ltr,
-              ),
-            ),
-          );
-        }
-      }
-      return out;
-    };
-  }
-
-  @override
-  bool shouldRepaint(covariant _ReportHeatmapPainter old) {
-    if (old.columns != columns ||
-        old.rows != rows ||
-        old.cellSize != cellSize ||
-        old.gap != gap ||
-        old.radius != radius ||
-        old.levels.length != levels.length) {
-      return true;
-    }
-    for (var i = 0; i < palette.length; i++) {
-      if (old.palette[i] != palette[i]) return true;
-    }
-    if (identical(old.levels, levels)) return false;
-    for (var i = 0; i < levels.length; i++) {
-      if (old.levels[i] != levels[i]) return true;
-    }
-    return false;
+  Widget _buildCell(
+    int index,
+    int len,
+    List<BoxDecoration> decorations,
+    String Function(int index, int level)? labelFn,
+  ) {
+    final level = index < len ? levels[index] : 0;
+    final clamped = level <= 0 ? 0 : (level > 4 ? 4 : level);
+    final cell = Container(
+      width: cellSize,
+      height: cellSize,
+      decoration: decorations[clamped],
+    );
+    if (labelFn == null) return cell;
+    final raw = labelFn(index, level);
+    if (raw.isEmpty) return cell;
+    return Semantics(
+      // container：逐格成为独立语义节点，否则会被合并进父级、逐日粒度丢失。
+      container: true,
+      label: raw,
+      excludeSemantics: true,
+      child: cell,
+    );
   }
 }
 

@@ -22,6 +22,8 @@ import 'package:turna/application/play/play_review_eligibility.dart';
 import 'package:turna/application/srs_provider.dart';
 import 'package:turna/application/study_stats_provider.dart';
 import 'package:turna/application/weak_word_quiz_assembler.dart';
+import 'package:turna/domain/course/mistake_entry.dart';
+import 'package:turna/domain/study/daily_stats.dart';
 import 'package:turna/routing/routing.gr.dart';
 import 'package:turna/l10n/app_strings.dart';
 import 'package:turna/di/injection.dart';
@@ -170,7 +172,7 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
   int _cachedMistakeGrammarCount = 0;
   int _cachedMistakeRewriteCount = 0;
   List<MistakeEntry> _cachedRecentMistakes = const [];
-  List<WeakWordStat> _cachedWeakWords = const [];
+  List<WeakWord> _cachedWeakWords = const [];
 
   void _updateMistakeMemo(List<MistakeEntry> mistakes) {
     if (identical(_cachedMistakesSource, mistakes)) return;

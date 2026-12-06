@@ -1,6 +1,12 @@
 // Flutter imports:
 import 'package:flutter/material.dart';
 
+// Package imports:
+import 'package:provider/provider.dart';
+
+// Project imports:
+import 'package:turna/application/accessibility_provider.dart';
+
 /// Translates [child] off the bottom edge when [hidden] is true.
 ///
 /// Does not change layout extent — the home body padding stays put so
@@ -17,10 +23,13 @@ class ScrollHideBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // TurnaApp already folds AccessibilityProvider.reducedMotion into
-    // MediaQuery.disableAnimations, so watching AccessibilityProvider here
-    // would only cause redundant rebuilds.
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    // Select only the reducedMotion boolean (narrower than watching the whole
+    // AccessibilityProvider) while staying resilient when mounted without one.
+    final providerReduced = context.select<AccessibilityProvider?, bool>(
+      (p) => p?.reducedMotion ?? false,
+    );
+    final reduceMotion =
+        MediaQuery.disableAnimationsOf(context) || providerReduced;
 
     return IgnorePointer(
       ignoring: hidden,

@@ -840,7 +840,7 @@ abstract class SrsQueueProvider extends ChangeNotifier {
       await srsDao.upsert(
         queueId,
         word,
-        languageCode: _languageFilter,
+        languageCode: languageFilter,
       );
     } catch (e, st) {
       logger.w('$logTag persistOne failed: $e', stackTrace: st);

@@ -171,7 +171,7 @@ class _AnkiReviewBodyState extends State<_AnkiReviewBody> {
           ),
           sliver: SliverReorderableList(
             itemCount: ankiSections.length,
-            onReorder: (oldIndex, newIndex) =>
+            onReorderItem: (oldIndex, newIndex) =>
                 _reorderDecks(context, ankiSections, oldIndex, newIndex),
             itemBuilder: (context, index) {
               final section = ankiSections[index];
