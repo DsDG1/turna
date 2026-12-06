@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -80,7 +81,31 @@ void main() {
       expect(cards.single.reviews, hasLength(2));
     });
 
-    group('quality', () {
+  
+    test('fsrs package version is locked to the formula-reviewed release', () {
+      // Upgrading fsrs is intentionally not a silent pub operation: the local
+      // optimizer mirrors package formulas. Bump this constant only after the
+      // formula-by-formula review is repeated.
+      const reviewedVersion = '2.0.1';
+      final lines = File('pubspec.lock').readAsLinesSync();
+      final start = lines.indexWhere((line) => line == '  fsrs:');
+      expect(start, isNonNegative, reason: 'pubspec.lock must contain fsrs');
+      final versionLine = lines
+          .skip(start + 1)
+          .takeWhile((line) => line.startsWith('    '))
+          .firstWhere(
+            (line) => line.trimLeft().startsWith('version: '),
+            orElse: () => '',
+          );
+      final version = versionLine.replaceAll(RegExp(r'[^0-9.]'), '');
+      expect(
+        version,
+        reviewedVersion,
+        reason: 'fsrs changed; re-check lib/core/fsrs_optimizer.dart formula parity before updating reviewedVersion',
+      );
+    });
+
+  group('quality', () {
       // Generative model = the optimizer's own forward model with PERTURBED
       // weights. Recovery then validates the loss/gradient machinery end to
       // end: if the fitter cannot recover parameters of its own model class
