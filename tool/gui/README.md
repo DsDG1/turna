@@ -2,7 +2,6 @@
 
 `Turna GUI` 是基于 **PySide6** 开发的本地化二语习得（SLA）课程编辑器，是 CLI 工具 [`tool/course_cli.py`](../course_cli.py) 的图形前端：可视化设计、教材智能化提取、资源集中管理、交互审校、一键发布。
 
-> 💡 **新手**：零代码教师指南见 [../../docs/authoring/teacher-guide.md](../../docs/authoring/teacher-guide.md)。
 > 🛠️ **开发者**：本文涵盖安装运行、主界面、课程工坊、架构设计、测试与打包。
 
 ---
@@ -246,7 +245,7 @@ python tool/course_preview.py publish-course assets/courses/nouveau-turkish
 
 工坊结构大纲和整门课程规划的草稿行仍可点「网页预览 / 反馈」：通过 `ssh turna` 发布单节静态题目页 → 分享私密链接 → 网页逐题/整节留言 → 本地拉取并勾选 → AI 修订 + diff → 同一链接发布新版。发布不会导入课程；只有新版发布成功才把所选留言标为已处理。
 
-网页用于看题干、选项、答案和上下文，不复刻 App 判分或媒体资源。CLI、目录可见性、部署与恢复见 [`docs/course-web-preview.md`](./docs/course-web-preview.md)。
+网页用于看题干、选项、答案和上下文，不复刻 App 判分或媒体资源。
 
 ### 7. 高级特性与快捷键
 
@@ -290,7 +289,6 @@ tool/gui/
 │   ├── widgets/                # 46 个 .py — 可复用 UI 组件
 │   │   └── ui/                     # 10 个 .py — Turna UI kit (GUI 焕新 W1).
 ├── tests/                  # unittest 自动化测试套件（分档见 run_gui_tests.py）
-├── docs/                   # 契约与设计文档（ai_refactor_contract.md 为门禁契约）
 └── tool/                   # 门禁与生成脚本（check_ai_boundaries.py / gen_module_tree.py）
 ```
 
@@ -360,19 +358,7 @@ cd ../..
 python -m unittest discover -s test -p "*_test.py"   # 含 GUI→CLI round-trip
 ```
 
-测试基准与施工流水记录见 [`tests/BASELINE.md`](./tests/BASELINE.md)；分层门禁的指标含义与基线来历见 [`docs/ai_refactor_contract.md`](./docs/ai_refactor_contract.md)。
-
-### 设计文档索引
-
-全部设计文档与契约清单见 **[`docs/README.md`](./docs/README.md)**：
-
-- [`docs/experienceai.md`](./docs/experienceai.md) — Experience AI 上游规范（感知/决策/执行/解释/记忆五层），A3 / E4-M01 / E4-M0345 / K08 四篇设计的共同上位规范
-- [`docs/ai_refactor_contract.md`](./docs/ai_refactor_contract.md) — 分层契约与门禁基线（`make guard-gui` 每条规则的出处）
-- [`docs/course-web-preview.md`](./docs/course-web-preview.md) — 草稿网页预览、反馈修订与 VPS 部署运维
-- `docs/a3-companion-ambient-design.md`、`docs/e4-m01-attachments-context-design.md`、`docs/e4-m0345-multimodal-design.md`、`docs/k08-spiral-vocab-design.md` — 在役设计文档
-
-> 新增文档后必须同步登记进 `docs/README.md`，否则 `make guard-gui`（`check_docs_index.py`）会失败 —— 避免再出现「规范躺在 archive 里、没有任何入口」的情况。
-> 同一个脚本还校验正文里的文档指针是否指向真实文件（反引号包着的 `.md` 名与 Markdown 链接），避免出现「索引完美、正文全是死链」。
+分层门禁的数值基线单一真源是 [`tool/guard_limits.json`](./tool/guard_limits.json)；历史收据见 git 历史。
 
 ### PyInstaller 独立构建
 

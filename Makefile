@@ -28,7 +28,7 @@ test-python: ## Run Python tool tests (with per-module timeout)
 lint-gui: ## Lint the GUI editor with ruff (src and tests)
 	$(PYTHON) -m ruff check tool/gui
 
-guard-gui: ## Enforce tool/gui layering + ratchet contract (see tool/gui/docs/ai_refactor_contract.md)
+guard-gui: ## Enforce tool/gui layering + ratchet contract
 	$(PYTHON) tool/gui/tool/check_ai_boundaries.py \
 		--fail-private --fail-dialogs-app --fail-backend-app \
 		--fail-backend-ui --fail-backend-qt --fail-dialogs-pipeline \
@@ -40,7 +40,6 @@ guard-gui: ## Enforce tool/gui layering + ratchet contract (see tool/gui/docs/ai
 	# application -> dialogs as known debt (13 edges, composition-root only).
 	# Its ceiling is enforced via max_app_dialogs_imports instead.
 	$(PYTHON) tool/gui/tool/gen_module_tree.py --check
-	$(PYTHON) tool/gui/tool/check_docs_index.py --quiet
 
 test-gui: ## Run GUI editor tests (full tier, one subprocess per module)
 	cd tool/gui && $(PYTHON) run_gui_tests.py full -j 4

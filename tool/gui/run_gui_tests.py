@@ -19,8 +19,7 @@ Tiers
 L0 gate  — experience_e1_gate_smoke.py + experience_e2_gate_smoke.py (subprocess)
 L1 fast  — modules whose transitive import graph never reaches a Qt binding
 L0+L1 ci — a fast *local* loop, not the wired gate: both CI workflows and
-           `make test-gui` run the full tier below (counts live in
-           tests/BASELINE.md, the single authoritative numbers file)
+           `make test-gui` run the full tier below
 L2 full  — every tests/test_*.py module, one subprocess each (~75 s with -j 4;
            PR CI, release / nightly / UI changes)
 
@@ -29,8 +28,7 @@ text scan: a module that reaches PySide6 only through ``tests._qtapp`` or
 ``tests/_mainwindow_fixture.py`` is Qt-dependent even though its own source
 never says so. The previous text-regex classifier filed 65 such modules as L1
 "pure", silently breaking the promise that L1 runs without a Qt stack.
-Prefer pure backend tests for L1; widget construction belongs in L2. See
-``docs/ai_refactor_contract.md`` §14 and tests/BASELINE.md.
+Prefer pure backend tests for L1; widget construction belongs in L2.
 """
 from __future__ import annotations
 
@@ -258,7 +256,7 @@ def run_modules_parallel(paths: list[Path], jobs: int = 4) -> int:
         env["PYTHONUTF8"] = "1"
         cmd = [sys.executable, "-m", "unittest", mod_name]
         # E2: a hung module (modal dialog offscreen, deadlocked worker) used
-        # to hang the whole parallel run forever — BASELINE records such an
+        # to hang the whole parallel run forever; earlier runs showed such an
         # incident. Kill it and retry once serially before declaring failure.
         try:
             res = subprocess.run(
@@ -484,8 +482,8 @@ def cmd_full(jobs: int = 4) -> int:
 
     Runs each module in its own subprocess via run_modules_parallel instead
     of single-process `unittest discover`: the in-process discover run hangs
-    on this suite (timer/queued-signal crosstalk, see tests/BASELINE.md) and
-    per-module subprocesses also isolate Qt state between modules.
+    on this suite (timer/queued-signal crosstalk), and per-module
+    subprocesses also isolate Qt state between modules.
     """
     return run_modules_parallel(list_test_modules(), jobs=jobs)
 
@@ -540,9 +538,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Number of concurrent worker processes for fast / affected / full "
         "tiers. 0 (the default) means 'auto': the module-per-subprocess path, "
         "with a worker count of 4. Set 1 to force the legacy in-process runner "
-        "— which is only safe now that the hang it used to trigger is fixed "
-        "(docs/ai_refactor_contract.md §14), and is slower for more than a "
-        "handful of modules.",
+        "— which is slower for more than a handful of modules.",
     )
     args = parser.parse_args(argv)
     # jobs=0 means auto. `-j 1` stays available as an explicit opt-in to the

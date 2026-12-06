@@ -5,7 +5,7 @@
 // fixture, not an app asset, so the gates below guard it against accidental edits — they describe
 // the legacy tree, not current product content. Shipped-content coverage lives
 // in `course_loader_test.dart`, `seeder_round_trip_test.dart`, and
-// `docs/content_inventory_current.md`.
+// the generated course inventory in git history.
 
 import 'dart:convert';
 import 'dart:io';

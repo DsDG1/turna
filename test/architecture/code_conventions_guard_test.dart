@@ -1,4 +1,4 @@
-// Code conventions guard: turns previously self-enforced AGENTS.md §8 rules
+// Code conventions guard: executable rules for
 // (debugPrint ban, SQL LIKE discipline, *_page.dart / components/ ratchets,
 // views/ Color(0x...) & peacock* ban) into hard CI gates.
 //
@@ -126,7 +126,7 @@ const Set<String> _allowedConstantLikeFiles = {
   'lib/data/course_database.dart',
 };
 
-/// Surviving *_screen.dart files locked in under AGENTS.md §5 ratchet.
+/// Surviving *_screen.dart files locked in under this ratchet.
 /// Any new screen/page must use `*_page.dart`; legacy screens are retired.
 const Set<String> _legacyScreenFiles = {};
 
@@ -135,7 +135,7 @@ const Set<String> _legacyScreenFiles = {};
 const Set<String> _legacyFeatureWidgetsDirs = {};
 
 void main() {
-  group('AGENTS.md §8 code conventions guard', () {
+  group('code conventions guard', () {
     final libFiles = _allLibDartFiles();
 
     test('debugPrint is restricted to lib/core/log_capture.dart', () {
@@ -641,6 +641,33 @@ void main() {
         reason: 'Prefer sealed class + pattern matching over base class inheritance trees:\n'
             '${offenders.join('\n')}',
       );
+    });
+
+    test('high-contrast themes wire every button family through shared builders', () {
+      final src = File('lib/core/theme.dart').readAsStringSync();
+      for (final marker in [
+        'static ThemeData _buildHighContrastLight()',
+        'static ThemeData _buildHighContrastDark()',
+      ]) {
+        final start = src.indexOf(marker);
+        final end = src.indexOf('    cardTheme: CardThemeData', start);
+        expect(start, isNonNegative, reason: '$marker missing');
+        expect(end, greaterThan(start), reason: '$marker cardTheme boundary missing');
+        final block = src.substring(start, end);
+        for (final wiring in [
+          'elevatedButtonTheme: elevatedButtonTheme(',
+          'filledButtonTheme: filledButtonTheme(',
+          'textButtonTheme: textButtonTheme(',
+          'outlinedButtonTheme: outlinedButtonTheme(',
+          'floatingActionButtonTheme: floatingActionButtonTheme(',
+        ]) {
+          expect(
+            block,
+            contains(wiring),
+            reason: '$marker must wire $wiring via the shared button-theme builder',
+          );
+        }
+      }
     });
 
     test('Dart brand palette matches tool/gui/src/theme_tokens.py when present', () {

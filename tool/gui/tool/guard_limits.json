@@ -1,5 +1,5 @@
 {
-  "_comment": "Single source of truth for the guard-gui ratchet baselines. check_ai_boundaries.py loads this file next to itself; CLI flags override for experiments only. Re-pin procedure: measure, update here, record the change in tests/BASELINE.md.",
+  "_comment": "Single source of truth for the guard-gui ratchet baselines. check_ai_boundaries.py loads this file next to itself; CLI flags override for experiments only. Re-pin procedure: measure, update this file, and commit the measured change.",
   "max_except_pass": 0,
   "max_except_continue": 0,
   "max_broad_except": 873,

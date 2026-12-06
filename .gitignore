@@ -72,7 +72,7 @@ flutter_*.log
 # OHOS build + device-launch capture logs. These are HiLog dumps written by
 # the SDK/Gradle and by `hdc shell` during a device session — tens of
 # megabytes of machine-local evidence, referenced by nothing in the repo.
-# The distilled facts live in docs/status.md and test/BASELINE.md.
+# They are machine-local evidence and are not needed in the repository.
 build_ohos_*.log
 ohos_launch_*.log
 # Device-launch screenshots and local OHOS packaging logs.
@@ -149,7 +149,7 @@ anki-decryptBack/
 
 # Device forensics captures (logcat / bugreport / ANR traces / screenshots /
 # widget-tree dumps) — large machine-local evidence from the 2026-09-01 ANR
-# investigation; the distilled facts live in docs/project-guide.md §9.1.
+# investigation; the reusable probe scripts stay tracked below.
 # The VM-service probe scripts stay tracked: the device verification gate
 # reuses them, and they must survive a fresh clone.
 logs/*
@@ -164,8 +164,8 @@ logs/crash-hunt/*
 
 # hvigor/DevEco toolchain residue. `ohos/.codegenie/` is created empty by the
 # OHOS build and reappears on every run, so it must never reach a commit.
-# Bare `hvigor` invoked at the repo root (the AGENTS.md §9.1 trap) instead of
-# `<fork>/bin/flutter.bat build hap` drops an empty `.hvigor/outputs/` here;
+# Bare `hvigor` invoked at the repo root instead of the owned OHOS build
+# helper drops an empty `.hvigor/outputs/` here;
 # `ohos/.hvigor` is covered separately by `ohos/.gitignore`.
 ohos/.codegenie/
 /.hvigor/
@@ -173,7 +173,7 @@ ohos/.codegenie/
 # Flutter crash reports. The Dart VM writes `flutter_<pid>.log` into the
 # working directory on an uncaught framework error; 41 of them had piled up
 # in the repo root. They are machine-local diagnostics, not project content —
-# the distilled facts belong in docs/project-guide.md.
+# they carry no reviewable project state.
 flutter_*.log
 
 # Scratch directory for OHOS device captures (screenshots pulled off a phone
@@ -199,9 +199,7 @@ ohos/build-profile.json5.unsigned
 
 # `ohos/SIGNING.local.md` is the machine-local signing notes file: it holds
 # the **plaintext** keystore passwords and the reverse-engineered blob
-# layout used to re-encrypt them. The rules it describes are documented
-# without secrets in `docs/ohos-build-setup.md`; only the secrets live
-# here. Never commit it.
+# layout used to re-encrypt them. Only the secrets live here. Never commit it.
 ohos/SIGNING.local.md
 
 # One-off scratch scripts. The hvigor password-decrypt probe lived at
