@@ -752,7 +752,7 @@ def _template_skeleton(template: str) -> dict[str, Any]:
     from pathlib import Path
 
     repo = Path(__file__).resolve().parents[4]
-    templates_dir = repo / "docs" / "authoring" / "templates"
+    templates_dir = repo / "tool" / "gui" / "templates"
     file_name = template if template != "legacy" else "review"
     path = templates_dir / f"lesson-{file_name}.json"
     if not path.exists():
