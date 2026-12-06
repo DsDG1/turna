@@ -50,7 +50,7 @@ GUI_DIR = Path(__file__).resolve().parent
 TESTS_DIR = GUI_DIR / "tests"
 
 # E2: hard per-module wall clock (seconds) for the parallel/serial runner.
-_MODULE_TIMEOUT_S = 300
+_MODULE_TIMEOUT_S = 60
 
 # Qt bindings we treat as "this module needs a Qt stack".
 _QT_ROOTS = frozenset({"PySide6", "PySide2", "PyQt5", "PyQt6"})

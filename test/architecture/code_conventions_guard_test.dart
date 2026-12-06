@@ -596,5 +596,118 @@ void main() {
             '${offenders.join('\n')}',
       );
     });
+
+    test('MaterialPageRoute / CupertinoPageRoute stay behind platform_page_route.dart and pageTransitionsTheme is untouched', () {
+      const allowedRoute = {'lib/routing/platform_page_route.dart'};
+      final pageRouteCall = RegExp(r'\b(?:MaterialPageRoute|CupertinoPageRoute)\b');
+      final transitionsTheme = RegExp(r'\bpageTransitionsTheme\b');
+      final routeHits = <String>{};
+      final themeHits = <String>[];
+
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel)) continue;
+        final tokens = _tokenizeDart(file.readAsStringSync());
+        if (pageRouteCall.hasMatch(tokens.codeOnly)) routeHits.add(rel);
+        if (transitionsTheme.hasMatch(tokens.codeOnly)) themeHits.add(rel);
+      }
+
+      expect(
+        routeHits,
+        equals(allowedRoute),
+        reason: 'Use AutoRoute (@RoutePage) or platformAdaptiveRoute instead of direct MaterialPageRoute/CupertinoPageRoute.',
+      );
+      expect(
+        themeHits,
+        isEmpty,
+        reason: 'Do not override ThemeData.pageTransitionsTheme; adaptive routing is configured on AppRouter.',
+      );
+    });
+
+    test('lib/ uses sealed classes instead of base class hierarchies', () {
+      final baseClassDecl = RegExp(r'^\s*(?:abstract\s+)?base\s+class\b', multiLine: true);
+      final offenders = <String>[];
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel)) continue;
+        final tokens = _tokenizeDart(file.readAsStringSync());
+        if (baseClassDecl.hasMatch(tokens.codeOnly)) {
+          offenders.add(rel);
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason: 'Prefer sealed class + pattern matching over base class inheritance trees:\n'
+            '${offenders.join('\n')}',
+      );
+    });
+
+    test('Dart brand palette matches tool/gui/src/theme_tokens.py when present', () {
+      final pyFile = File('tool/gui/src/theme_tokens.py');
+      if (!pyFile.existsSync()) return;
+      final dartSrc = File('lib/core/theme.dart').readAsStringSync();
+      final pySrc = pyFile.readAsStringSync();
+
+      final dartColors = <String, String>{};
+      for (final m in RegExp(r'static\s+const\s+Color\s+(\w+)\s*=\s*Color\(0x([0-9A-Fa-f]{8})\)\s*;')
+          .allMatches(dartSrc)) {
+        dartColors[m.group(1)!] = '#${m.group(2)!.substring(2).toUpperCase()}';
+      }
+
+      final pyColors = <String, String>{};
+      for (final m in RegExp(r'^([A-Z0-9_]+)\s*=\s*"#([0-9A-Fa-f]{6})"', multiLine: true)
+          .allMatches(pySrc)) {
+        pyColors[m.group(1)!] = '#${m.group(2)!.toUpperCase()}';
+      }
+
+      const pairs = <String, String>{
+        'brandNavy': 'BRAND_NAVY',
+        'brandTeal': 'BRAND_TEAL',
+        'brandTealLight': 'BRAND_TEAL_LIGHT',
+        'brandTealDark': 'BRAND_TEAL_DARK',
+        'brandSky': 'BRAND_SKY',
+        'brandReed': 'BRAND_REED',
+        'anatolianClay': 'BRAND_CLAY',
+        'warmSand': 'BRAND_SAND',
+      };
+
+      for (final entry in pairs.entries) {
+        expect(dartColors[entry.key], isNotNull, reason: 'missing ${entry.key} in theme.dart');
+        expect(pyColors[entry.value], isNotNull, reason: 'missing ${entry.value} in theme_tokens.py');
+        expect(
+          dartColors[entry.key],
+          equals(pyColors[entry.value]),
+          reason: 'Palette drift between ${entry.key} and ${entry.value}',
+        );
+      }
+    });
+
+    test('lib/ and live docs contain no stale Varnamala/Firebase relics', () {
+      final relicPattern = RegExp(r'\b(?:words625|VarnamalaColors|FirebaseFirestore|FirebaseAuth)\b');
+      final offenders = <String>[];
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel)) continue;
+        final src = file.readAsStringSync();
+        if (relicPattern.hasMatch(src)) offenders.add(rel);
+      }
+      final docsDir = Directory('docs');
+      if (docsDir.existsSync()) {
+        for (final entity in docsDir.listSync(recursive: true).whereType<File>()) {
+          if (!entity.path.endsWith('.md')) continue;
+          final rel = _norm(entity.path);
+          if (relicPattern.hasMatch(entity.readAsStringSync())) {
+            offenders.add(rel);
+          }
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason: 'Retired Varnamala/Firebase symbols must not appear in live code or docs:\n'
+            '${offenders.join('\n')}',
+      );
+    });
   });
 }

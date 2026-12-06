@@ -19,8 +19,8 @@ format-check: ## Fail if any Dart file is not dart-format clean
 test: ## Run Dart tests
 	flutter test
 
-test-python: ## Run Python tool tests
-	python3 -m unittest discover -s test -p "*_test.py"
+test-python: ## Run Python tool tests (with per-module timeout)
+	python3 tool/run_python_tests.py --timeout 15
 
 lint-gui: ## Lint the GUI editor with ruff (src and tests)
 	python3 -m ruff check tool/gui

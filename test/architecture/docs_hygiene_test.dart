@@ -479,5 +479,38 @@ void main() {
         reason: 'AGENTS.md must point readers at the status source',
       );
     });
+
+    test('docs and AGENTS.md do not cite mutable markdown line numbers', () {
+      final lineCite = RegExp(r'\b[A-Za-z0-9_.-]+\.md:\d+\b');
+      final offenders = <String>[];
+      final sources = <File>[
+        File(_agentsFile),
+        ..._markdownUnder(_docsDir),
+      ];
+
+      for (final source in sources) {
+        if (!source.existsSync()) continue;
+        final lines = _read(source).split('\n');
+        var inFence = false;
+        for (var i = 0; i < lines.length; i++) {
+          final line = lines[i];
+          if (line.trimLeft().startsWith('```')) {
+            inFence = !inFence;
+            continue;
+          }
+          if (inFence || line.contains('❌')) continue;
+          if (lineCite.hasMatch(line)) {
+            offenders.add('${_posix(source.path)}:${i + 1} -> ${line.trim()}');
+          }
+        }
+      }
+
+      expect(
+        offenders,
+        isEmpty,
+        reason: 'Cite documents by section/heading instead of line numbers:\n'
+            '${offenders.join('\n')}',
+      );
+    });
   });
 }
