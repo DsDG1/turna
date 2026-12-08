@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:a92a14a06d82dc494c91faa845ceef3f2b86764b5491d17cc62b94d208b26797",
+  "claims": [
+    {
+      "id": "claim_3e8e81c8c8e24a18b7b66043f0abe3fe",
+      "statement": "turna_anki_core pins upstream Anki to commit 967aa0d578fc75181e292e95326f9b58698da25c and builds only from repository-relative submodule paths plus the documented patch set, never origin/main or machine-local checkouts.",
+      "evidence": [
+        {
+          "resource": "repo://native/turna_anki_core/Cargo.toml",
+          "version": "repo-file-v1:sha256:84f22db18927eedbbfbdce812dabca465d745689c6a0ecfcf2e65353bdba037d"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/README.md",
+          "version": "repo-file-v1:sha256:fa0353685c0c7ad801668f4a9f985104983245346154600fd642a745afa05f81"
+        }
+      ]
+    },
+    {
+      "id": "claim_432b5d7abfec45548bbfa52c707a3b5d",
+      "statement": "The bridge build derives expected patch markers from patches/*.patch, fails when the submodule is unpatched, compares contract/BACKEND_COMMIT with the submodule HEAD, and requires an explicit environment override to tolerate pin drift.",
+      "evidence": [
+        {
+          "resource": "repo://native/turna_anki_core/build.rs",
+          "version": "repo-file-v1:sha256:cdb0a7a5e16e117fd2ee67755bc5800ddbf8d306ddc6023648605fa9f19e6949"
+        }
+      ]
+    },
+    {
+      "id": "claim_a31308895bb742b6afc370ec6546ac67",
+      "statement": "The public C ABI exposes exactly the small turna_anki lifecycle/call/cancel/buffer-free surface, uses u64 registry handles rather than raw Collection pointers, and requires returned buffers to be released with turna_anki_buffer_free.",
+      "evidence": [
+        {
+          "resource": "repo://native/turna_anki_core/bridge/src/abi.rs",
+          "version": "repo-file-v1:sha256:c936fff4fb72038da2916df99258485cfad123c93e8d530bc177b9af452eb796"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/bridge/src/lib.rs",
+          "version": "repo-file-v1:sha256:70c3573194456aac25eafe28531f4cec36b0168192be2accef42852f5df304c0"
+        }
+      ]
+    },
+    {
+      "id": "claim_32ff077827f34d7580f162829b6a48fb",
+      "statement": "The bridge contract is versioned JSON at major 1 minor 13; different majors reject, older Dart minors ignore additive fields, newer Dart minors may use new operations only when ENGINE_INFO capabilities advertise them, and breaking field changes require a major bump.",
+      "evidence": [
+        {
+          "resource": "repo://native/turna_anki_core/bridge/src/contract.rs",
+          "version": "repo-file-v1:sha256:573cf6d96b148af1f6608607251ac4eeb46d419ba8dc63b6bbf91109c53b0528"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/contract/compatibility.md",
+          "version": "repo-file-v1:sha256:013ea8f75840656549a3e74a9b8b64c9b97b0e73df00a88e8991ebfda503c0fa"
+        }
+      ]
+    },
+    {
+      "id": "claim_41d915358bae4bf7bc202ee5fc5a51f9",
+      "statement": "Contract operation numbers are append-only, retired operation 9 SEARCH_CARDS is never reused, and production paged search uses SEARCH_CARDS_PAGE instead.",
+      "evidence": [
+        {
+          "resource": "repo://native/turna_anki_core/contract/operations.md",
+          "version": "repo-file-v1:sha256:628160b35c540eb74271b3709ae4ba15368ce8a5c8ffc5d3c439ec53e2693a2f"
+        }
+      ]
+    },
+    {
+      "id": "claim_4fc1305e126749a4a7a2f7318205ceee",
+      "statement": "v1.13 adds SUMMARIZE_IMPORTED_NOTES as a SQL aggregate for import preview and PROMOTE_STAGING_COLLECTION as the single live merge after user confirmation, with package-import fallback on failure.",
+      "evidence": [
+        {
+          "resource": "repo://native/turna_anki_core/contract/operations.md",
+          "version": "repo-file-v1:sha256:628160b35c540eb74271b3709ae4ba15368ce8a5c8ffc5d3c439ec53e2693a2f"
+        }
+      ]
+    },
+    {
+      "id": "claim_50f7239b5db04b7db3feda54c9e814ba",
+      "statement": "BEGIN_PROJECTION_READ collectionGeneration is content-generation semantics that survives scheduling-only mutations, while paging tokens use a separate page generation that advances on every mutation.",
+      "evidence": [
+        {
+          "resource": "repo://native/turna_anki_core/contract/operations.md",
+          "version": "repo-file-v1:sha256:628160b35c540eb74271b3709ae4ba15368ce8a5c8ffc5d3c439ec53e2693a2f"
+        }
+      ]
+    },
+    {
+      "id": "claim_4ece221e787c4b508a549d324d1d17dd",
+      "statement": "SET_CONFIG writes are transactionally atomic, restricted to turna.-prefixed keys, accept bounded JSON objects or null deletion, and advance content generation because config decisions are projection input.",
+      "evidence": [
+        {
+          "resource": "repo://native/turna_anki_core/contract/operations.md",
+          "version": "repo-file-v1:sha256:628160b35c540eb74271b3709ae4ba15368ce8a5c8ffc5d3c439ec53e2693a2f"
+        }
+      ]
+    },
+    {
+      "id": "claim_d533a6aec4994c14a06d194e39d8d219",
+      "statement": "DELETE_NOTES is note-scoped while DELETE_CARDS removes exact cards and deletes a note only after its final card, making them distinct uninstall primitives.",
+      "evidence": [
+        {
+          "resource": "repo://native/turna_anki_core/contract/operations.md",
+          "version": "repo-file-v1:sha256:628160b35c540eb74271b3709ae4ba15368ce8a5c8ffc5d3c439ec53e2693a2f"
+        }
+      ]
+    },
+    {
+      "id": "claim_b277db1effc54d81a81a44ee15a6bace",
+      "statement": "ANSWER_AHEAD_CARDS answers off-queue cards through a temporary official filtered deck while skipping cards already rated today, and ENSURE_TODAY_NEW_QUOTA uses Official Custom Study NewLimitDelta without permanently changing new_per_day.",
+      "evidence": [
+        {
+          "resource": "repo://native/turna_anki_core/contract/operations.md",
+          "version": "repo-file-v1:sha256:628160b35c540eb74271b3709ae4ba15368ce8a5c8ffc5d3c439ec53e2693a2f"
+        }
+      ]
+    },
+    {
+      "id": "claim_8edd1a53fc0946ff8939cccdda01ad0d",
+      "statement": "iOS consumes an uncommitted staticlib xcframework that must be built before a clean Flutter iOS build; the Xcode project force-keeps seven exported symbols and verify_symbols.sh rejects missing symbols, wrong slices, or dead-code-stripped archives.",
+      "evidence": [
+        {
+          "resource": "repo://native/turna_anki_core/README.md",
+          "version": "repo-file-v1:sha256:fa0353685c0c7ad801668f4a9f985104983245346154600fd642a745afa05f81"
+        }
+      ]
+    },
+    {
+      "id": "claim_26627d8760a345a785ad2803a8cbcd08",
+      "statement": "Dart feature code is isolated from raw FFI by OfficialAnkiEngine ownership, serialized worker calls, an in-process import fallback, and a cached native-availability probe; existing official sources fail closed rather than degrading to legacy when the engine is missing.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/engine/official_anki_in_process.dart",
+          "version": "repo-file-v1:sha256:8ea60be67d045a346e58c57157c59a4a810ad7936818c513de0b0cb7d7ccce5b"
+        },
+        {
+          "resource": "repo://lib/application/anki_official/engine/official_anki_native_availability.dart",
+          "version": "repo-file-v1:sha256:cba0674ac3ac34f19a22fc358f417d91768195d02a0d5958b1136c387c47613f"
+        },
+        {
+          "resource": "repo://lib/application/anki_official/engine/official_anki_worker.dart",
+          "version": "repo-file-v1:sha256:5aef9096674e4d12946921842694115320fd2d848bb6b7214f04731754484117"
+        }
+      ]
+    },
+    {
+      "id": "claim_f75db718ab0a4aeb9f2c728d5d579c52",
+      "statement": "Because upstream Anki is AGPLv3-or-later, distribution of the bridge carries notice and corresponding-source obligations beyond Turna's GPLv3 status and must be treated as release requirements.",
+      "evidence": [
+        {
+          "resource": "repo://native/turna_anki_core/README.md",
+          "version": "repo-file-v1:sha256:fa0353685c0c7ad801668f4a9f985104983245346154600fd642a745afa05f81"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/licenses/SOURCE-OFFER.md",
+          "version": "repo-file-v1:sha256:5d20177f20a6dfc108eaa8ce4fe102e54f409b95fc00721549d88f5cecfdbe87"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/licenses/THIRD-PARTY-NOTICES-DRAFT.md",
+          "version": "repo-file-v1:sha256:e83d188623fda124d6ce9317a3335e44e2f6ed91f1b580621258dc30642d16dd"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

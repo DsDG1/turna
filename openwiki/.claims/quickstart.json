@@ -1,0 +1,194 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:5842fd45edc946d0dec1cfee7f73d8ace4ea435ea49f99a6a135dbcf0d7069b6",
+  "claims": [
+    {
+      "id": "claim_9e745a5ce53c42a7a3ac0f6ff8e72815",
+      "statement": "Turna is a local-first Flutter language-learning application whose runtime code, dependencies, startup behavior, privacy posture, and platform integrations are centered in the Flutter project rather than a remote backend.",
+      "evidence": [
+        {
+          "resource": "repo://README.md",
+          "version": "repo-file-v1:sha256:0fcf18e8e48d744cbb7638ebbffb34146f1cfbd9320f49946afd07546973ddfc"
+        },
+        {
+          "resource": "repo://lib/main.dart",
+          "version": "repo-file-v1:sha256:4f0c6bcee17f9c66346dafa783fe92fe82dfd09991284120449351724164f561"
+        },
+        {
+          "resource": "repo://pubspec.yaml",
+          "version": "repo-file-v1:sha256:fe94b720e7fd54d80d96b80f21695ebb3a235e2ee026c6aa651766c68c80b1b7"
+        }
+      ]
+    },
+    {
+      "id": "claim_0001786abaf64e62831c0f84082615bc",
+      "statement": "Project guidance favors targeted validation, uses make gen for correct codegen SDK selection, centralizes the OHOS build sequence in make build-ohos, and prohibits committing secrets.",
+      "evidence": [
+        {
+          "resource": "repo://AGENTS.md",
+          "version": "repo-file-v1:sha256:a67b485e7d1e0702cc02d646900ac0b97e7ca3535ac4d4bfecf948d6c8823918"
+        },
+        {
+          "resource": "repo://Makefile",
+          "version": "repo-file-v1:sha256:c0114817a81afa6f1512a0f6945837e3a8806835107cd0c2079e218daccffbe7"
+        }
+      ]
+    },
+    {
+      "id": "claim_f722a72d8b7b4310b20e1e6b010d97d8",
+      "statement": "make gen is the safe regeneration entry because it delegates to tooling that selects the correct Flutter/Dart SDK for generated Freezed, JSON, injectable, router, and localization output.",
+      "evidence": [
+        {
+          "resource": "repo://Makefile",
+          "version": "repo-file-v1:sha256:c0114817a81afa6f1512a0f6945837e3a8806835107cd0c2079e218daccffbe7"
+        },
+        {
+          "resource": "repo://tool/run_codegen.py",
+          "version": "repo-file-v1:sha256:3f37801a3699ac0224d53b9fb158523d9c0c92b01468917bd676eb8f067e67be"
+        }
+      ]
+    },
+    {
+      "id": "claim_e9cc23d4863a489bbb27de297128c12d",
+      "statement": "Python authoring validation uses separate Python and GUI test entry points plus architecture boundary guards, distinct from Flutter tests.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui/run_gui_tests.py",
+          "version": "repo-file-v1:sha256:b41fb6419103566f1d12986093e42f4f4b942c3ac37c764d1b927061f4e75411"
+        },
+        {
+          "resource": "repo://tool/gui/tool/check_ai_boundaries.py",
+          "version": "repo-file-v1:sha256:461928ab981e01913df6488f4ee7624597bb009c3fa1ed0276129617cade5228"
+        },
+        {
+          "resource": "repo://tool/run_python_tests.py",
+          "version": "repo-file-v1:sha256:c7b6c5235edfaacc8f83c2adb6bb88820d6049310e44dd2e125dd8e55b5609f4"
+        }
+      ]
+    },
+    {
+      "id": "claim_b2566aa106f541e183a139889600ccc7",
+      "statement": "The test tree supports focused validation by subsystem, including startup fast boot, course seeding, study sessions, and official Anki behavior, rather than requiring a full suite for every iteration.",
+      "evidence": [
+        {
+          "resource": "repo://test/application/anki_official/anki_import_execution_plan_test.dart",
+          "version": "repo-file-v1:sha256:30c2ea77779000bf3dc25d9ffbeaae54643a89f02f589589b88fe43ec9cb80b7"
+        },
+        {
+          "resource": "repo://test/courses/seeder_round_trip_test.dart",
+          "version": "repo-file-v1:sha256:5217f2011fe1ebf092a0f8406129ad4ef083f5b115c777543d4559761a247bc6"
+        },
+        {
+          "resource": "repo://test/service/startup_fast_boot_test.dart",
+          "version": "repo-file-v1:sha256:23c58c8901a89c538ccc66eb5c632e38901f2347fae26703cca0b14c7392d76c"
+        }
+      ]
+    },
+    {
+      "id": "claim_c76204b1f9134045bb75b95c58ccf95a",
+      "statement": "Course assets are upstream authoring truth while the SQLite database is both a normalized runtime cache and a store for durable learner state, so reseeding rules cannot be applied indiscriminately to user data.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/course_database.dart",
+          "version": "repo-file-v1:sha256:b7e5e486a00f47b6a30cd1426cd37adae6381c5dbec8343fa668ebf497df8337"
+        },
+        {
+          "resource": "repo://lib/data/course_database_seeder.dart",
+          "version": "repo-file-v1:sha256:df2a777b8c280215e2657638597b73c930d56f2768faf50257b8219157e9836c"
+        }
+      ]
+    },
+    {
+      "id": "claim_09d06893553f43989dc806d0aec45771",
+      "statement": "Turna FSRS and Official Anki rslib scheduling are separate authorities, and official cards must not be represented as equivalent Turna SRS rows.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/review/official_anki_review_ledger.dart",
+          "version": "repo-file-v1:sha256:463c7fa40cdf77c7b127bb592aa132d2752e9c18eaccfffe76b0b2072bf6d634"
+        },
+        {
+          "resource": "repo://lib/core/fsrs_engine.dart",
+          "version": "repo-file-v1:sha256:b4cba802dbd850aeaedc222d5468bcc0ce75a59bebad5891c3cc683ba1c3acbc"
+        }
+      ]
+    },
+    {
+      "id": "claim_bfeba62ac8894fd58538dc74bd0b3fa1",
+      "statement": "AI feature output is treated as generated draft content subject to provider parsing, pipeline validation, and explicit save/publish boundaries rather than immediate curriculum truth.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_engine.dart",
+          "version": "repo-file-v1:sha256:763341694cd7529ee4b308b1c39ad2cbe029fc93b14b8ab6156a8f24670dbabf"
+        },
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_pipeline.dart",
+          "version": "repo-file-v1:sha256:46565a1e35fa69864122001e54cf8e7339dfbfecd407373d0dda4a5d7716f5aa"
+        }
+      ]
+    },
+    {
+      "id": "claim_366eeff5f45e4ec08153140a01f94fda",
+      "statement": "Restore and destructive maintenance require staging, validation, leases or busy gates, and post-write reload rather than direct file replacement.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/lifecycle/official_anki_maintenance.dart",
+          "version": "repo-file-v1:sha256:3ba5691d059b61e05b898e95c696472a9f11f7eb32a3bf52075b9e561d9137d2"
+        },
+        {
+          "resource": "repo://lib/service/remote_backup/restore_staging.dart",
+          "version": "repo-file-v1:sha256:dc1e70415e31b56d8acc9ea1d14532ad53b18055f75eddab269b244efd5783fe"
+        }
+      ]
+    },
+    {
+      "id": "claim_f43d6aef2c464682b82fd5691e244a27",
+      "statement": "OHOS builds depend on forked dependency overrides, centralized build ordering, native libraries, and local signing configuration that must not be bypassed or committed.",
+      "evidence": [
+        {
+          "resource": "repo://ohos/SIGNING.local.md",
+          "version": "repo-file-v1:sha256:7d5e27363a6c486e7b19d14537411add2c32758f0d5bde76f6dc4b5b523b4e03"
+        },
+        {
+          "resource": "repo://pubspec.yaml",
+          "version": "repo-file-v1:sha256:fe94b720e7fd54d80d96b80f21695ebb3a235e2ee026c6aa651766c68c80b1b7"
+        },
+        {
+          "resource": "repo://tool/build_ohos.py",
+          "version": "repo-file-v1:sha256:b9d7ec6c85ac435699e9e54494bda5e9eee877ed3ee6f298d3c9a85cb2c2fa82"
+        }
+      ]
+    },
+    {
+      "id": "claim_bb034c2595c74465aedd9afc49e55424",
+      "statement": "The standalone official reviewer route is diagnostic while production formal review resolves through the shared session host.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/review/formal_review_launcher.dart",
+          "version": "repo-file-v1:sha256:6c0843658530a2513b583944cc1219afee585aefcde583f05bffc586f5dcac01"
+        },
+        {
+          "resource": "repo://lib/routing/routing.dart",
+          "version": "repo-file-v1:sha256:0b44799279145a00b12abeba88b5d1c5860e257b2ae91d5c174ed1b1bcc857db"
+        }
+      ]
+    },
+    {
+      "id": "claim_3b40a6a0d62e4c2da1ea5abb29607d7b",
+      "statement": "Read-aloud is opt-in and platform-gated, with unsupported recognition degrading lessons to listen-only behavior rather than blocking progress.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/read_aloud_gate.dart",
+          "version": "repo-file-v1:sha256:879df768b8066999e4d9eeceba04deb0fd17c9cee3d318a0cf8fab71f295b210"
+        },
+        {
+          "resource": "repo://lib/service/read_aloud_backend.dart",
+          "version": "repo-file-v1:sha256:951ee004457bf98acbd5efb7b739e4bec70246b6505af7159a2bbdd049350b7b"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

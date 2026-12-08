@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:44ebc2bdb0922abef4732cef815151d129957e144536d5f1e2e1d95306b1308a",
+  "claims": [
+    {
+      "id": "claim_8c1afb46ec66445ea57d8bac1d85d670",
+      "statement": "AI and backup secrets belong in secure credential storage, while preferences carry non-secret settings and migration markers; migration completion markers must not contain plaintext keys.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/locator.dart",
+          "version": "repo-file-v1:sha256:bb6eab1213969c45023c023905e4317d5831ad37efc19f54627c5d05bbf249dc"
+        },
+        {
+          "resource": "repo://lib/service/secure_credential_store.dart",
+          "version": "repo-file-v1:sha256:561ecdd92381f87d000cdca5f183ab1cfffd2a943e02074b8ab24d361890c4da"
+        }
+      ]
+    },
+    {
+      "id": "claim_dbed22cef127461eb2c01a1aed9efec9",
+      "statement": "Turna's global error handling and transparency logging are local-only rather than remote crash telemetry, and central redaction is a non-throwing credential backstop rather than proof arbitrary personal data is safe to log.",
+      "evidence": [
+        {
+          "resource": "repo://lib/core/log_capture.dart",
+          "version": "repo-file-v1:sha256:de60b5f6a71258576fa71d87024a74955b0f29a73ed4581eb82ac013befb28bb"
+        },
+        {
+          "resource": "repo://lib/core/log_redaction.dart",
+          "version": "repo-file-v1:sha256:d1f8310b2cdcc90963a67dd344e652958bb0d7045196a66a9659036bd35dc2d3"
+        },
+        {
+          "resource": "repo://lib/main.dart",
+          "version": "repo-file-v1:sha256:4f0c6bcee17f9c66346dafa783fe92fe82dfd09991284120449351724164f561"
+        }
+      ]
+    },
+    {
+      "id": "claim_c0e86945266a42caaa5ed3dc31586ef1",
+      "statement": "Endpoint validation and AI HTTP behavior must prevent bearer credentials from being forwarded through unsafe redirects or unexpected endpoint forms.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_http_client.dart",
+          "version": "repo-file-v1:sha256:08cdf6cc3b9b7257c800ea952833a3fdf0745ff37d2f096961656f3ca93f62f3"
+        },
+        {
+          "resource": "repo://lib/core/endpoint_url_policy.dart",
+          "version": "repo-file-v1:sha256:10158d0ec6fccd0a1f450be4a58d1d024932a78cf75b2af613871f3bddc1d228"
+        }
+      ]
+    },
+    {
+      "id": "claim_6cdbde1c55a341d0a28b01fdf8c339d5",
+      "statement": "Remote backup is optional user-configured replication whose manifests, archive ordering, staging, and validation protect local state from partial or corrupt uploads/restores.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/remote_backup/backup_manifest.dart",
+          "version": "repo-file-v1:sha256:54ef8de47fd727085c1ac8586e5d964a7c9ee6d83594e3b0e84bd0aa46ccd556"
+        },
+        {
+          "resource": "repo://lib/service/remote_backup/remote_backup_service.dart",
+          "version": "repo-file-v1:sha256:abd81f1bfe1fcf2d0319a7f82671094c960f43e49b22f84bb00afe9e7a5a10d2"
+        },
+        {
+          "resource": "repo://lib/service/remote_backup/restore_staging.dart",
+          "version": "repo-file-v1:sha256:dc1e70415e31b56d8acc9ea1d14532ad53b18055f75eddab269b244efd5783fe"
+        }
+      ]
+    },
+    {
+      "id": "claim_bb300ed06eb442beac8d5d8d5f13f54a",
+      "statement": "File, archive, and media inputs require validation of type, size, encoding, traversal, canonical paths, and accessibility before use; user selection alone is not trust.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/render/official_anki_media_resolver.dart",
+          "version": "repo-file-v1:sha256:e3e0dbd1f962729b943b5fe937b71ea40d324f70bad8ddeb8908fbf364678bdd"
+        },
+        {
+          "resource": "repo://lib/application/course_pack/course_pack_importer.dart",
+          "version": "repo-file-v1:sha256:85d1f35546e815b0c1659e12e92df8fcf62d75b87cacde2e672fe8ca540197f8"
+        },
+        {
+          "resource": "repo://lib/utils/validated_file_picker.dart",
+          "version": "repo-file-v1:sha256:07eadf7e3c526a05916e276af8fcc68f095dbbb6216155e442f6a80930ffdee9"
+        }
+      ]
+    },
+    {
+      "id": "claim_4be54f715e3840abadfc30406796cff3",
+      "statement": "Dependency overrides and vendored/forked packages are load-bearing platform compatibility decisions with supply-chain risk and are guarded by dependency-review workflow rather than treated as ordinary floating upgrades.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/dependency_review.yml",
+          "version": "repo-file-v1:sha256:4985eacf803d6a60c793a6a94358ead747502899eb867a986aef2eff04751ff0"
+        },
+        {
+          "resource": "repo://pubspec.yaml",
+          "version": "repo-file-v1:sha256:fe94b720e7fd54d80d96b80f21695ebb3a235e2ee026c6aa651766c68c80b1b7"
+        }
+      ]
+    },
+    {
+      "id": "claim_169b6a779dea49f793d724f32b0ff9ab",
+      "statement": "The pinned upstream Anki engine is AGPL-licensed, so license notices and source-offer artifacts are operational distribution requirements.",
+      "evidence": [
+        {
+          "resource": "repo://native/turna_anki_core/README.md",
+          "version": "repo-file-v1:sha256:fa0353685c0c7ad801668f4a9f985104983245346154600fd642a745afa05f81"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/licenses/ANKI-LICENSE",
+          "version": "repo-file-v1:sha256:bde7d05790a05f1d1776b77a93ac32765310c8e6e578136183c2560475c500ef"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/licenses/SOURCE-OFFER.md",
+          "version": "repo-file-v1:sha256:5d20177f20a6dfc108eaa8ce4fe102e54f409b95fc00721549d88f5cecfdbe87"
+        }
+      ]
+    },
+    {
+      "id": "claim_0539bd7d4cad4625b3758773e935bec4",
+      "statement": "Read-aloud and microphone recognition are explicit opt-in feature gates because they use platform speech capabilities, and unavailable capabilities must fail closed or degrade explicitly.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/settings_provider.dart",
+          "version": "repo-file-v1:sha256:73973be2e7969bc4fac90fdaafd229fe34ecd7603560fcc177ff2ae2593a40a4"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

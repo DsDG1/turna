@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:59ee9a165bd2289508f21ff9f97302a498328431db9a835de4f3b029cb551b57",
+  "claims": [
+    {
+      "id": "claim_9adda63aabbe4d869cef577feb1afa86",
+      "statement": "Turna installs global framework and platform error handlers before binding initialization and logs uncaught errors locally rather than sending them to a remote backend.",
+      "evidence": [
+        {
+          "resource": "repo://lib/main.dart",
+          "version": "repo-file-v1:sha256:4f0c6bcee17f9c66346dafa783fe92fe82dfd09991284120449351724164f561"
+        }
+      ]
+    },
+    {
+      "id": "claim_5a09b7fb59e140c6810f86803e1f76a1",
+      "statement": "Generated Injectable registration runs before manual setupLocator, and manual setup must complete before the first frame because MultiProvider immediately constructs providers depending on async services such as AppPrefs.",
+      "evidence": [
+        {
+          "resource": "repo://lib/main.dart",
+          "version": "repo-file-v1:sha256:4f0c6bcee17f9c66346dafa783fe92fe82dfd09991284120449351724164f561"
+        },
+        {
+          "resource": "repo://lib/service/locator.dart",
+          "version": "repo-file-v1:sha256:bb6eab1213969c45023c023905e4317d5831ad37efc19f54627c5d05bbf249dc"
+        }
+      ]
+    },
+    {
+      "id": "claim_8be4bba3e6b04b44951bcc85dc415c0b",
+      "statement": "setupLocator retains async construction, cached platform directories, the CourseDatabase open/probe/restore/reopen chain, conditional DAO registration, and RemoteBackupService construction because generated Injectable cannot express those async or conditional graphs.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/locator.dart",
+          "version": "repo-file-v1:sha256:bb6eab1213969c45023c023905e4317d5831ad37efc19f54627c5d05bbf249dc"
+        }
+      ]
+    },
+    {
+      "id": "claim_d19c5788dea34e288b152238ef75c120",
+      "statement": "Pre-first-frame work runs log capture, AI prompt override loading, orientation setup, and tryFastBootCourse concurrently, while SystemHealthMonitor and full startup continuation are deliberately post-frame.",
+      "evidence": [
+        {
+          "resource": "repo://lib/main.dart",
+          "version": "repo-file-v1:sha256:4f0c6bcee17f9c66346dafa783fe92fe82dfd09991284120449351724164f561"
+        }
+      ]
+    },
+    {
+      "id": "claim_aa26b885ca144984809aacbaee5ae20e",
+      "statement": "tryFastBootCourse reads only active-course section shells and the first section L1 tree from the open database so already-seeded installs can pass the Home guard on frame one without Splash or validation spinner.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/app_startup.dart",
+          "version": "repo-file-v1:sha256:f6594fa6e7fbd3b6db9f41c4341580ab3fc6fecf9c6a0b39a2e840ca8ccf0855"
+        },
+        {
+          "resource": "repo://test/service/startup_fast_boot_test.dart",
+          "version": "repo-file-v1:sha256:23c58c8901a89c538ccc66eb5c632e38901f2347fae26703cca0b14c7392d76c"
+        }
+      ]
+    },
+    {
+      "id": "claim_fc6bf4a947c6489f8a3302e417e5fec2",
+      "statement": "continueTurnaStartup performs first-time seeding or post-fast-boot secondary hydration after the first frame, moving vocabulary, SRS, AI credential, catalog, version-check, and deferred work off the UI critical path.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/app_startup.dart",
+          "version": "repo-file-v1:sha256:f6594fa6e7fbd3b6db9f41c4341580ab3fc6fecf9c6a0b39a2e840ca8ccf0855"
+        }
+      ]
+    },
+    {
+      "id": "claim_71b4829f694c424ea4578004614526c8",
+      "statement": "The application provider graph depends on getIt resolving the same stateful singleton instances as constructor-injected collaborators, preventing split learner or job state.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/providers.dart",
+          "version": "repo-file-v1:sha256:841d95a1de59172c11c96ddf9b6d9bd0a406e3f66bc145e90aab7addeb9ae7be"
+        }
+      ]
+    },
+    {
+      "id": "claim_4323649eaf4f4ce1b34655195639848f",
+      "statement": "The app shell combines ThemeProvider and AccessibilityProvider into one theme/MediaQuery decision, applies multiplicative text scaling, reduced-motion flags, high-contrast themes, localized zh/en delegates, and lifecycle audio cleanup.",
+      "evidence": [
+        {
+          "resource": "repo://lib/views/app.dart",
+          "version": "repo-file-v1:sha256:0e8e2194ae780261d7c399812a99961c420df73881ed77ad6479eaab4224eb42"
+        }
+      ]
+    },
+    {
+      "id": "claim_e50036573c5c49139bf70794cfea3e6e",
+      "statement": "Orientation defaults to portrait-only but follows device orientation when the user enables auto-rotate; the setting is applied before first frame and updated at runtime by the shell.",
+      "evidence": [
+        {
+          "resource": "repo://lib/views/app.dart",
+          "version": "repo-file-v1:sha256:0e8e2194ae780261d7c399812a99961c420df73881ed77ad6479eaab4224eb42"
+        }
+      ]
+    },
+    {
+      "id": "claim_9cc3a3a57b694057bd3337f671c25ad1",
+      "statement": "AppRouter uses adaptive route types with predictive back rather than forcing one platform transition style, registers feature routes explicitly, and leaves static settings/health pages outside the course guard.",
+      "evidence": [
+        {
+          "resource": "repo://lib/routing/routing.dart",
+          "version": "repo-file-v1:sha256:0b44799279145a00b12abeba88b5d1c5860e257b2ae91d5c174ed1b1bcc857db"
+        }
+      ]
+    },
+    {
+      "id": "claim_459ea0718f624147b5b0bc5fd93fa12f",
+      "statement": "CourseReadyGuard allows navigation when CourseProvider.isLoaded is true and otherwise rejects the navigation and replaces the stack with unguarded SplashRoute, avoiding redirect loops.",
+      "evidence": [
+        {
+          "resource": "repo://lib/routing/course_ready_guard.dart",
+          "version": "repo-file-v1:sha256:145d8ad7174c74d953c9f3097992c94419d94485f5873427b1239116821dc41f"
+        }
+      ]
+    },
+    {
+      "id": "claim_cb134f27f6084203965c9722e24bcf70",
+      "statement": "The standalone OfficialAnkiReviewerRoute is diagnostics-gated rather than being the normal formal-review path.",
+      "evidence": [
+        {
+          "resource": "repo://lib/routing/routing.dart",
+          "version": "repo-file-v1:sha256:0b44799279145a00b12abeba88b5d1c5860e257b2ae91d5c174ed1b1bcc857db"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

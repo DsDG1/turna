@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:c69396e81901c9cb811cba337fcc4652c77d6a3bae34a28c8083275d4df1ddb2",
+  "claims": [
+    {
+      "id": "claim_d1f25580e50c483b901d776589fb43b0",
+      "statement": "make gen and tool/run_codegen.py are the supported codegen path because they select the correct Flutter/Dart SDK rather than depending on whichever binary is first on PATH.",
+      "evidence": [
+        {
+          "resource": "repo://Makefile",
+          "version": "repo-file-v1:sha256:c0114817a81afa6f1512a0f6945837e3a8806835107cd0c2079e218daccffbe7"
+        },
+        {
+          "resource": "repo://tool/run_codegen.py",
+          "version": "repo-file-v1:sha256:3f37801a3699ac0224d53b9fb158523d9c0c92b01468917bd676eb8f067e67be"
+        }
+      ]
+    },
+    {
+      "id": "claim_331db54e7782485b923e104b833db864",
+      "statement": "Flutter analysis and tests are governed by root analyzer and test configuration, while generated files should be regenerated rather than hand-edited.",
+      "evidence": [
+        {
+          "resource": "repo://analysis_options.yaml",
+          "version": "repo-file-v1:sha256:19eb6c9a9b0a2a2ff7511311b30a662adf84f162685854f4ad694feee463830b"
+        },
+        {
+          "resource": "repo://dart_test.yaml",
+          "version": "repo-file-v1:sha256:b91f240abebceaa4eef3f9a49bb7370e28fb03cdf7ef907460ed5e1b341c370a"
+        }
+      ]
+    },
+    {
+      "id": "claim_3ae27c83d3d04e2c96c432ade218a061",
+      "statement": "Python authoring validation includes a Python test runner, GUI test entry, and architectural AI/backend/UI boundary guards; backend tests are intended to run headlessly.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui/run_gui_tests.py",
+          "version": "repo-file-v1:sha256:b41fb6419103566f1d12986093e42f4f4b942c3ac37c764d1b927061f4e75411"
+        },
+        {
+          "resource": "repo://tool/gui/tool/check_ai_boundaries.py",
+          "version": "repo-file-v1:sha256:461928ab981e01913df6488f4ee7624597bb009c3fa1ed0276129617cade5228"
+        },
+        {
+          "resource": "repo://tool/run_python_tests.py",
+          "version": "repo-file-v1:sha256:c7b6c5235edfaacc8f83c2adb6bb88820d6049310e44dd2e125dd8e55b5609f4"
+        }
+      ]
+    },
+    {
+      "id": "claim_acb6505aa98141fdb3e6088ac57d8b79",
+      "statement": "Course-validation CI owns structural validation, lint, and authoring-tool test gates for course assets and tools, distinct from mobile app CI.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/course_validation.yml",
+          "version": "repo-file-v1:sha256:be8706c1233d082f311ab3b8cbea3bb18f5511082bfa69449d901af8cefd667f"
+        },
+        {
+          "resource": "repo://tool/course_cli.py",
+          "version": "repo-file-v1:sha256:70946b1ec93067f971b5919a9c6c838c79c20dc0588265fe916efeceec20002b"
+        }
+      ]
+    },
+    {
+      "id": "claim_343563905faa4aacaf79513bdfebad0c",
+      "statement": "Flutter CI, Android Firebase distribution, and release scripting are separate gates, with release tooling owning artifact naming and version invariants.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/firebase_app_distribution.yml",
+          "version": "repo-file-v1:sha256:9446adbca547df022e6e191d471b6cd4ea8e55b6ca3a96f881daf9532c4c698f"
+        },
+        {
+          "resource": "repo://.github/workflows/flutter_ci.yml",
+          "version": "repo-file-v1:sha256:8b769ab4dab5aa9b07f038d4eedd393aabaa4314b171590301e41b906cc2d296"
+        },
+        {
+          "resource": "repo://tool/build_release.py",
+          "version": "repo-file-v1:sha256:4f2172b509883f2751c11d6d7c6f81f230ada7efb733d9d83f3665d5fe15b142"
+        }
+      ]
+    },
+    {
+      "id": "claim_cccc67f3385f42cebc2a334e3e9b3900",
+      "statement": "Official Anki CI validates a pinned, patched native engine and versioned contract rather than treating the upstream Anki submodule as an ordinary cargo dependency.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/official_anki.yml",
+          "version": "repo-file-v1:sha256:8308fb9650ae25f24881ae63a1522db1118c9ed8a43dfeab6f832bae913c5c37"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/README.md",
+          "version": "repo-file-v1:sha256:fa0353685c0c7ad801668f4a9f985104983245346154600fd642a745afa05f81"
+        }
+      ]
+    },
+    {
+      "id": "claim_f032f7ff6b504d1481e2be656fa0e761",
+      "statement": "make build-ohos delegates to the centralized OHOS build script/workflow because forked Flutter dependencies, native libraries, signing, hvigor ordering, and packaging are correctness-sensitive.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/ohos_ci.yml",
+          "version": "repo-file-v1:sha256:4ab2bcc4ce2a677d0fc6e8bb8a4247505035fd68c59e1bce582af9e3d6c12047"
+        },
+        {
+          "resource": "repo://Makefile",
+          "version": "repo-file-v1:sha256:c0114817a81afa6f1512a0f6945837e3a8806835107cd0c2079e218daccffbe7"
+        },
+        {
+          "resource": "repo://tool/build_ohos.py",
+          "version": "repo-file-v1:sha256:b9d7ec6c85ac435699e9e54494bda5e9eee877ed3ee6f298d3c9a85cb2c2fa82"
+        }
+      ]
+    },
+    {
+      "id": "claim_a6574915ff314815a264238ebde05948",
+      "statement": "GUI release packaging is a separate workflow from mobile app release and requires its own backend tests, guards, and packaging checks.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/gui_release.yml",
+          "version": "repo-file-v1:sha256:5f5b30a7dc23eaed9ee77b8d927ae0347a57a0c80ab842037c683d1676cfc8a9"
+        }
+      ]
+    },
+    {
+      "id": "claim_2e9afe292d224f0cb1fdcfb9fa4684e4",
+      "statement": "Build and platform artifacts are reproducible outputs rather than source truth; generated native frameworks, OHOS outputs, app packages, and release archives should not be hand-edited or committed when their scripts generate them.",
+      "evidence": [
+        {
+          "resource": "repo://.gitignore",
+          "version": "repo-file-v1:sha256:22d6a5d6c9c800222646b7291f30d1aeb79410e959671783d015e87e7e74e6b9"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/README.md",
+          "version": "repo-file-v1:sha256:fa0353685c0c7ad801668f4a9f985104983245346154600fd642a745afa05f81"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

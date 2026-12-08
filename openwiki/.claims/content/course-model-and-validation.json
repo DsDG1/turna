@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:0c7b0aa1c3f8b41feb5752d3f18265d609d54f8cbb61ba6a0cbdeb3b6f79289c",
+  "claims": [
+    {
+      "id": "claim_8453278f033740a08db0dd19ccf8f307",
+      "statement": "Built-in languages are declared by a manifest and backed by per-language asset trees whose index.json carries version, language code, and section shells rather than complete lesson bodies.",
+      "evidence": [
+        {
+          "resource": "repo://assets/courses/manifest.json",
+          "version": "repo-file-v1:sha256:1227633e00e55c6cc57afe4d9da18d7b932651476d8da5e11190e8f5dd721fcf"
+        },
+        {
+          "resource": "repo://assets/courses/nouveau-turkish/index.json",
+          "version": "repo-file-v1:sha256:7df82f863252f12f46457f9e06b365f63b369f0c8835fbb1a8cd2d5d81823d8e"
+        },
+        {
+          "resource": "repo://lib/courses/language_manifest.dart",
+          "version": "repo-file-v1:sha256:3b31f718cf7c74b754183e6b215635bf11148585a4505e3c631fa48ed23bcebf"
+        }
+      ]
+    },
+    {
+      "id": "claim_f1dd4e61a3644169acbc8ea70c253673",
+      "statement": "LessonContent is a union-like optional-field shape in which guide pages, flat stages, sub-lessons, listening phases, dialogue scenes, review sampling, and reading passages serve different lesson templates.",
+      "evidence": [
+        {
+          "resource": "repo://lib/domain/course/lesson_content.dart",
+          "version": "repo-file-v1:sha256:ba296bd1ca5d8548532ea0b290b3c8383e17663ea04d25551a0229bb85a39b96"
+        }
+      ]
+    },
+    {
+      "id": "claim_ed5a55164c50431dba2e8e75ec28f47c",
+      "statement": "Vocabulary, expressions, and grammar points are separate reusable resource pools with independent SRS/review behavior and lesson references rather than being embedded only inside lessons.",
+      "evidence": [
+        {
+          "resource": "repo://lib/domain/course/expression.dart",
+          "version": "repo-file-v1:sha256:7af9c6d24e7e245cd2745d0069adba57af239455f2af2bb26d9ae73bf84acade"
+        },
+        {
+          "resource": "repo://lib/domain/course/grammar_point.dart",
+          "version": "repo-file-v1:sha256:46ac2913345b144b08411260f3e33ec93ebc4a739df3cff986cee729395da88e"
+        },
+        {
+          "resource": "repo://lib/domain/course/word_entry.dart",
+          "version": "repo-file-v1:sha256:3d402e22fa315cd688515e259090ec273e3a54e95fe5a89912ecd5c81a015639"
+        }
+      ]
+    },
+    {
+      "id": "claim_0008dde4e420493488b985f740762931",
+      "statement": "Cross-pool ID uniqueness within one language is structural because SRS rows are keyed by language and item ID without queue in the primary key, so shared IDs would clobber schedules.",
+      "evidence": [
+        {
+          "resource": "repo://lib/courses/course_validator.dart",
+          "version": "repo-file-v1:sha256:1c170f543529fed2da6cddd61f12c720868995d64de53c685663e037b5664962"
+        }
+      ]
+    },
+    {
+      "id": "claim_8f674f5ea1d640458d897c047d4659c4",
+      "statement": "Interaction is a sealed union spanning practice and reading-comprehension exercises, allowing LessonViewModel and the renderer registry to iterate and dispatch every exercise through one model.",
+      "evidence": [
+        {
+          "resource": "repo://lib/domain/course/interaction.dart",
+          "version": "repo-file-v1:sha256:48580a8302204830d46c25308f22581cf83c2c6a98211f6d30d0f8750905fbfc"
+        }
+      ]
+    },
+    {
+      "id": "claim_816848633fbf4a8bb1697389ec12e175",
+      "statement": "Unknown or corrupted interaction runtimeType values degrade to a sentinel ShowWord rather than throwing, allowing consumers to skip SRS registration and render a placeholder.",
+      "evidence": [
+        {
+          "resource": "repo://lib/domain/course/interaction.dart",
+          "version": "repo-file-v1:sha256:48580a8302204830d46c25308f22581cf83c2c6a98211f6d30d0f8750905fbfc"
+        }
+      ]
+    },
+    {
+      "id": "claim_c8dcc0b2406b405889ae0e4f7349fceb",
+      "statement": "Anki/projection media is face-sensitive: prompt-proven media may appear before reveal, answer media remains hidden, and unproven media must not be shown in a way that can leak the answer.",
+      "evidence": [
+        {
+          "resource": "repo://lib/domain/course/interaction.dart",
+          "version": "repo-file-v1:sha256:48580a8302204830d46c25308f22581cf83c2c6a98211f6d30d0f8750905fbfc"
+        }
+      ]
+    },
+    {
+      "id": "claim_329cb7a5fac34848a85c75bf07e81cf7",
+      "statement": "Whole-course structural validation enforces non-empty and unique IDs, nonempty stages/content structures, resource reference resolution, cross-pool uniqueness, and hard tree-size ceilings while collecting violations into one exception.",
+      "evidence": [
+        {
+          "resource": "repo://lib/courses/course_validator.dart",
+          "version": "repo-file-v1:sha256:1c170f543529fed2da6cddd61f12c720868995d64de53c685663e037b5664962"
+        }
+      ]
+    },
+    {
+      "id": "claim_6c1820fee03f4544a4c63ba7a64100a0",
+      "statement": "validateSection checks only what can be proven within one section and deliberately leaves cross-course uniqueness to validateCourse.",
+      "evidence": [
+        {
+          "resource": "repo://lib/courses/course_validator.dart",
+          "version": "repo-file-v1:sha256:1c170f543529fed2da6cddd61f12c720868995d64de53c685663e037b5664962"
+        }
+      ]
+    },
+    {
+      "id": "claim_f9ea2fa68fad4d66963a2d3a79746284",
+      "statement": "validateSectionTree is a lightweight runtime L1 gate limited to IDs, within-section uniqueness, and size ceilings; deep lesson-body validation remains at seed/CI/import boundaries to preserve lazy-loading scalability.",
+      "evidence": [
+        {
+          "resource": "repo://lib/courses/course_loader.dart",
+          "version": "repo-file-v1:sha256:cf8312fd4d26a377cce878ffddd69bf6320856815a3f6718de8e5965777d8340"
+        },
+        {
+          "resource": "repo://lib/courses/course_validator.dart",
+          "version": "repo-file-v1:sha256:1c170f543529fed2da6cddd61f12c720868995d64de53c685663e037b5664962"
+        }
+      ]
+    },
+    {
+      "id": "claim_3d22a41a3b3d453ead0264c84676b897",
+      "statement": "Structural validation determines runtime usability, while lint and pedagogy checks report quality problems such as missing audio, weak content, resource hygiene, and spiral coverage; strict publishing can promote lint failures without changing that distinction.",
+      "evidence": [
+        {
+          "resource": "repo://tool/course_cli.py",
+          "version": "repo-file-v1:sha256:70946b1ec93067f971b5919a9c6c838c79c20dc0588265fe916efeceec20002b"
+        },
+        {
+          "resource": "repo://tool/course_pedagogy.py",
+          "version": "repo-file-v1:sha256:5cbd1126c94e60a55328d490706c62d8988049f2a5e62a031c150a41d05b8356"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

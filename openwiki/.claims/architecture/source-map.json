@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:95aecb4b4624ba368296d4f00810b62e01c8051bdcd53266a36d704bad7b388c",
+  "claims": [
+    {
+      "id": "claim_86344af7deba430a8bb58a0bf6340a79",
+      "statement": "The root Makefile, pubspec, analyzer configuration, build/test configuration, and workflow directory form the primary developer-facing build and validation entry points.",
+      "evidence": [
+        {
+          "resource": "repo://Makefile",
+          "version": "repo-file-v1:sha256:c0114817a81afa6f1512a0f6945837e3a8806835107cd0c2079e218daccffbe7"
+        },
+        {
+          "resource": "repo://analysis_options.yaml",
+          "version": "repo-file-v1:sha256:19eb6c9a9b0a2a2ff7511311b30a662adf84f162685854f4ad694feee463830b"
+        },
+        {
+          "resource": "repo://pubspec.yaml",
+          "version": "repo-file-v1:sha256:fe94b720e7fd54d80d96b80f21695ebb3a235e2ee026c6aa651766c68c80b1b7"
+        }
+      ]
+    },
+    {
+      "id": "claim_4ece40faa8a94840bbab98e6afefc0b5",
+      "statement": "The Flutter app is organized into views for rendering, application providers/coordinators for state machines, domain models and repository interfaces, data persistence, course loading/validation, services, core utilities, routing, and DI.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/providers.dart",
+          "version": "repo-file-v1:sha256:841d95a1de59172c11c96ddf9b6d9bd0a406e3f66bc145e90aab7addeb9ae7be"
+        },
+        {
+          "resource": "repo://lib/main.dart",
+          "version": "repo-file-v1:sha256:4f0c6bcee17f9c66346dafa783fe92fe82dfd09991284120449351724164f561"
+        },
+        {
+          "resource": "repo://lib/views/app.dart",
+          "version": "repo-file-v1:sha256:0e8e2194ae780261d7c399812a99961c420df73881ed77ad6479eaab4224eb42"
+        }
+      ]
+    },
+    {
+      "id": "claim_7728aa2f2ae84a7c8e99752285096040",
+      "statement": "Bundled course content lives under assets/courses with a manifest and per-language asset trees; adding a language requires both an asset tree and manifest registration.",
+      "evidence": [
+        {
+          "resource": "repo://assets/courses/manifest.json",
+          "version": "repo-file-v1:sha256:1227633e00e55c6cc57afe4d9da18d7b932651476d8da5e11190e8f5dd721fcf"
+        },
+        {
+          "resource": "repo://assets/courses/nouveau-turkish/index.json",
+          "version": "repo-file-v1:sha256:7df82f863252f12f46457f9e06b365f63b369f0c8835fbb1a8cd2d5d81823d8e"
+        },
+        {
+          "resource": "repo://lib/courses/language_manifest.dart",
+          "version": "repo-file-v1:sha256:3b31f718cf7c74b754183e6b215635bf11148585a4505e3c631fa48ed23bcebf"
+        }
+      ]
+    },
+    {
+      "id": "claim_c41c32f3f0254cc1ba6c2cbd030a2a11",
+      "statement": "assets/anki_reviewer is a controlled local reviewer shell containing HTML/CSS/JavaScript and vendored MathJax rather than arbitrary remote web content.",
+      "evidence": [
+        {
+          "resource": "repo://assets/anki_reviewer/manifest.json",
+          "version": "repo-file-v1:sha256:c078544754cc33fc167cc1c8f1d5e196b4f0c40bc44a551f2877c82ae3b5c0f9"
+        },
+        {
+          "resource": "repo://assets/anki_reviewer/mathjax/tex-svg-full.js",
+          "version": "repo-file-v1:sha256:a4354ff94fd868aea0cc6eaaa79a57fda0588646fc46ee3700a349ee0a11cbe6"
+        },
+        {
+          "resource": "repo://assets/anki_reviewer/reviewer.html",
+          "version": "repo-file-v1:sha256:eeb6fa1b4aadec94ae0b0ef6eb4264660f26cc73751680e59bc510135afb0110"
+        }
+      ]
+    },
+    {
+      "id": "claim_89ffb58e9c2e414586522f87f5b7bc77",
+      "statement": "tool/ is production-relevant authoring and build automation, including codegen orchestration, course validation/authoring CLIs, release/OHOS scripts, and the PySide6 GUI with its own tests and guards.",
+      "evidence": [
+        {
+          "resource": "repo://tool/course_cli.py",
+          "version": "repo-file-v1:sha256:70946b1ec93067f971b5919a9c6c838c79c20dc0588265fe916efeceec20002b"
+        },
+        {
+          "resource": "repo://tool/gui/README.md",
+          "version": "repo-file-v1:sha256:9e0b3d3c9186deaf173ca34fd33a5f93711fcc9106cdac5c8ddaf5ffab45cfb0"
+        },
+        {
+          "resource": "repo://tool/run_codegen.py",
+          "version": "repo-file-v1:sha256:3f37801a3699ac0224d53b9fb158523d9c0c92b01468917bd676eb8f067e67be"
+        }
+      ]
+    },
+    {
+      "id": "claim_2a06faa885294d069fc881dd917b7e92",
+      "statement": "native/turna_anki_core contains first-party bridge, contract, patch, build, license, and probe code, while native/turna_anki_core/anki is a large pinned upstream Anki submodule that must not be treated as first-party source or updated to origin/main.",
+      "evidence": [
+        {
+          "resource": "repo://.gitmodules",
+          "version": "repo-file-v1:sha256:1237c44135debd468851473d3af8d671610166a18427aa94f0e154b955a00e0c"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/Cargo.toml",
+          "version": "repo-file-v1:sha256:84f22db18927eedbbfbdce812dabca465d745689c6a0ecfcf2e65353bdba037d"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/README.md",
+          "version": "repo-file-v1:sha256:fa0353685c0c7ad801668f4a9f985104983245346154600fd642a745afa05f81"
+        }
+      ]
+    },
+    {
+      "id": "claim_a9b4e0c291704737b8f2d17d79e3ba0e",
+      "statement": "android, ios, and ohos are platform host shells with distinct packaging and native integration responsibilities; the iOS Anki xcframework and OHOS build products are generated artifacts rather than committed source.",
+      "evidence": [
+        {
+          "resource": "repo://android/app/build.gradle",
+          "version": "repo-file-v1:sha256:52150186e246150b05bdd69218618de05621c8af1da9563af92c76f21f480ed1"
+        },
+        {
+          "resource": "repo://ios/Runner.xcodeproj/project.pbxproj",
+          "version": "repo-file-v1:sha256:c1269f5a7a3fbc8df96ad12e253fa7fbdb24cc85ec8fe06e31062760170b4727"
+        },
+        {
+          "resource": "repo://ohos/build-profile.json5",
+          "version": "repo-file-v1:sha256:5e6ca2136af5b41821f6b57927bf1a389090c5ade29bfce305cc7827c217f196"
+        }
+      ]
+    },
+    {
+      "id": "claim_26a82ebea0664b1db56b6f2a23b26e4e",
+      "statement": "third_party contains load-bearing vendored or forked dependencies used by the OHOS/Flutter compatibility strategy and dependency overrides, not optional reference copies.",
+      "evidence": [
+        {
+          "resource": "repo://pubspec.yaml",
+          "version": "repo-file-v1:sha256:fe94b720e7fd54d80d96b80f21695ebb3a235e2ee026c6aa651766c68c80b1b7"
+        },
+        {
+          "resource": "repo://third_party/flutter/flutter_secure_storage/README.md",
+          "version": "repo-file-v1:sha256:776a98aa36c967623a9c00b1fba997ac1ffe03fe8795c3518449bfd71e5d0275"
+        }
+      ]
+    },
+    {
+      "id": "claim_d09c97b72a764131bf954a2725eba267",
+      "statement": "test/ mirrors the application architecture and includes guard tests for startup, persistence, course validation, AI, Anki ownership, services, and widget behavior.",
+      "evidence": [
+        {
+          "resource": "repo://test/application/anki_official/anki_import_execution_plan_test.dart",
+          "version": "repo-file-v1:sha256:30c2ea77779000bf3dc25d9ffbeaae54643a89f02f589589b88fe43ec9cb80b7"
+        },
+        {
+          "resource": "repo://test/courses/seeder_round_trip_test.dart",
+          "version": "repo-file-v1:sha256:5217f2011fe1ebf092a0f8406129ad4ef083f5b115c777543d4559761a247bc6"
+        },
+        {
+          "resource": "repo://test/service/startup_fast_boot_test.dart",
+          "version": "repo-file-v1:sha256:23c58c8901a89c538ccc66eb5c632e38901f2347fae26703cca0b14c7392d76c"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

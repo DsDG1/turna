@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 1,
+  "pages": {
+    "/openwiki/ai/assistance-practice-and-textbook.md": {
+      "pageVersion": "sha256:530c28d6515afeb048d46a64544aa8a8c51d871a5f0d8d9c5b2e975d83bbf899",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/ai/runtime-and-configuration.md": {
+      "pageVersion": "sha256:52f47a4d7fef6d2d49243b974f3154f7e027ccdcf6c02ef082f132aaa8f45b50",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/anki/import-recognition-and-projection.md": {
+      "pageVersion": "sha256:f7e955e46bb2010b7b31e434e5e9787b8058874f439388528210d367d0d61f4e",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/anki/native-engine-and-contract.md": {
+      "pageVersion": "sha256:a92a14a06d82dc494c91faa845ceef3f2b86764b5491d17cc62b94d208b26797",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/anki/review-rendering-and-lifecycle.md": {
+      "pageVersion": "sha256:403ae0db87a772ff36539cc06d4db164a8541b02a50cc855d8bce0608cb52253",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/architecture/overview.md": {
+      "pageVersion": "sha256:fac6c3519aef9d40d41f1e772f9f708cbddc373329199a7ba5e06ea350e1938f",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/architecture/persistence-and-state.md": {
+      "pageVersion": "sha256:09ee7d4422332531d4698f2cc5471dd4919348b87886c8376409fb86bb9b9227",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/architecture/source-map.md": {
+      "pageVersion": "sha256:95aecb4b4624ba368296d4f00810b62e01c8051bdcd53266a36d704bad7b388c",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/architecture/startup-and-composition.md": {
+      "pageVersion": "sha256:59ee9a165bd2289508f21ff9f97302a498328431db9a835de4f3b029cb551b57",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/content/authoring-tools.md": {
+      "pageVersion": "sha256:37ffe908a5696692ea19ed51a4c675dd3a7cdef83aae8ff96865a0f082554385",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/content/course-loading-and-distribution.md": {
+      "pageVersion": "sha256:4c96aae327c7a64d1abbea06ef3e630d88e265c906dd8acee2f40a38c121944e",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/content/course-model-and-validation.md": {
+      "pageVersion": "sha256:0c7b0aa1c3f8b41feb5752d3f18265d609d54f8cbb61ba6a0cbdeb3b6f79289c",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/learning/lesson-experience.md": {
+      "pageVersion": "sha256:3062df6e323336dfd14ddeea6e1a59815cd52d7e5a5e7cad020b9dbb4495cc6d",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/learning/progress-gamification-and-mistakes.md": {
+      "pageVersion": "sha256:4b4de760c10d29107ad61b3a48d74afbe723e2f328f5cc7ceba9f8b4a001aeb0",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/learning/review-srs-and-study-session.md": {
+      "pageVersion": "sha256:768fe0c206f1d2489f4938369dec4d4d7dfb49d3b98f4725c8bf0bea280924b3",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/operations/build-test-and-release.md": {
+      "pageVersion": "sha256:c69396e81901c9cb811cba337fcc4652c77d6a3bae34a28c8083275d4df1ddb2",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/operations/security-privacy-and-configuration.md": {
+      "pageVersion": "sha256:44ebc2bdb0922abef4732cef815151d129957e144536d5f1e2e1d95306b1308a",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/platforms/cross-platform-and-ohos.md": {
+      "pageVersion": "sha256:9d6e43769c3c3af8500e1ac941921a3025a08c39224c80588674b2ef5806f9c0",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/quickstart.md": {
+      "pageVersion": "sha256:5842fd45edc946d0dec1cfee7f73d8ace4ea435ea49f99a6a135dbcf0d7069b6",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/services/backup-maintenance-and-diagnostics.md": {
+      "pageVersion": "sha256:15d5c7b7e10bcc72b1267df0dd455d1da68d6c7eae39ddf77e6a3dc252b9c6ac",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    },
+    "/openwiki/services/platform-capabilities.md": {
+      "pageVersion": "sha256:b484ea7702a0ea02ef741f393422006e815a1e7d288873b7ca18ef830b93c38b",
+      "completedBy": "devin",
+      "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
+      "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
+      "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
+    }
+  }
+}

@@ -1,0 +1,184 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:52f47a4d7fef6d2d49243b974f3154f7e027ccdcf6c02ef082f132aaa8f45b50",
+  "claims": [
+    {
+      "id": "claim_2c3f1f1e118c4f999aaf6c9939f3ceaf",
+      "statement": "AiEngine is the single app-level choke point for LLM calls, while feature providers retain ownership of domain prompt construction and response parsing.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_engine.dart#L17-L37",
+          "version": "repo-lines-v1:sha256:42449e961c95c687995087b4865a30449351d2bd0b7d7e94a5f5ba438a80806d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI2ZGU4MGMyYWQ5NzFhNDUwNzc3NzkwODIxMDViMzlhNDc4YjQwZDQ3YjQ1ZTdiMWRlNzlhMDJhNWU3OGRiMjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNlNTJlNjFlOTUwMjM3NDZlZmY1ODFlZTUzYTYyMDI2MGQ1OWQ3M2MzOTNkODliZmI4MTNlY2Q3M2JmYTM3YWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJjZTJkZjZmZTQ3MTlmZjE3NGU3NjY5NGM1NmI1NDAxMzIyOTQ2NGY2ZjZkZThjZDQ0ZmUxM2ViZDNmNTgyYjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM3NTQwNmVmZmZjNzRmYTllZTE4OWYwYzY0ZDIzNDIwZTkyMzMyMzQ3NTVjNTYwNDk2ODBhYzk5MTUzYzk4ZmIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_cf546e4c66b04fe186dbb5ca63cd522f",
+      "statement": "AiEngineConfig persists non-secret settings in preferences but excludes the API key from that blob; the key is handled separately through secure credential storage.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_engine_config.dart#L12-L27",
+          "version": "repo-lines-v1:sha256:8b60a5ca36f3dae4d47e0804003c372c00250541b9c47c198ed9c1b15bfa5ee6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJlMjg5NWE2NDE1ZGFkMjEzNmY5YzNhMmZkZGEzNGU0OTA1Mjg4MDUxMTRlNjUyOGFhNmRhZDZlZjAwNzMzMjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc5MmZlMjAxZDdhZDc5NDY1MjkwM2FkMDBhOTk4MTA1ODMyN2Q1MGQ0ZGY3ZGMxODdlNzI0ZWQ5OTFjOWRkOTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjgwNzhlYmU1ZDVhOTU3N2RjZjVjNTkxY2JmYzJlZGEwMTE4NjY0ZjA4N2Y3ZTUxOTUxZTQwYmE5ZjE2YmI3YzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVlMTViZWI2N2ExYjU3NzA2Mjk0NjNiNjMxODQ5YzFiMzYyYjZhY2MwMDE3YjMzMmEyYTgwNjY2NjZjYWZjODgifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/engine/ai_engine_config_holder.dart#L257-L274",
+          "version": "repo-lines-v1:sha256:4b9d61330cc710717487e7b40d3ddd020bb4d93ff7e0b1a74f0a40b504f9da0d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ0YWNhNTc5YzUyNTMxMTJmYTkxYWI4YTg1MTQyODZiNjE3MzcwY2UyM2E2YzE0OTY0MDgyOTk2YjRiN2VkNTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk3ZDg2MzJlNTRlOTI5OGFiYjk1ODcyN2UyZDUxNDA4YWJhZjEzNjYwMzUzNzkxMDE0MGFiZjY1YjMwYWI2MTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ3ZWQwZThkNmE2MmUxZGRjOGRkMWEwMzBiM2E3MWM3YTA0YmJhNjkxMzYyOTU0NjgwMzI2ODlhYjhlZTAyOGQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_91c070352cfa43eb8671a311938ecc71",
+      "statement": "The active AI provider presets are DeepSeek, MiMo, and custom; retired Kimi and Qwen configurations migrate to custom equivalents, and exact-match retired model aliases preserve compatibility without rewriting arbitrary custom model names.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_provider_preset.dart#L120-L160",
+          "version": "repo-lines-v1:sha256:1b72f0dade75c78ea6358eb4d0d1e595592b95a5a026a2aa7390d20b51613349:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhmZmI3OWUxMWZhMGZhMjAxMWVlYzhiNzBjNTYzNjk5ODg0ODA1MDFjMjIzMjc4M2QyNDhhZWFmYTAzNTY5ZmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdhMDRjYzc1YTk5MTQwYzY5Y2Q0ZGQ4NGUxNGYzOTJlNGQ2ZmVkODRiMzU1ZDk3MGZjOWZjYmI2YzAzOTM0NmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwNTNmMTY4ZDY4NTQ0NTI0NDgyZmJjZTUxMGFhZDFjYzcwYTM3NjMzNTI1NzlkYjVmM2QwNWNkOWU5NTQ0OTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMzMTMxNzNhYmRlODIzOGQ0YjA0NzNlMzE2ZmFmZDllNWVhMDEzOGQyN2FjNGFkNGQ5NTNjODY5OWRkMzU1NGEifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/engine/ai_provider_preset.dart#L15-L21",
+          "version": "repo-lines-v1:sha256:7c04267ce77a7482ed35b64f46a836e7606f3ac2854759311c985b845f925367:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNTA3ODliNmVmN2Q0Mzc4ZjYyNmFjMjhlYmNjM2QzN2FlNjg1ODNkOGRmNzU0YTA3ODU3ODJkZDhjMjQzMzQxNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjUzZWI3OWY5MjY1MGU3MzM3Y2FmZjE4OTAyY2Q5N2Y5ZDhmNzAzMmNkNTNmZjdmZDEyZGRkOGI4ZmNiNzU0OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTUyYTg2N2FhMTRlMDcxNWEwNzU4ZjU2NGZkOGQ4ZDJmZWRhYTY1YWNlMTkyMDQxYmVhZDEzOGM2YTZmNDJmYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzdlOTIxYjM4YWI1YzU1OTU4YWRlZTJiYzJlMGE2ZDdjNTMyYmY1ODNkMGQxZTk3NjhiMTczMGVkMTY2ZmJhZCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_952ded730b794d5d8ddf3b835aab33f1",
+      "statement": "JSON-generation calls use an effective JSON model that inherits the effective chat model when left blank, preventing requests with an empty model id.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_engine_config.dart#L64-L96",
+          "version": "repo-lines-v1:sha256:21701f846b982f58b7e94c705956e3f1583a0602fb41e0aceae18420e00e27fc:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4MzI0ZWNiMTE1M2NiM2UwOTY2MDk1MmM0MTMxOGFmNjQ3NzI0ZDYyZTI4OGY4ZjY2Y2UyOTgzZWI1NjJiYTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRhYmUwN2U3ZjU5OGI5YjdjY2M2ZWM1MGE5MWIzNGY0MjUzZTY0ZTNhZjI0YjI1Njc3Yzc1MWM2MDNhMDIyODMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY3ZjQ4YmJiYzc3ODc5MWNhZWUxZGFjMzNhYmYzMGRjMGU3OGM5MGJlMTE3YzcxN2Y2MWZmOTcyNmY3NWVkYWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM1NTZjMzNmYTJkZGJlZTRjNjQ4MDI0ZWQ2OTdkODIxZGNjZWRkNzg1YzY0MmIxZjdhZjEzZDgzODI3NDk1N2UifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_574be1af67d54359aa80ba10e23ba96e",
+      "statement": "SecureCredentialStore uses platform-backed credential storage where available and degrades only to session-only memory; legacy plaintext migration writes and verifies secure storage before removing plaintext, and leaves plaintext intact on failure.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_engine_config_holder.dart#L178-L210",
+          "version": "repo-lines-v1:sha256:3a0fa036cae3cddf7d9e5ec300044b9091125c1191b782ebcb7b955efab0deca:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZjYjU4ZjQ5YzMxNTFkZjdiZGU3NjE2YzExYTAzM2MxYzRmMDA3MmQ0ODUyMjIyZWU1OGQxMmQ4MTc2ODZhOTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZhNDFkNzNjNDUyMmJlYTM5ZmY4MTVlMjRiY2YxMzExODUzMWQ2NzFlYjNjZjUzMTIxODg1ZTExYTFjNDcyNGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA0NWI1M2NhN2JhZGJkYjc2ZjVkNzliOGE0NDkyNzQ5NTQ0MTE4NjMwMGI1MGE0YTVlYWRiZDZhNDkyZTdmNmEifQ"
+        },
+        {
+          "resource": "repo://lib/service/secure_credential_store.dart#L11-L24",
+          "version": "repo-lines-v1:sha256:5cf8a811ade4ef8606a5f6378bd033c701591c34cde2d98c75ccc47357c42c79:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFkNDlhMGJiYTEwZDZlMGM4NDU4NzE0MWVkOTNhZTRjOTk0Y2I0NzhhNjA3MzlhMWQyNGQ3OGU4YzkxZTkzZmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE2OTk1ZTljZTIyNTM5MGE5NWNhODA2ODk1ZTA0N2FhZGNhYTkyNDY1YjAyNDk1MjY3Y2EwMmExNzA1MDAwMjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQxMjJmMzE3ODQ5NTM0ZmJiZGI2ZGY3MDI4NTYyMmI5ZTVlZjFlNjkwOTA0NWQ2ODE0NDNjZjEwYjMzYTE2MTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY5ZGM0MTgwMzQ4MDZiYzgzMTIzZmNiNGE1OTNkOTUyNmNmYjRmMDRhN2NiNTVkOTFjNThhZTI0YjgxYTgxNjgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_85b3f788e6c247999ff3862a6f5061aa",
+      "statement": "Release builds require HTTPS for non-loopback user-configured credential-bearing endpoints, preserve loopback development access, and the AI client refuses redirects rather than forwarding bearer credentials or redirect bodies to an unconfigured destination.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_http_client.dart#L15-L32",
+          "version": "repo-lines-v1:sha256:e6ba0963a021f63ecb58255b835520410755ca443dbba04eb6b6ca7a68f1fa12:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhiNGQxZDZmYjJmMzJmYzk3YTkxZmVkNmZlODRkODY4YjU4MjY5YTI2MTU4MjJiOWFhNzIxNzJlYWEyNzAwOWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUyMmZhYTUzNWJkMmVhM2Q1MmU3NDFlZDQ1NDQzNWI3ZmU0OWU4MzU4NmU5NDNkOThkODJiYmZiMjRkMWY1YzUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZlMmVkZmY1MzRmZGEyYmVhN2FmMjZkZDVlYTQ3ZWNiNWUyN2I5ZjA0MjQwMDBmNzUzODdjYjU0M2ZiMjA3OGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFjZTY5M2Y4ODdjMDRkMzE5N2YyNjY4MzE5NDYyMzNhYzRlMDA4M2NlMjhkYTk2Y2EyNDA0ZTUzZGY2OTZkMTkifQ"
+        },
+        {
+          "resource": "repo://lib/core/endpoint_url_policy.dart#L30-L66",
+          "version": "repo-lines-v1:sha256:6a29b3cbd405d143c0fdf6e49c1af4500f4426660c1b7dd6b646709145dbe8ed:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQzYTdkMDIwMWRlM2NiOWJhMGRjODI5YmY3YWQ5Zjk5NTE0MjBjZjBmZjA2OWU5ZDJkMWRkYjdjMjM1NzM4MjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2YWI5NWI3YTk5NThiMDU2ZGUyMzQ5ZDM3OTFhODdlZmMxZGIxNjZiNzkxOThiOTAyM2IxMDIwNTIwODMyMWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI2YjI0YmYwYmM2ODE3MzBlYWRlOWExYjM0YjhiNDE2N2Y3N2IwOTA4ZjgyYTAxOThmZmQ3NTZlM2RlM2RiNTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZjMzRhZDViODg1Yjg5ZmIxNGVhM2NhZjlmODhmMDY0NTFkMzQ0ODZlYTYxNThhOTUzMDYwODEyZWU2MjY3OTEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_91659f3b8f62471ea9ae02c52748af24",
+      "statement": "AiHttpClient centralizes streaming, cooperative cancellation, bounded retries, idle timeouts, and json_schema-to-json_object fallback; StrictSchemaMode auto probes and remembers schema support per Base URL, while on and off force their respective behavior.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_engine_config.dart#L4-L15",
+          "version": "repo-lines-v1:sha256:bd509e58475ea8bbd547f14add64ef990f5bee32e1e05c62cb6db63cbece94da:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFkYWJkZmE1ZTE4MDhhOTU4NjdmY2U5NzAxMzQyYzY1NzVjZWFlYTgxOTU0OGU5YTY1M2JhMDgzZTI0NTdlZWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY2YTczODI4NzJlZTBmNmIyZDI0OWMyODljNmRlMzU1OTA1OWFiNDA5NDNhMzU3OWFjNTliYTBmODJiMjdlNjIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE4ZmZhYTdmYzc5MjZmYmYwNmU3YzJmZTYyZmY2NmE1MzhkYjcxZWY3OTY1MGM3OTA2NmMwMDJjY2UyYmIxMWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZhNWQxYzJlMDU3ZTdmOWNlN2FmN2Q0ZTU2NzlhMmFiNGViNTVkZDg0YjBkMzZmNTQwYmQ2YzdjNjA5MTk2OTMifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/engine/ai_http_client.dart#L61-L105",
+          "version": "repo-lines-v1:sha256:8fe87ebb8626741552b40a6ae6752ecddb1fb4642463c78b809452c946460f49:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNiZTliMWU2MzZhNDY5NmFjMDc4MGJmY2YzY2MxNWE0ZjczOTk5MGJmZmZlOTkxMzU5NDUzZmRiMDFkYjJkMDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY5OGIwMjJhOGU1ZDA0ZTVlMjI4ZTM4ODgzZTM0MDZiY2ZjZWQ1MjA2MzI1MTQ1M2VhNmU0ZGFjNjJkMGY2MjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU1ZWViNjExNzk3N2Q4YzQwNmI3YjJlYzhiNjE2ZTZiMTIwNzAzYmVkY2IwMWJiYmI1ZjkwYzllY2RkNDJlYTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIxYTAxOTljMmY3MWUxOTVhOWMzZGY2MzUzYjZlOTZhMmY5NjZhYjVmYTcxYjY0NjJmOGUyY2Y5OGM1OGEzNzcifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_cf28cca8d71442dfba64331b99a18cf3",
+      "statement": "AI retry behavior treats HTTP 408, 425, 429, and 5xx responses as retryable and excludes ordinary 4xx client failures to avoid burning quota on requests that cannot succeed unchanged.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_http_client.dart#L47-L55",
+          "version": "repo-lines-v1:sha256:2b578f13325f4f593aa4064389ff194ce659d461af51330939ecf0474f838926:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzM1ODhkNTZmYzNmMjU4YTExNDRhNzA1YzZkMjc3YTlhNjUzYTQ0YzhmNTU1OTAzYTQ5ZDk5NjU4YTBmMWFjNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiN2ViNzAyNTc1OTNkYTA2ZjY4MmEzZGRkYTU0YTlkMjYwZDRmYzUxNGY2NDUyMzdmNWNhNzRiMDhmOGRhNjFhNiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjhlYWQ5ZWFlZjBiODRkYjk3Mzc4OGVjNmJjODVkNzExMTMxZjk1YjBjNGI3MzNmMTExZTU0YjcyNjFkYjgyZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOWE1NTAzNmI4M2E5ZWY5MzhlMTkzZTRmN2E1ZjY5ZDNmMjQ4ZjAzZjEzYTA1NTgyYTJiOTNkOGM4NmE0MzVhZSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_48f6d26eb92e41129eef30efec6dfa8e",
+      "statement": "AiCache is a process-local LRU bounded by entries and bytes; its SHA-256 key covers model, sampling fields, canonicalized messages, and response format while excluding API keys and headers.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_cache.dart#L37-L125",
+          "version": "repo-lines-v1:sha256:45d7d796539415497167fb16830154ed63c5b85b3e833f3bd5b0cbf1abeea4be:eyJzZWxlY3RlZExpbmVDb3VudCI6ODksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNmYzE5YjQ2ODg5YzAyZDZmYTYzYjhjZDgxMGU3NjhhZDczYzE1OGYwNTY0NDg5NzU3NzQ0NjhjM2FjOTIzMTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ2OTNhYjFiMmIzNWQ5YzIzYmZiZTUzZDc1OTZjNjFiN2U4ZmY2MmIyMGU3YWU0MjE4NzNiNDUwZjliMjg0NTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM2YTBmM2FjYjQ2YzI3NDc4Zjc2OGQwOTk3MzJmZjYxN2JlMTM4N2FjNzJjMmVjYTcxZWM0ZWUyMjExNjM2OWYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_119495d3baac4a45babe1910230d67fa",
+      "statement": "Large cache-key canonicalization may run in a background isolate with identical fallback digests, and streamed responses are normalized into the non-streaming cache shape while preserving finish_reason so truncation remains detectable.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_cache.dart#L127-L158",
+          "version": "repo-lines-v1:sha256:202a75e750ce9edde92b2e5c31235ca92f5936b4e2c79cd70dcbfc6776efabb1:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2MmY5NjgzMGI3M2FiMDVlZTg3Y2U5YmRiYzA5ODhhZGQ0MDU3YjE0NzVlMjQwMGI1N2E0MzRhYzc3MWZjODkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZkNzM2MTY4YjNjYjM4ZTFkZWFlOTg4MzhmMzRhOTBmZGNiOGQwYjY0YzM3MzdjMjA1MWJiZGQwNGMxZDFjNzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE5ZjMzNGJjN2M1ZTFmNDAzNTk0YzdhMGE5NjE0Mzg5ZGZiYTM1N2RkOTRlY2NjOTU0ODc2Y2E1MDJlMzNmNzMifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/engine/ai_engine.dart#L432-L439",
+          "version": "repo-lines-v1:sha256:10dea9fa0571644dfd09cfeb8082e5504708c7a0ba5a88d4557ddaebcad93d72:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNmQ5ZDkzNjc2NDllNGQ0Njg3NGI1MWFjOWMyNTU2ZTNkMjc5MDgzZmVmZmY2YzY2YWVmY2QwZGNlNWQ4ZTQxYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTY4OWM3NjBkOGZhOGJjZTNjNTQyNjEzNWFjZGU3MmIxMjJkOGI3NzM4MGZhNjJiNzRkM2M1YWI3YzM3MmQ5MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYmQwMjE0ZmVmMzliYzRlMzk2Yzc5OTdmMmQ5ODEyMDVhNjk1MWNjMjdkYWFlZjJlYzQ1MjQ5MmQxMjcxZmZkYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjhhYTc0MDgzNzE5MTY5ZjU4OTRhNWU1MTBiODlhZGY4NjQ1MmFkYjZhYzg0ZGEwOWUyMjFmMWJlYzYzZWMwZCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_3ffefd3cf6a54229b6f8bdf3cec6034f",
+      "statement": "AiUsageMeter is a memory-only process-wide counter of requests, cache hits, failures, cancellations, and endpoint-reported tokens; it deliberately does not compute prices, and zero tokens can mean missing usage reporting.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_usage_meter.dart#L7-L117",
+          "version": "repo-lines-v1:sha256:c3d4e72a41e5a5b000e124c6a2e9b0da5fd49132cd621f15cfaac5985c551c06:eyJzZWxlY3RlZExpbmVDb3VudCI6MTExLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxY2I0MjRlNzRiOTFkMDU1NWU1ZDg3ZDJlMmQ4ZjkxZjlkNmFjZjJiMWVhNzk4NzQwMTAxODI0OWVmNTk3MmQ4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmZWY2OTAwN2E3ZTc1Y2NkYjJjMTllZmE5ZDk1YzQzYmY3ODdmMzNhMmI5YzgyNjVjNGE1Y2U2NDJmZTZkYmVhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkODUzNDAxYzhlZmUwMTg3NjMzMmZlMDNjODEzN2Y4NDQ0NjZkNWQyNmZjOGRmNzEzZGU4YzNkNmMzOWYwNTNkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiMzRmNjhjNzM4ODNlZWZiMTU0MDUyNGRhZmNjNzRkODkyOWE1OGZmNTNhYjljYmNlOGU3NmRiOTM1MWIzOWEwIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_fa6dc9045bab4fdf9bbdb9fa14178c43",
+      "statement": "AiPromptGuardrails enforce scope locking, instruction hierarchy, anti-spoiler rules, bounded untrusted-input fencing, and first-system-message reinforcement across companion AI surfaces.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/ai_prompt_guardrails.dart",
+          "version": "repo-file-v1:sha256:c8dc2a4bb9bda1990cd99b2057556a9657fac2bae8398e6c388457b1823d395e"
+        }
+      ]
+    },
+    {
+      "id": "claim_71442b1796c04995a6ae5f5bef6ae073",
+      "statement": "CompanionRateLimiter is a local debounce/min-interval gate against accidental repeated AI calls, not a network quota enforcement mechanism.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/companion_rate_limiter.dart",
+          "version": "repo-file-v1:sha256:8c786c4762cf6c850bbcb4a7762dfe23c7e317ef151b3a730c2a1300567a9786"
+        }
+      ]
+    },
+    {
+      "id": "claim_6cddeaed8d4b4bfa9d259954ff26a2a4",
+      "statement": "LearnerAiContextAssembler assembles learner context on a best-effort read-only basis and degrades to empty language-only context instead of throwing when providers or DI are unavailable.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/learner_ai_context_assembler.dart",
+          "version": "repo-file-v1:sha256:d7797e89b7ce96e623cd926aaece0eed3526439c8f022b866cb1c5a71cc28878"
+        }
+      ]
+    },
+    {
+      "id": "claim_6b05461f20e649dea90ed9a77648453f",
+      "statement": "LogRedaction is a pure, non-throwing transparency-log backstop that redacts bearer headers, apiKey fields, and OpenAI/Anthropic-style key shapes without being a general data-loss-prevention boundary.",
+      "evidence": [
+        {
+          "resource": "repo://lib/core/log_redaction.dart",
+          "version": "repo-file-v1:sha256:d1f8310b2cdcc90963a67dd344e652958bb0d7045196a66a9659036bd35dc2d3"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

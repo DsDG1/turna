@@ -1,0 +1,260 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:530c28d6515afeb048d46a64544aa8a8c51d871a5f0d8d9c5b2e975d83bbf899",
+  "claims": [
+    {
+      "id": "claim_1e5c63d452554aaf96c75b864bd7240f",
+      "statement": "Turna separates AI assistance features from AI curriculum generation: conversational/card/diagnosis providers produce assistance output, while course-shaped generation is handled by the practice pipeline or explicit textbook import.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/ai_card_explain_provider.dart#L18-L20",
+          "version": "repo-lines-v1:sha256:57f20e89fc999fa0e40912d785b3b9cf25f294c41d1d763fb7aea88eead72191:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOWZmNTE1YzE1Nzg0Yzc2Mzc4ZWI2ZjEzNjJjYjc5MmM4MDE3NTc0NGM2ZjI2NjkxNGUxZDhmMmQ4NWVlZjlmYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZWYzY2JlNDA0YmE4OTNhZTI0MjM4NzNlZDYzOGI3NmMxNGVhNmZlODk0MDk1NWQ0MjY5NmEyNTBjZWQyMGU5MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDIyMDVmNTc5YTE0ZDE4YWUyYjg1YzEzNzc2ZDljNTc2ODFlNmJiNzg5NzgyMWU4NmIwM2VmNTM5OTQ5NGM3MyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGEzYzk0Mjk2NjU5M2Y1NTc1OWM0MmM0MTgxMmEzMDZlZTgwNTA5M2M5ODRiYjRjNzdmODI5NmY0M2FlNTM1ZCJ9"
+        },
+        {
+          "resource": "repo://lib/application/ai/ai_diagnosis_provider.dart#L24-L25",
+          "version": "repo-lines-v1:sha256:6f0723e39f7aace40b810a9e5960558e228730d14e7342e97d6a90fd1fba9ac5:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMmEyMjE2YWEzMjk0NDY4NWExYjgyOTU0YmUwMDg5YjA2OGVhMzAyM2Y4OTllZjE3ZWQ0NDZmNTY0NDU1NGVmOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMWQ5NDJmNDZjNTQ3YjU0ZmY4MTk0NGRjNDJhMmE2ZmZhNmI1NjFkNDgwZjQ0MjIwODFjYzhjOTNkZWQwYTgyZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYmYyMDQwNmZjZWUwNzBmNjExZWM5Y2U4YTc4NmExNjEyNWNjZDRhZTYyYWI1Yjg0ODFkM2MwNDQwNzU2MDM3NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiODQyNzBlZTBjMDkwZjMzMDA1YjgwNzY3NGMxOWNhNDhkOWRhYWM1ODliNGYxN2M2ZTI3ZDMxNjk1MjljYmM0MSJ9"
+        },
+        {
+          "resource": "repo://lib/application/ai/ai_hint_provider.dart#L68-L74",
+          "version": "repo-lines-v1:sha256:c5545a1a6dcfc4856fe3c6a11ac2ea490785a2f37274f694ce3b9f7cb2b34970:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGI5MjI5NGMyNDhiY2FiOWU5MTI0NGM0NWU5OWY3NjgyMDM3YzYzN2UwMjA4YTJmY2Y0MmNlYTI3MDJkNmE0MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYzQ2ZmIwNTM3Y2NjOTY0NDA4ZmFkZjBiMGNhZjczMmQ0MTc4NDE3MWJiNDkzYWMzMTUyMzNlNmJkNmRmY2MxZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTk4MWY2YzlkMmNmNGQ3MTQxNWE1MTc5NDMxNjA2NGNkZWNkMTY2OGEzMDM1MmRkNjg2NDQyNTllZjk3MjIyYiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDhjM2I4MDc4YzY0NGUzZWFiNDI3MmFhNzRkMWJiNTA0MzQ4MzVmYzZhZTFmNGRmMTJhNDA3YmYyYzRmN2M0ZSJ9"
+        },
+        {
+          "resource": "repo://lib/application/ai/ai_tutor_chat_provider.dart#L26-L33",
+          "version": "repo-lines-v1:sha256:c4cbb7bef67d461b2e47c38d926775f781b441050f2054c3afeb3251b688dc27:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDYzNzljM2ZhNTFmZGU0YzgyNzA2NDY0MmQyNGQ5NDliODBhODY5OTFjNDk2MzhkZGRkZDIxMjYyMGQxN2Y2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiN2I2ZWMxZGQ4NDNjMGUzMWQ1MzVlNGY5NTljMWFjMjRjYTA4ZjY0ZDMxNTJmZTc5NGQ3YjkyZDFmZDMzY2UxNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDNkNmM2N2VlNmVkZjcxMWZiZDRmMzg1Yzc4MGJkZTkyZjU3OWZlYTNiYzZlZjVjMDM5YmVkZGJhODllOTc4YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYzc2MGFhMjZlMmFiMTE4Y2IwNmQ0MjhlZjNjZjZjMGNiZWRkZDAxOGJiMGU5NDI4ZDg4OGQxZWJmODA3NTA0MSJ9"
+        },
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_generator.dart#L33-L44",
+          "version": "repo-lines-v1:sha256:9fc1d5249354dae24fe55c3844f0d7c78146cdee530af398616682e05204528a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdhMDA2ZDE0OTFlMDg3ODMwMWFhMWU0MzRkOTA5N2Y5MjU3NGViNDEyYjlhMTcxYjhjZDY2NDM3YjMxYTM0NGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVmMzAyMjhiZGIwNzZiMDU4Yzc0ZjI5N2IxNjllZDlhNTZhZWZlMzExN2E4Yjg1YTJjZjI2YjRjM2IzOTNkY2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjNjZjOGY4MzNjM2U1NGFhZGViNzRmOTRjMWI1ZjQzYTRmMzcwMWJiMmY4MGZiNDA0OWRlZjQyYTU5NGZmYjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZmNTUwZDRiZTM1NzkwNGVlYWZhYjE5MmEzZTFjMDQ5NTBjZTYwYTcyNzQ5NWMwOGYwOTk0ODEwODgxN2NmOTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_a17ccaf739b2445ebd24c374ab6d2cda",
+      "statement": "The in-lesson hint provider consumes a pre-extracted AiQuestionContext, streams through AiEngine.chat, supports cancellation with partial text preservation, and also exposes typed grammar, synonym-comparison, and sentence-breakdown helpers.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/ai_hint_provider.dart#L25-L29",
+          "version": "repo-lines-v1:sha256:50427ed581b242010b4efc3eab62e8905bcdc927847be70ea25a696c4bc31a61:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjJhZjlhNTRmY2NiMzcwOTg5MWEwMzk0MDVhYzYzNGNiNjg3ZGMxNDI0ODVmZmJkZDk4Yzg1M2QwMGNlNjVmYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOWU2NjhhZjUxYmNjNmE3NTMzOTFjMWI5YWI3MDBjN2Y3MTFlOTQ3ZWI5ZjlkNWQ3ZTg2NmRjNGQ2NzdlY2IxMiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzg4MzllM2RkMTAxZGUyNTlhOWU2ODU0NWFjZjFmZDM1NjlhNmNjMDIzNzM5NGU2ZGQwYzcyODQ5YWQ1YTE1MCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjk0ZmFhYTQwYWFkMTk3YmM0YWIyZDZkMGI2ODVjYWRlZGUzMzExNDI4ZmE2NDQzMmI3MjI3NzU4YmMwNGI4MSJ9"
+        },
+        {
+          "resource": "repo://lib/application/ai/ai_hint_provider.dart#L463-L549",
+          "version": "repo-lines-v1:sha256:bf9175b9b893a6dcbf6aacbfbb8d63288b724b65bf7e358518542e10012099c2:eyJzZWxlY3RlZExpbmVDb3VudCI6ODcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlZWZkNDZiMDYyYmNjODc5MjZmYTg5Yjk0MzhjYWZmMDM0YTllMTg4MmVmZmZlYzdlYjlkYTNkODUzZTU5ZTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA2OWQ4NTFiMzgwNTk5NTJmOGFiNTZlMTk5MDBhMTYzMmE4MjQwNjQ2ZWM1MWY3ZGVkMDI0ZDlmODkzMWI1NjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZlZTZkZTE0ZGMwM2EwNWVkMGZmMWU1NGE0Yjc0OWY4MmI5ZDVkNmRmY2RkMzU0ZmY1YjMyMTFkN2VmOTg0OGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA0MjY5YzViOWRjMjU1MzYwM2IyZjBjZGZjZWNjMThmZmVhNzE1YzMyZDU3NGE1ZDY4YjQxZDdlYmU4NjkxOTEifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/ai_hint_provider.dart#L68-L74",
+          "version": "repo-lines-v1:sha256:c5545a1a6dcfc4856fe3c6a11ac2ea490785a2f37274f694ce3b9f7cb2b34970:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGI5MjI5NGMyNDhiY2FiOWU5MTI0NGM0NWU5OWY3NjgyMDM3YzYzN2UwMjA4YTJmY2Y0MmNlYTI3MDJkNmE0MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYzQ2ZmIwNTM3Y2NjOTY0NDA4ZmFkZjBiMGNhZjczMmQ0MTc4NDE3MWJiNDkzYWMzMTUyMzNlNmJkNmRmY2MxZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTk4MWY2YzlkMmNmNGQ3MTQxNWE1MTc5NDMxNjA2NGNkZWNkMTY2OGEzMDM1MmRkNjg2NDQyNTllZjk3MjIyYiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDhjM2I4MDc4YzY0NGUzZWFiNDI3MmFhNzRkMWJiNTA0MzQ4MzVmYzZhZTFmNGRmMTJhNDA3YmYyYzRmN2M0ZSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_ec29ef3844d04be8a0a1a4e177521732",
+      "statement": "AiTutorChatProvider supports only qa, sentenceCheck, and roleplay modes, streams text rather than course JSON, bounds prompt history with a recent-message window plus older-turn summaries, and persists multiple tutor sessions with one active session.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/ai_tutor_chat_provider.dart#L26-L33",
+          "version": "repo-lines-v1:sha256:c4cbb7bef67d461b2e47c38d926775f781b441050f2054c3afeb3251b688dc27:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDYzNzljM2ZhNTFmZGU0YzgyNzA2NDY0MmQyNGQ5NDliODBhODY5OTFjNDk2MzhkZGRkZDIxMjYyMGQxN2Y2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiN2I2ZWMxZGQ4NDNjMGUzMWQ1MzVlNGY5NTljMWFjMjRjYTA4ZjY0ZDMxNTJmZTc5NGQ3YjkyZDFmZDMzY2UxNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDNkNmM2N2VlNmVkZjcxMWZiZDRmMzg1Yzc4MGJkZTkyZjU3OWZlYTNiYzZlZjVjMDM5YmVkZGJhODllOTc4YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYzc2MGFhMjZlMmFiMTE4Y2IwNmQ0MjhlZjNjZjZjMGNiZWRkZDAxOGJiMGU5NDI4ZDg4OGQxZWJmODA3NTA0MSJ9"
+        },
+        {
+          "resource": "repo://lib/application/ai/ai_tutor_chat_provider.dart#L271-L377",
+          "version": "repo-lines-v1:sha256:ddf914b2c4c4f5e7b5642b3713db1c83bbe1e604e8db2c0c44f53fd3627d52c7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4MDUwYWEyM2I4YjgwOTYyODVmYzQyNzRlNjIzNGU3Y2ZmZmNhMGZhN2Y5OWZiMzJmYzVkYWJhOWI2NDI1NGUwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2NTc4Y2NmMzhmYjc4OTBhYTgxZmY4MDQyM2Q4M2IzOWNhYzgyNjczOTNkMTQ5YzhjMzYwZTI0Mzc1ZGYwN2U3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1MjZkMmI0MjM1ZDYzODg1M2JhNWM0NGFjOTQ5MzQzMTc3YTUwMGJkZjE5NTMwYTI1YjNkNTVkODMxZDQ4OGM3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2MmFkMWVlNTJkZDRmYTA5NjQyNzg4YzUzYjdkODJhNzI3NzExZjM3ZDM5ZGYzYmMzZWE1OWE0NmQ4MjEwYTZhIn0"
+        },
+        {
+          "resource": "repo://lib/application/ai/ai_tutor_chat_session.dart#L78-L247",
+          "version": "repo-lines-v1:sha256:66aef7595c93e7bdb7bb3030b828d97ac4c2b61a5f9e983fe8ba114c607d00bb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlN2RmNGEyMzYzMzk3MGIzN2IwZTZjZWQ4MGU3YjZkNTYzYTMzZWQ5MWNkZDVhZTNhZWU3NDQ5ZjE4YmFlMjhhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhODdmMTE1MTE1NTIxOTY0ZGYxZWZhMWVhMTY0NTY1YmRmMWM3MWIyOWY5YTczNTg3ZmUyYTM4OWVmYWJkYzkzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkODBjYTBhYzAwZDY5YWE5ZWNmYWZlZTc0YTA2NjMyMWViNDc1YmJjMmIyNmU3YWY2YmFiMmVlYmM5ZDQyMDFkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4NDkzNWI2ODFmNjZhZjU0MzdjMWRjNjdhMTM3NjM5N2EyMzRiYzNmYzBhZWY0ZGY0NmIxYWMyNDFjYzdmMmMwIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_94ba5583bc624de18b63bf9690513a57",
+      "statement": "AiGroundedResourceProvider loads existing course vocabulary, expressions, and grammar resources through the course repository and formats bounded resource context so generation can reuse established resources instead of inventing duplicates.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/ai_grounded_resource_provider.dart#L16-L20",
+          "version": "repo-lines-v1:sha256:e00e8cc85e60515911bbc878b25ce26717ebb1623004c50bfadf31138a98fcfa:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjAyODllOWNiNjllMjcyYjU4ZDNjNzE5NmMwY2RlZTU2NGNlNzQ3YzE0YWUyMzRlYTU3NGFmNjc4ZmIwZDU4ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYWM4N2RhZjNjZjYzMWM1NTYwMWU5ZGVlM2NhMTU1NTE4MzAzOTFhNWZjZmI2M2U3NmZiMjE5MmFlOTllNDY3NiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGJjY2I3OTViNGM1MDQxNzhlNzE0ZDE4ZTE3ODNlZGI5MDkwMDFkZDllY2E5ODVjODhlYmExZTM4YjM4ZjhmOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDUwYzZlNDk2OTc2YWVlYzE0MWY2ZDE1ODkyMTFlZTAyNjQyMjYyZjg5MmFjOGYzM2Y0MDZmNzY2ZGI5N2Q4NyJ9"
+        },
+        {
+          "resource": "repo://lib/application/ai/ai_grounded_resource_provider.dart#L73-L160",
+          "version": "repo-lines-v1:sha256:f97931fbe9cc635da74fd188c84490159039189309b168d95929d94117a1151d:eyJzZWxlY3RlZExpbmVDb3VudCI6ODgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYzZTRjY2QxNGVmMGQ5NDliYjYxZGI0NWM3MzhiZDlkZmIxNTMxZTk4YTRmOGQ4NTgxM2YxZWZhNzlkNzQwOTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjYjAzMDdjNzMzN2I5NmU5MWU4NTNmMDcxYjE0NDVkNTRiN2EwYTUzNDNlNGY4NjJhZmVlMjVlY2ZiNzg3ZWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIzMzgyZTlmYmRiNDU0ZmRmNmI4YjRhYTY3MGY1NmIxNTU3MDE1OGRmNDYwMTM2MjdmYzgyYjEyNzg0ZmNkNWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRiYTM0MzZhODgxNmUyYzRjMmVhNjQ3NDM0N2VkNDM4MDIxODVmYTBkOTNlNzEzNjdhOWNlNjI0YjIxNWUwY2YifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_0d03ec6a61624376a09426e72f999ac2",
+      "statement": "AI practice generation sources are mistakes, weakWords, difficult, and custom, and unknown persisted source values degrade to custom.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_source_context.dart#L22-L51",
+          "version": "repo-lines-v1:sha256:325c5178db7aa6e1cb018da91d84024898ff9f28c25f5ac8c278586ff5ac4a99:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdjNTU3ZmMwNTUxOGVkYTY0ZjYwZmExZDc3NDk2NDRkNmQ5ZTdjZDFlYmI5NjVlZmE0N2E5ODI1NWE3MDEwMDYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNjMzgxZmI3NjdmYjUzZTQyNmU1NTIyNzAxZDdhZGExZWFjMzEyYjgwZjFlM2YyZTk1NjljNjIwYzQ5NWNkYzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ4N2JlN2YzZDhkMjhiMjMxZDM1MGE3NWNlMzY3ZjFhZjM0MTg1ZWZmMWIxZDViMDdkYmE1NDlkYjVjYzdjOWUifQ"
+        },
+        {
+          "resource": "repo://lib/domain/ai/ai_course.dart#L32-L45",
+          "version": "repo-lines-v1:sha256:d34669ab3232ec5e9d76dbf14e7718c31b8e7dd0c46b0455e1e683e036fa4946:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBmZDExNjU2NzBjMDczMjgzZmY0OWM4Mzc2YjRkNTM5ZmQ0OGI1MzAwZTEwOTlkNzVlYTY0ZDM3NGFmOTkyNjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZiNTgwZTk2NGY4M2E0NzNmNDNkNDQzODQ2Mjk0OWQ2OGI1NjAwZmRhNzg3ZjE2Mzc0NWQwMGRlODljYmYzNmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZkZDlhYTY5Y2U2M2YzOWQ2YmEzNWFlNmJmYjllMjQ5N2Q4NjM2YWYwOGI2ZjYzNTNlOGU4YjYxMmVjZGEwNGYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_101dffd3060045e68bafb139d5e9fc85",
+      "statement": "The AI practice library uses separate ai_courses and ai_course_versions tables: the course row owns collection identity, favourite state, expiry, and timestamps, while each version row owns one generation attempt's status, section JSON, request snapshot, quality report, progress, error, and explanation.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_job_queue.dart#L38-L41",
+          "version": "repo-lines-v1:sha256:8ec22395b0b2bee542cd8f3f4cf8b34c90df0d9f7f2f4a6b319f10a835f18972:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFjYmM2ZGNiMzBiZjY0YTgzZjZmNzkyMTkyYmVkYjEzM2IxMzg4NGI5OWQxMjU2Y2NhMmRjYTgzODgyZjU4ZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNGVjZDg5OTdkYjY1OTY5YTVjZWQ5OTY4MjIxMWViYTJhYTgzZGFkZjBhZWY3OTI1ZjBiNTYyZmEwMzVkMzE1NCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYmE5MDJkMzEyOGFiNjRiNWU2NDVhMzM2OTY3NGVhMDZmMzQ2MzUyNWU2MDc2NDQ1MTNlYjg3ZmEyODY0Y2ExYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiODI3OThmYTg3ZmJlZTllMWRhYzg2Nzk4OTE0ZmE1Yzg3NDA5MzkyYTRmMGI4ODBmMzNmYzUzMDBkYzAyMjkzZSJ9"
+        },
+        {
+          "resource": "repo://lib/data/ai_practice_repository.dart#L18-L120",
+          "version": "repo-lines-v1:sha256:b589502fa21146e05f463083d4c03e2d02643c3312a5ffa50c78a560e633299f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4ZmE2NzA1MzVkOTUwMjJjOTc2Y2Y3MWE3M2UzNjg1NGNhOTliNWQxZTA3NzY4MjU4Y2ZlNjk1NGYxOTRjYjRlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwZmRiYzViNDkyYjc2NmUyMmZjYjI4OTZiMDc2OWRjMTAwNTIyNGViNGYwMDJiYjRiMTE1ZmJlNzc5NTNhMGQ5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI0MzBhNzM4MTE3M2Y0NTZkZTgxYjc5YjAzZDU2NTA5ZTc1YjVkZTFkOGNhZDhjYjhiNGY3ZjQzNzI4YTAzYTJiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyNjgzY2VmYzVhNzkwZDY1OTU1YzM2N2RhZGQzMzk0Y2M0ZDEyZGM0MWRiNWJkODVlNWY0OTRjZjBkNGNlMjQxIn0"
+        },
+        {
+          "resource": "repo://lib/domain/ai/ai_course.dart#L139-L148",
+          "version": "repo-lines-v1:sha256:44f6e3e5b0461f77001c7ea5f4f5511f9bc6b473df04abf133257e1d984761b7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA3NjZlMzgzZDM1ZGUzMjFlMTBjM2VlMDg4MWY5OGQ0NTgzMmQ1ZWRkZGEzOGIyNjU1YzExOGU2YzQ4NDc5YjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmOThmYmMxZTFhNzQwZjc5YTlkYjVhMDY4ZjQ0YWVkODY4ODYyYjgzNWRkNmY2MzI5MmY5NDRmZjU1N2FlN2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZiNTgwZTk2NGY4M2E0NzNmNDNkNDQzODQ2Mjk0OWQ2OGI1NjAwZmRhNzg3ZjE2Mzc0NWQwMGRlODljYmYzNmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI4ZjY4NzZlNTY4MTkwODZkYmZlOWJmMGViNzFiMmRhNzNiOTJhZTNmMWFkMWIzYTAxYzBjZWNkYWQ1MDY1MzYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_dbf0c7441e8d4e65995b786275525aac",
+      "statement": "Unpinned AI practice drafts expire seven days after course creation; pinning clears the deadline, and startup or library-open sweeps prune expired unpinned rows.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_job_queue.dart#L172-L213",
+          "version": "repo-lines-v1:sha256:033d445853bf93a4dcaf62ec0b6b5df89fa8121b9dc08b248cc5b3ed823f1a76:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZlN2JmZTIxYWM5N2M5OThkZjFkMjdmYmNhN2NlNDgwOGUxZmIxMzBkNzY4ZGY1N2I4M2RmNzgxODY0MGY4M2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdlYjcwMjU3NTkzZGEwNmY2ODJhM2RkZGE1NGE5ZDI2MGQ0ZmM1MTRmNjQ1MjM3ZjVjYTc0YjA4ZjhkYTYxYTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ0ZDJkOTdjNGRmYTA1ZWY5N2UxNzA2ZDRjMzM1ZjVkYjFkZTc2MmU0OTZhMDViZWE0MzM1M2M1NThkYWRkMTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcwYzMzMWFkMGFlNzllNDlhZjNiZGMyYmFhZTc0YTU3NDhmNmJiOTMzZTgxZTM4ZjQ3ZDEwYTg2NWVlMDI4NjcifQ"
+        },
+        {
+          "resource": "repo://lib/data/ai_practice_repository.dart#L136-L151",
+          "version": "repo-lines-v1:sha256:c975db096945ace2d91296178fd5896ce5cf5d13d00edbb26c0f644ad79bbde3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ3YjZmOTYyMDZjN2VlYTk3OGI0MjNhNTNjZjc2MzU4OTI2NDgyZWE5Yjk5NTY4MDJkYzBkODk0NzkxMGJhMjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIwMTdhYTllOWNkOGNlN2U5ZmM2NDk5NzkyZjU0OGIzNzAxZjQwODMzYjU0MmQ2YWY5MzE4ZDYyZWM3ODhkZDAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYwNzFjNTY2ZDcyMDNhZTcyNjExZDAwMzY2YWQ3Y2I3YzY1YWExZjBiM2UzODdmYTQ5N2QzYWZjMTFjNGEzMjYifQ"
+        },
+        {
+          "resource": "repo://lib/domain/ai/ai_course.dart#L47-L52",
+          "version": "repo-lines-v1:sha256:9e1a6130ae79a7324b32f309e2ae89f1583600b4c9bc4163f0e00f53610170a5:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZWRhMzBlMmY0MjVhYmFiYjE4ZmNmYzZjYmYxYWM4M2Y1N2M5ZTY4ZmI4ZTdiNjRmMjY1ODhiMWI3MGU1MDIyNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDhjMmQ1YjlkZjZhNmNiNzFmZTE5OTY4MWEyODYyNDg5MmYzOTEwOWFkOTA5YTM2YTU0ZGI5Y2FiMDg3MDBjNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmI1ODBlOTY0ZjgzYTQ3M2Y0M2Q0NDM4NDYyOTQ5ZDY4YjU2MDBmZGE3ODdmMTYzNzQ1ZDAwZGU4OWNiZjM2YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiY2FiNTMyODllODJjOTQ5MmZkNDg0M2FiYjM4ODA4NjZjYTk0NTA2MGY1MWYxZGUyMjZmMDVhMjViNGQ3OTU1YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_438ce954fa5742088a596361df8dc4c9",
+      "statement": "Generation versions pass through queued, running, ready, failed, or interrupted states; rows left queued or running by process death are rewritten to interrupted on the next launch rather than automatically resumed.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_job_queue.dart#L27-L36",
+          "version": "repo-lines-v1:sha256:428689c63c05683bebab83ba40c7ad6b4319024e3892f3881c3a9c8bfc47eda1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgwMjUwMzEwNjY5YTA1ZTg5YjIwN2MzN2Q2MmE3MjdkMGZiMTA1NjFhYjkwNzhlMTMyYjdkNmRhNTYwYTQ2ODEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUyMTcyNWNjOGNkYmU1MTEwZWEyMWI0M2FjNjE5ODE5MjEzMTk5OTRiMGU3Y2FkMTVmZjZlMzI1YjZiM2I3YmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdjOGFmZmI2NDYxMTc0YmI0YzBhOWFkMzQ3ZGQwZmEyMTNjN2IzOGEyNWZjYWFhOGU5NGIwZGE2NmUyNzVkODIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdlYjdlY2VjMGUwODNiNGNkMWM3ODY5OTNkZmUyZGVkMDkwNWE2ZDQwMjgzZTg0M2YxNWRiNjI5OWQ2ZWRjYzkifQ"
+        },
+        {
+          "resource": "repo://lib/data/ai_practice_repository.dart#L117-L135",
+          "version": "repo-lines-v1:sha256:22a3e18b21df04f1a8d637cf4b87b0342fd09e1518d29de90f16bb10e366c9ae:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY2NDE2N2VkNDI3ZmMzNzI1NThiN2UzYjA5MzRmZjY2ZTFiMDk0YjI3NDA4YjdkZjQ2MWFlOTE0YTQxZmQ2ODQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ2ZTlkNDYwMTRhMTFkYWRlMWY0YWUxNWY5NTQ2NzI2ZTY0MzgyNmFlZDI0M2Y5MjMxYjMwOGJjOTNiYTJjOWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIwMTdhYTllOWNkOGNlN2U5ZmM2NDk5NzkyZjU0OGIzNzAxZjQwODMzYjU0MmQ2YWY5MzE4ZDYyZWM3ODhkZDAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU4MjIyZTMzMWQyYjZmNTRjYjRjNmNkNmMyNmM2NTI0Y2U0OTc5ZGIzYzI4OTQ5ZjgyZjU1MjFjMThmNDBhZjUifQ"
+        },
+        {
+          "resource": "repo://lib/domain/ai/ai_course.dart#L1-L29",
+          "version": "repo-lines-v1:sha256:9656c639c219f6b59e75bb37f7527e68874fcdfda5f275420468cb300e27d4f3:eyJzZWxlY3RlZExpbmVDb3VudCI6MjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFlYjgzMzViZWM3MzM2OGQwNWUyYmQ0OGQyMWE1N2Q4NThiZGRkYzIzYTM2NDZlMmI1M2E5MzUyNTI0Mzg1NTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJmODAzMjZiYTQ1ZmQ5OGU4OGQzYzU4YmNiZWMyOGExYzAyMWY0YmFlMWE4MTZkMmI2MTIwM2ViZGM3YmU5MGUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_f73815cc6bdc4f5b8ae5926adef19590",
+      "statement": "AiPracticeGenerator uses a phased outline-to-lesson-fill pipeline with deterministic normalization, bounded repair attempts, temperature decay, compact retry after truncation, per-lesson checkpoints, validation, quality reporting, and optional polish.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_generator.dart#L33-L44",
+          "version": "repo-lines-v1:sha256:9fc1d5249354dae24fe55c3844f0d7c78146cdee530af398616682e05204528a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdhMDA2ZDE0OTFlMDg3ODMwMWFhMWU0MzRkOTA5N2Y5MjU3NGViNDEyYjlhMTcxYjhjZDY2NDM3YjMxYTM0NGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVmMzAyMjhiZGIwNzZiMDU4Yzc0ZjI5N2IxNjllZDlhNTZhZWZlMzExN2E4Yjg1YTJjZjI2YjRjM2IzOTNkY2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjNjZjOGY4MzNjM2U1NGFhZGViNzRmOTRjMWI1ZjQzYTRmMzcwMWJiMmY4MGZiNDA0OWRlZjQyYTU5NGZmYjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZmNTUwZDRiZTM1NzkwNGVlYWZhYjE5MmEzZTFjMDQ5NTBjZTYwYTcyNzQ5NWMwOGYwOTk0ODEwODgxN2NmOTUifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_generator.dart#L54-L65",
+          "version": "repo-lines-v1:sha256:de622a062e2b89dcdc155858614505064dbce041d8736e3a0f64677d2743ce28:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFlYzllNDZmNmYwMTI0MDNlOGJjY2ZhZWE0MmNiOGU2ZDE4MmMzZmMxZjA4YzBkNDQwODdkN2Y2YjIwM2U0ODYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM2MjM3Zjg4YTA0ZjNjZWIzNGRkMTE2ZjkwYjJkZGZmMmQ2ZWU0ODQwYTk3ZTU4NzMyZWRhMTQxOGUxMzIzYWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZiZGQzYTkzNmE5ZWYxNDVmOTNkMjczODY5MGJkYzlkNmY1YTk3ZjYwMTZjZDA2Mzg2NTVmOWFkZjBmMzFhZWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZlOGE4M2VkNWNkMWIyZmEzMzAwMWVmODdlYzBhZmI3YzI0ZThmMmFhNWIzYzc3ZjdkZTFiOWM4ZTMyOGEzNmUifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_pipeline.dart#L8-L15",
+          "version": "repo-lines-v1:sha256:060bb134d6e68ce09cbc36d92a4fdc879a54dbc60f0fbcd5027b173b8a8a0190:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNTM5ZWI5OTU5NDQ0Nzc0NDYwZDRlYmJmMWQxZmRmNDlkNmEwYjc3YmQzOTNhZTM3ZmU5ZmRiY2E0NjMyZTg4NCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzE4NTVhNmNiODRiMjIwNDY5MzBmMWFmOTk3ZWM4MTIzN2EwNWMyNWUyZWY4ZWY4ODNhMDJiOTY4OTZjOTc1NyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjg2ZmZjNjFkNzNhZGNlMTg1NWI0N2QyMzBiZDdiNDA3ZTIzOTc0YmI1ZGNmNmFiM2JhN2RhZDU2NTQ1YTFlZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYmVlNTY5MWM2MDhkYzk2ZGIwNmMzZDRkOTU5NTNlYzQ0ZDRjYWRjYTkyMjUzNTZjMzU1MWI0ODllYzZlNWNiMCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_e63077cd5ae647ef953a2e0b92d211b5",
+      "statement": "Practice outline validation checks IDs, expected unit and lesson counts, supported templates, word resource integrity, duplicates, and target-word references before lesson bodies are generated.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_pipeline.dart#L49-L141",
+          "version": "repo-lines-v1:sha256:895be1869992ad1f62046dc4f944c13e551c6b2e35d88cdfa5f9a19e567bdcbd:eyJzZWxlY3RlZExpbmVDb3VudCI6OTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3MWU5MjMxNzBiN2U2YTU1ZjJhNzc3OTUzMzMyOTE0OTI4OGYyNDc0OTA5OWZjZmFmMjQ1YzZjYWRkNWU4MmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcxMzQ1MTgwMTA1YjBjNjZhNzdkYWQ1MWJiMzc5MDFhMzczMmM5NjU0YmE0ZGUzOTgxZjgxZTE4MTc1MjQ4YmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZiZWVlM2M5OTM4NjhiZmE1NjZhMDMyYThlMjI3NmNiZDQ2MTViOGUwMDMzNGU5NzljMDUyNjhhNDg4NzU2MTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYxMzE0NzMyMGY1MjFhMGE0NmUyN2FmNDRiYjYzMWVmNDRhMjJjM2M3Nzc1ZjViMjYxMjdlN2ZiNjM1OWFiNzUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_c05bb378ab17437f96eadb9eb111c059",
+      "statement": "The section shell locks lesson IDs and templates, and spliceLesson replaces only lesson bodies while preserving the locked identity and template.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_pipeline.dart#L143-L185",
+          "version": "repo-lines-v1:sha256:edd240833d8bb0d310702518b6744dd0ee5023f4d5c978f4bf8b6489978a4134:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyZjA5MGU3NWNjZmRkZWZkMjlmMDRkNzkyZjQxM2ZjYWQ2ZmUzNTU2MGUyY2U2ODE3ZWM1MjlmNjk2MzE2ODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcxMzQ1MTgwMTA1YjBjNjZhNzdkYWQ1MWJiMzc5MDFhMzczMmM5NjU0YmE0ZGUzOTgxZjgxZTE4MTc1MjQ4YmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdkMzgzOWVhNzNkMjM5ZTI5N2NkOTVhNTQ0NTMyMWFmN2M2ZjRjMDBjYzU3ZThhNWEwODYyYTcwODM3Yjg1MmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQwZTRlYmIzMjgyN2RhMWM4NTk4Njk2YTc0MDU4OWRiNzA0YjgzMDJlNzAyY2VmMmYwNTY3YmE5ZmY5MGUwNmUifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_pipeline.dart#L207-L228",
+          "version": "repo-lines-v1:sha256:ae5bfc8752979b765ce272323d85e1b7d9b8701064744b59d4db710ea63789df:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVkZGYzZThkN2ZiYmU0NGViNmM0NDE1NmYzZDdmMmU2OGM5NzBmMjU5NTI1NzE0YmFiMjliZDgzYTZmNjgzOGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcxMzQ1MTgwMTA1YjBjNjZhNzdkYWQ1MWJiMzc5MDFhMzczMmM5NjU0YmE0ZGUzOTgxZjgxZTE4MTc1MjQ4YmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkzNmE4YWE2OGIzOTM0NDZkOGUwMWNjZDdkYWFjMGMwM2Q1MGQwMjNmM2RkOWE1MTk0MmQ0OGEzMzRjMmZkNzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYxM2UxMmJhMzdmYjk0YzAwNjI3YmM0YzEzYWQ4NzE2ZDM4ODUwNmQ1MDU0YzM5YmVmNGIyMTkyOWM1MDEyMDgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_0c194383b18445ebb39ad57bae1645d8",
+      "statement": "Final generated-section validation normalizes resources, checks resource self-consistency, parses the result as a Section, and applies CourseValidator rules before the version can become ready.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_pipeline.dart#L267-L298",
+          "version": "repo-lines-v1:sha256:c6d42a0ce41492b1f153468d7bbbabb727ec998b4248d75cc4bb98e6b948000c:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc3OTQwMWQzODk1Njk5NzYyOTg3MjBhMDk2NmZmMmQ0N2U2NmQxNWYzN2JhNzRkMDVmMWRhOTY5MGMzNjlkYmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcxMzQ1MTgwMTA1YjBjNjZhNzdkYWQ1MWJiMzc5MDFhMzczMmM5NjU0YmE0ZGUzOTgxZjgxZTE4MTc1MjQ4YmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVjNDdhMzE5MWZjODI0OWQyM2E0YzhkMGQxOTQzNTJjYmE4YWFiZGYzZDBhM2YzZGI3Yjg1ZWQzZWZmMDFhNGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNhMDQyYjhkMGEyNzI4NWY5ODdhOWU0ZWJkNDkzZTY2ZTg4ZTJjZTc5NmMwN2YxYmYwNGExMTAzYTNkODg0ZjAifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_e8ce8a1185a64dadb5592ea19f9caeab",
+      "statement": "AiPracticeJobQueue keeps generation alive across in-app navigation but is not an OS background service; it runs one job at a time, fills lessons sequentially, persists checkpoints unconditionally, coalesces progress writes, and removes checkpoint metadata when a version becomes ready.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_job_queue.dart#L27-L41",
+          "version": "repo-lines-v1:sha256:b2ba2d59d5d3b6100900826ac2ce39612666e13fd1e59ee23fc085b17007a4bd:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgwMjUwMzEwNjY5YTA1ZTg5YjIwN2MzN2Q2MmE3MjdkMGZiMTA1NjFhYjkwNzhlMTMyYjdkNmRhNTYwYTQ2ODEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlY2Q4OTk3ZGI2NTk2OWE1Y2VkOTk2ODIyMTFlYmEyYWE4M2RhZGYwYWVmNzkyNWYwYjU2MmZhMDM1ZDMxNTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdjOGFmZmI2NDYxMTc0YmI0YzBhOWFkMzQ3ZGQwZmEyMTNjN2IzOGEyNWZjYWFhOGU5NGIwZGE2NmUyNzVkODIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgyNzk4ZmE4N2ZiZWU5ZTFkYWM4Njc5ODkxNGZhNWM4NzQwOTM5MmE0ZjBiODgwZjMzZmM1MzAwZGMwMjI5M2UifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_job_queue.dart#L461-L484",
+          "version": "repo-lines-v1:sha256:9712aef9bbbfd007d38a05f99e2f176abe8f6d8d51ec452e6e2ddf2054e9928d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMzNzI1ODg3ODY4MGRmOGU5YWJiYzNmNjNhNTEzM2I1NjI0NjU0Y2RjYzUyOWE5MTYyMTk4MTY1ZWY2NzQ4YTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyOWQ2YWJlNDg3NDk2NDVhMDFiYTU2MTczNzExMzcyNDgwNGZlNThmMGJiMjJmMGM3OTkwMjFkMWMwNjNjMmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI2NjdiMTBjM2E2MDhjYTcwNjUyNzlkZmY1NzE5ZjgzZThiZjJlYTRmYzkyNjk4NzhhOTdhMTlkY2Q4ZGZlNDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ0M2JiYTdkMjY5YzQzMTBjODI5YTljMTUxYWUzZjk2MmRlODM4YjMyZDQ2OTQ1NzYyMTEzOGE3ZjZlNDRjYjAifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_job_queue.dart#L516-L599",
+          "version": "repo-lines-v1:sha256:e839816ac505ae85a031ed4a0b5f9c2fc45652a9a84ef338da5e9502e5a936eb:eyJzZWxlY3RlZExpbmVDb3VudCI6ODQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjMDFmMzY4ZTE4NzZhNWZkYWVmZmZlNmRiYzI5NTE4ZjI3NDdmMGE2MmQzNmFlYTMwMzIyMTYyNjczZDBlOGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg3ZTczZWY0ZWQzYTkzMDlhN2JiYTdiYTFlNDY1N2FkYjMxMTE5MDVkN2NjODFlNzhkNTIzZTk1NTZjMGRlZmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYzMjg4ZDQ0N2I0YjcxYTIzN2U4OTRiM2NhOTQ4OTgyNjRjYmQ0N2MzMDI0OTBiNWFlYWYyOWM1YjU4ZWRlYTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJiNTEzNWQ1N2NlNmI1NDMzODY4Y2QyN2MzMDY4YzRjY2IzYjI2ODFjMjZmNzExN2RjOGEyYzIyNWUxNDJhYWYifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_job_queue.dart#L909-L937",
+          "version": "repo-lines-v1:sha256:b0c3ef64382cd9edfc7b0e71a1c8e3d893e6ccfde9d542ead45b9f613118503c:eyJzZWxlY3RlZExpbmVDb3VudCI6MjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczYWJmZTg3OTA5NzEzNzIyNmRiZjQ5NzExNjhkY2M3ZmVlYjBmNGE5Y2RiYTNjYmI2YWZjM2E2NDE5ZTNjZDMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlZDk1NGVjMzFlZTgxMDIyYjRmOWE5ODIwNDEyOGRmMzgxYmRkZGMwOTM2MmNmMWJhOWU3M2EzNDNkZGM3MzUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA3YTM1ODkzM2JkMjU4NjdiZjFmMWI1NDI5ZjJjNGE3MjdhYTc0ZGI5ZTk3ZmNjODFmZWUwZjMzMDJkMWQwN2UiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdhOTgwMTQ4MDE3ODBhMDM1ZWQwYTU0MTE2NzkxZmNhMmM2MGZhMDVjMTI3NmM3MzU3OGRmMTljN2E3NmY5MzAifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_16321abda5e84674981cef9b325966c3",
+      "statement": "Textbook import is a user-reviewed pipeline: selected chapters are extracted into editable word, expression, and grammar rows, conflict plans choose append, merge, skip, replace, or append-as-new actions, and the final write goes through AiCourseProvider.saveSectionJson.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/textbook/import_plan.dart#L6-L75",
+          "version": "repo-lines-v1:sha256:bf2ac0d7de3516e7600b0cca5673d18e6bdffa007067605b43d226fdfb918312:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg3OTEwMmY1MDE1ZjhjZTI1ODNhOGYyNGRkZmY5NmY2Y2QyYmMyZWZkMDgzZDU1MDAzYjJmOGYyMTgzYmIwZTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjViZjY4NGEzYTBlYWExYTdiNWM0ZDY0NTIwZDM2ZmY0YmQzNDMzZWRlMjk0NDhlOWI4ODZkZmRkZWRhNDg1MWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImEyYzU0MGQwOTY2MDVkMzEyMGMzNTU3MjJmZDI5ZTQ5MGE0NTJkMzdiZTE0NDhhOWQ5ZGI4Yjk3NzY1ZGY5ZDQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYzOTRjNTFjN2MwNjE3ZTI4M2QzNzZhMTU5MzYzZTM5OGM1OTVjOGQ2MTAxZWQ5NzNkYjQyMWQ1MGM3OWIyOGQifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/textbook/textbook_import_provider.dart#L221-L312",
+          "version": "repo-lines-v1:sha256:5ebbbb6dd27e25c06bdff1c39900b19bc3b155d5a334209283d1d7d8c8f16d74:eyJzZWxlY3RlZExpbmVDb3VudCI6OTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQwZDQ1NjIwMTY0Yjc0ZWY3MWEwODkyZjA5Mzk1YmNiZTdkNzlkZDI4MzQ5MGE0YjI1MzRlYWZiZGE3NzY3NGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA3YzkzM2QxOTg2ZjdiMTE3YmMxMGYwM2I4MzdjNTg4YTdlZjNjODZjNTI2ZmNkODNlZjZhMjJkNzY5YmExODgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZjZmQ2MjZhMDVlMTkwYjdmZWEwYzYwY2I4MzM0ZTVlZjQyZTUzNjg2ZGRmNzAzYWZhNjdjZjY4NDUxZDVmZGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE4ZTQ0OTI5MDc1MjRmYWYyMDhlOTA2ZjUxYWRmZjQxNjVkMGM3MmM4ODdlNzBkZWQ4YTBlZjQ0ZDNkM2MzZDcifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/textbook/textbook_import_provider.dart#L435-L530",
+          "version": "repo-lines-v1:sha256:93758039b51a129c058b704fdeb6919a5de8e8d608bce1fe763967d8e71e9db5:eyJzZWxlY3RlZExpbmVDb3VudCI6OTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQxM2Q4MzViNzAzMTM0MTJjZGQ3N2M5ZWZiMjcxNmYwOGE5OTU0ODUzNGY4MjFhNjM5MTVmZjIxYzUxODE0MTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA3NGIyMTlkOTVhM2IxMmUzNjA0Y2VlNzgyMDhlOTliNjBmNDZkNzdlZGM3ODk5MWUyOWMyYzdiNzdiODg3NzEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImEwMGZjMjc0Mzc4YjU0NjNkODc4NGZiMmRiMmUzNzQ5ZTgxMjE4ZmIzZmE5ZDFhOWRiNWIwOWNlZDc4ZDMyZWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRmMTJiMDM1NTA0MmIxN2U0ZjE4MGJmZWVlNjI2NjEwMmI5ODAwMGI2YTQzYjdlMzhlMGNhOTQwNThlMDU3OWYifQ"
+        },
+        {
+          "resource": "repo://lib/application/ai/textbook/textbook_import_provider.dart#L54-L67",
+          "version": "repo-lines-v1:sha256:7b9989e700c08bc16c499b2485733d24d1f72c011739caa17a82224408b81c32:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZjNGU1MDI4YjQxYjQ1NGYzMjFiYzIzNTI0NjEzNTc5NTliMDNhZjJhZWYyMThjZTJmYzY0NDAxNjY3OGE0ZDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE5NWU5OWVkNjllZjBiYTZmYmEyMzg2NmI3Yzg4MWU3NmQ2NGU4MTc1NGZjYmVjNjRlZGViYjc3MzBmOWY2OGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYzMDg1MjUyNzFjZDUxZDhmOGE2ODVmYjY3NjdkNjAwNGJmYzE0NmU1M2EyNzE1ZmJlYjg5YzY3YjA1OTZkZDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc0OTc2YzBmZmQxZDc5NDFlNjE5NWVjNDExZjYxMmQ4MWM5ZDliMzk1MDhlZGFlODdmZTk0MjFlNmYyNDI2ZDAifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_8e190cc4d6d1487ea904d388260263b1",
+      "statement": "AiCourseProvider.saveSectionJson is the centralized validated write path for imported section JSON: it normalizes and validates resources, parses the section, writes through ICourseRepository.saveAiCourseSection, and invalidates CourseLoader caches.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/ai_course_provider.dart#L1-L40",
+          "version": "repo-lines-v1:sha256:ef79e2d36538606cafece9fdd51f83cb5e05fe9483e8958fb561f2fc6e017e34:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAzNDUxYzE4YjYxZDBkZWMzNzk0M2FmNTVhOTljMzNkNzk5M2EwNTM4NzI1NDMxNTA1ZmY5MmFhMTA2MmQxZmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg0ZTQyMDhjZDZmZmI4YzRhMzU0N2IyZjU0YWRhMTk5NzhjM2YzNjVlNzhmOTUwMmVmNTE0NWNkZDJhYTg1NDMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNmNmFmNWM5MTYyNWUzN2MyODYxNDAxNjBkYzk3M2JiYzA3ODBhNmZmZjdhMzU0NDQ3YzQwNDAxZGU0NDZkZDIifQ"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

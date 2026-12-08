@@ -1,0 +1,142 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:3062df6e323336dfd14ddeea6e1a59815cd52d7e5a5e7cad020b9dbb4495cc6d",
+  "claims": [
+    {
+      "id": "claim_078fbba145e740f188c69b0e199115dc",
+      "statement": "LessonViewModel owns lesson progression, submission state, SRS outcome application, mistakes, undo, segment boundaries, and completion triggering, while renderer widgets only report correctness and render interaction state.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_viewmodel.dart",
+          "version": "repo-file-v1:sha256:44e77124fd1be8cf3796fc1e955f7a1a169ccb7869b9d260ccc611c8e2c0fccf"
+        }
+      ]
+    },
+    {
+      "id": "claim_ce134753168f4550b526b3056597ba71",
+      "statement": "Lesson loading uses preloaded full bodies when available and otherwise resolves L1 course-tree metadata through the v2 lesson supply and CourseLoader.loadLessonById lazy body path.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_viewmodel.dart",
+          "version": "repo-file-v1:sha256:44e77124fd1be8cf3796fc1e955f7a1a169ccb7869b9d260ccc611c8e2c0fccf"
+        },
+        {
+          "resource": "repo://lib/courses/course_loader.dart",
+          "version": "repo-file-v1:sha256:cf8312fd4d26a377cce878ffddd69bf6320856815a3f6718de8e5965777d8340"
+        }
+      ]
+    },
+    {
+      "id": "claim_814114b9779f431fa336c7919f8fd0c2",
+      "statement": "Targeted sub-lesson sessions synthesize a one-segment lesson while retaining parent context, making counters, undo, result dialogs, and completion settlement session-scoped.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_viewmodel.dart",
+          "version": "repo-file-v1:sha256:44e77124fd1be8cf3796fc1e955f7a1a169ccb7869b9d260ccc611c8e2c0fccf"
+        }
+      ]
+    },
+    {
+      "id": "claim_92f28374405f40a2a78dc6dc6eb78280",
+      "statement": "Segmented lessons resume at the first unfinished sub-lesson, while already-complete lessons intentionally replay from the beginning; sub-lesson completion alone does not mark the parent lesson complete.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_progress_provider.dart",
+          "version": "repo-file-v1:sha256:1d547799d0409028e523ecd3fb63e982daadfe44f6895c963342908db89c5240"
+        },
+        {
+          "resource": "repo://lib/application/lesson_viewmodel.dart",
+          "version": "repo-file-v1:sha256:44e77124fd1be8cf3796fc1e955f7a1a169ccb7869b9d260ccc611c8e2c0fccf"
+        }
+      ]
+    },
+    {
+      "id": "claim_350667d936934f10b0741abf569f97a6",
+      "statement": "Per-item submission state uses stage ID plus stable interaction ID, with legacy fallback keys for older items; unknown/corrupt interaction sentinels must not enter SRS.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_viewmodel.dart",
+          "version": "repo-file-v1:sha256:44e77124fd1be8cf3796fc1e955f7a1a169ccb7869b9d260ccc611c8e2c0fccf"
+        },
+        {
+          "resource": "repo://lib/domain/course/interaction.dart",
+          "version": "repo-file-v1:sha256:48580a8302204830d46c25308f22581cf83c2c6a98211f6d30d0f8750905fbfc"
+        }
+      ]
+    },
+    {
+      "id": "claim_0d8f68274c634d0cb679f2769e41bb67",
+      "statement": "QuestionResult objects are maintained incrementally in submission order and items are submitted at most once per lesson pass, so completion UI does not rewalk stages or maintain a divergent completed counter.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_viewmodel.dart",
+          "version": "repo-file-v1:sha256:44e77124fd1be8cf3796fc1e955f7a1a169ccb7869b9d260ccc611c8e2c0fccf"
+        }
+      ]
+    },
+    {
+      "id": "claim_0d78815c5ea74a2b930b4de8d526ba17",
+      "statement": "Concrete word and expression outcomes feed FSRS as binary pass/fail, while intro sentinel IDs and unregistered phantom IDs are skipped.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_viewmodel.dart",
+          "version": "repo-file-v1:sha256:44e77124fd1be8cf3796fc1e955f7a1a169ccb7869b9d260ccc611c8e2c0fccf"
+        }
+      ]
+    },
+    {
+      "id": "claim_ef9b3a6047ac44219e11425e0a7cab81",
+      "statement": "Synthetic review sessions can suppress mistake recording to avoid feedback loops, but individual objectively graded submissions can opt in with an explicit card or word ID.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_viewmodel.dart",
+          "version": "repo-file-v1:sha256:44e77124fd1be8cf3796fc1e955f7a1a169ccb7869b9d260ccc611c8e2c0fccf"
+        }
+      ]
+    },
+    {
+      "id": "claim_dcbbee10ec2e49428dbacd8a3abcf839",
+      "statement": "Lesson undo captures prior snapshots for every touched word, expression, and grammar queue, restores visible state first, and uses gate-protected durable rollback so in-flight grades cannot overwrite restored state.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_viewmodel.dart",
+          "version": "repo-file-v1:sha256:44e77124fd1be8cf3796fc1e955f7a1a169ccb7869b9d260ccc611c8e2c0fccf"
+        }
+      ]
+    },
+    {
+      "id": "claim_102ce94767ab4dce819f0f5368ff8d89",
+      "statement": "LessonCompletionCoordinator centralizes completion side effects and orders authoritative XP, progress, study-log, and reward writes before one achievement evaluation, while independent failures do not abort other effects.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_completion_coordinator.dart",
+          "version": "repo-file-v1:sha256:85cdea9ab0dadfd6d5ce0d51a1170037c4768700634cab8fcc535a91b130041e"
+        }
+      ]
+    },
+    {
+      "id": "claim_c64734c98f8546aa8c52a6ef02ac6897",
+      "statement": "Guide lessons settle only course-tree completion without XP, gems, correctness, or study-activity rewards.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_completion_coordinator.dart",
+          "version": "repo-file-v1:sha256:85cdea9ab0dadfd6d5ce0d51a1170037c4768700634cab8fcc535a91b130041e"
+        }
+      ]
+    },
+    {
+      "id": "claim_d8aff7628b48447ca43280723fc69409",
+      "statement": "LessonProgressProvider stores idempotent completed and perfect lesson/sub-lesson sets, supports post-restore refresh, and removes lessons during language uninstall cascades.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_progress_provider.dart",
+          "version": "repo-file-v1:sha256:1d547799d0409028e523ecd3fb63e982daadfe44f6895c963342908db89c5240"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

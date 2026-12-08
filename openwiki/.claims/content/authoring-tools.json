@@ -1,0 +1,156 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:37ffe908a5696692ea19ed51a4c675dd3a7cdef83aae8ff96865a0f082554385",
+  "claims": [
+    {
+      "id": "claim_408a1786dc6c464e83a98b6956ebf606",
+      "statement": "tool/course_cli.py owns course validate, lint, CSV import/export, audio-manifest, and diff commands, with validate covering structural invariants and lint covering content-quality problems.",
+      "evidence": [
+        {
+          "resource": "repo://tool/course_cli.py",
+          "version": "repo-file-v1:sha256:70946b1ec93067f971b5919a9c6c838c79c20dc0588265fe916efeceec20002b"
+        }
+      ]
+    },
+    {
+      "id": "claim_276657a3ce2d4b72bfba8fd78c41a665",
+      "statement": "publish_course validates and lints before packaging, uses a publish lock and temporary output directory, validates URLs explicitly, and refuses to commit a release when validation fails.",
+      "evidence": [
+        {
+          "resource": "repo://tool/publish_course.py",
+          "version": "repo-file-v1:sha256:691c7613783c2afa9281d32a57a36a63bc20bacfb978b62e9a8cb3c62944f5a9"
+        }
+      ]
+    },
+    {
+      "id": "claim_bde25f23e48441b2b9206d2f163ee083",
+      "statement": "The PySide6 course editor is a graphical frontend to course_cli with editing, AI workshop, overview, resource management, Copilot, teacher preview, finalization, tests, and packaging workflows.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui/README.md",
+          "version": "repo-file-v1:sha256:9e0b3d3c9186deaf173ca34fd33a5f93711fcc9106cdac5c8ddaf5ffab45cfb0"
+        }
+      ]
+    },
+    {
+      "id": "claim_46330a21f75e4a44b436e916a3319780",
+      "statement": "GUI save is a shared pipeline across Ctrl+S, menu, command palette, and close flows; it validates through course_cli validate/lint and rolls back memory and disk state when validation fails.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui/README.md",
+          "version": "repo-file-v1:sha256:9e0b3d3c9186deaf173ca34fd33a5f93711fcc9106cdac5c8ddaf5ffab45cfb0"
+        },
+        {
+          "resource": "repo://tool/gui/src/application/save_pipeline.py",
+          "version": "repo-file-v1:sha256:95c0585d37950a01f35bc5ae7e9df9934bf09fcc4d3eb39bde7c8976e49d8c9f"
+        }
+      ]
+    },
+    {
+      "id": "claim_5ca9696a79944089a240a7534946135e",
+      "statement": "The GUI uses a single-shell multi-view layout with Edit, Workshop, Overview, Resources, Copilot dock, teacher mode, activity-bar badges, and persisted layout state.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui/README.md",
+          "version": "repo-file-v1:sha256:9e0b3d3c9186deaf173ca34fd33a5f93711fcc9106cdac5c8ddaf5ffab45cfb0"
+        }
+      ]
+    },
+    {
+      "id": "claim_fc1c44ad2fc345d9854ec399b1f0c9cb",
+      "statement": "The AI workshop is a non-modal multi-stage authoring canvas for textbook extraction, grounded generation, local regeneration, review, and explicit idempotent import rather than automatic trust in AI output.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui/README.md",
+          "version": "repo-file-v1:sha256:9e0b3d3c9186deaf173ca34fd33a5f93711fcc9106cdac5c8ddaf5ffab45cfb0"
+        },
+        {
+          "resource": "repo://tool/gui/src/application/workshop_controller.py",
+          "version": "repo-file-v1:sha256:342794dffb138f79d166c94a7ea17672174f569a7a9183d0d2f43cf54568198a"
+        },
+        {
+          "resource": "repo://tool/gui/src/backend/ai/course_generate.py",
+          "version": "repo-file-v1:sha256:2be93e39469b7c9472b3d7a4fa6d7159e454e82118ce642fe15cc1bb9ca3c648"
+        }
+      ]
+    },
+    {
+      "id": "claim_75416d522db746f7bea85e8040425f46",
+      "statement": "AI credentials in the authoring GUI are isolated behind a credential-store/config boundary and must not be exposed in logs or documentation.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui/src/application/credential_store.py",
+          "version": "repo-file-v1:sha256:978d659cdeeddf6d8ed6f08d2ca8011e6406d7dff52485358f25c8490aa5ec76"
+        },
+        {
+          "resource": "repo://tool/gui/src/backend/ai/config.py",
+          "version": "repo-file-v1:sha256:d3f9d0ab89c3493698968ea9c05588e5e79bd3ad154f7b99193b6f10ca0bf4f4"
+        }
+      ]
+    },
+    {
+      "id": "claim_92cb7a17042542d4a9c3141f61ccd3a5",
+      "statement": "Finalization requires validation, media existence/registration/human-review checks, same-ID diff, and report export, while external OTA version assignment belongs to separate application update tooling.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui/README.md",
+          "version": "repo-file-v1:sha256:9e0b3d3c9186deaf173ca34fd33a5f93711fcc9106cdac5c8ddaf5ffab45cfb0"
+        }
+      ]
+    },
+    {
+      "id": "claim_c9a50b9febbc43e7af4351b6756d1a27",
+      "statement": "Web preview publishes rough drafts for private question-level feedback, but feedback-driven AI/diff revisions are not automatically imported into the authoritative local course.",
+      "evidence": [
+        {
+          "resource": "repo://tool/course_preview.py",
+          "version": "repo-file-v1:sha256:dc9611d2c93e033dd8925d0ba3f2eea3230c8edf7cd7a7c0cbf6861b77ce6085"
+        },
+        {
+          "resource": "repo://tool/gui/src/backend/course_preview/client.py",
+          "version": "repo-file-v1:sha256:d31412f99e77f61a75d89a40c43401deb56890fad2843e72e41a0be0e46d0fcb"
+        }
+      ]
+    },
+    {
+      "id": "claim_b078dba1f1aa4a84ba656f5883214a61",
+      "statement": "The GUI deliberately separates headless backend course/AI/media/import logic from Qt application controllers and uses boundary checks to prevent AI or UI layering leaks.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui/src/application/main_window_shell.py",
+          "version": "repo-file-v1:sha256:57dba9d3cb85007800fa30f893a6d08cdbb13f28e08c77d9704d99031b66e4f7"
+        },
+        {
+          "resource": "repo://tool/gui/src/backend/course_io.py",
+          "version": "repo-file-v1:sha256:a28ed5d6da253b2edbe3111a2db79c74f777da09730f1dff4a65cb776953e9ca"
+        },
+        {
+          "resource": "repo://tool/gui/tool/check_ai_boundaries.py",
+          "version": "repo-file-v1:sha256:461928ab981e01913df6488f4ee7624597bb009c3fa1ed0276129617cade5228"
+        }
+      ]
+    },
+    {
+      "id": "claim_0c03d2a4d77e413a99d4625c8485f085",
+      "statement": "GUI tests, course-validation CI, and GUI release packaging are separate operational gates; backend tests can run headlessly even when PySide6 installation or packaging requires a normal system terminal.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/course_validation.yml",
+          "version": "repo-file-v1:sha256:be8706c1233d082f311ab3b8cbea3bb18f5511082bfa69449d901af8cefd667f"
+        },
+        {
+          "resource": "repo://.github/workflows/gui_release.yml",
+          "version": "repo-file-v1:sha256:5f5b30a7dc23eaed9ee77b8d927ae0347a57a0c80ab842037c683d1676cfc8a9"
+        },
+        {
+          "resource": "repo://tool/gui/run_gui_tests.py",
+          "version": "repo-file-v1:sha256:b41fb6419103566f1d12986093e42f4f4b942c3ac37c764d1b927061f4e75411"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}
