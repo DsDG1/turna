@@ -1,0 +1,75 @@
+name: OpenWiki Site
+
+on:
+  push:
+    branches:
+      - Notwish
+    paths:
+      - "openwiki/**"
+      - "mkdocs.yml"
+      - "requirements-docs.txt"
+      - ".github/workflows/openwiki-site.yml"
+  pull_request:
+    branches:
+      - Notwish
+    paths:
+      - "openwiki/**"
+      - "mkdocs.yml"
+      - "requirements-docs.txt"
+      - ".github/workflows/openwiki-site.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openwiki-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-docs.txt
+
+      - name: Install documentation dependencies
+        run: python -m pip install -r requirements-docs.txt
+
+      - name: Build OpenWiki site
+        run: python -m zensical build --strict
+
+      - name: Configure GitHub Pages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/Notwish'
+        uses: actions/configure-pages@v6
+
+      - name: Upload Pages artifact
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/Notwish'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist/openwiki
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/Notwish'
+    needs: build
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

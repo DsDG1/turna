@@ -27,3 +27,11 @@ updates:
     groups:
       gui-python-deps:
         patterns: ["*"]
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      docs-python-deps:
+        patterns: ["*"]

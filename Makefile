@@ -1,7 +1,7 @@
 # Turna build automation.
 # Run `make help` to list targets.
 
-.PHONY: help gen format-check analyze test test-python lint-gui guard-gui test-gui build-release build-release-smoke build-ohos ci clean
+.PHONY: help gen format-check analyze test test-python lint-gui guard-gui test-gui docs-install docs-serve docs-build build-release build-release-smoke build-ohos ci clean
 
 # Pick the available Python executable instead of encoding one spelling.
 PYTHON ?= $(shell if command -v python3 >/dev/null 2>&1; then echo python3; else echo python; fi)
@@ -43,6 +43,15 @@ guard-gui: ## Enforce tool/gui layering + ratchet contract
 
 test-gui: ## Run GUI editor tests (full tier, one subprocess per module)
 	cd tool/gui && $(PYTHON) run_gui_tests.py full -j 4
+
+docs-install: ## Install OpenWiki site dependencies
+	$(PYTHON) -m pip install -r requirements-docs.txt
+
+docs-serve: ## Preview the OpenWiki site locally
+	$(PYTHON) -m zensical serve
+
+docs-build: ## Build the OpenWiki site with strict validation
+	$(PYTHON) -m zensical build --strict
 
 build-release: ## Build release artifacts for a given VERSION (e.g., make build-release VERSION=0.4.0-future4)
 	$(PYTHON) tool/build_release.py --version $(VERSION)
