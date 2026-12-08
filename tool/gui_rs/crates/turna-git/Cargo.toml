@@ -1,0 +1,18 @@
+[package]
+name = "turna-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Git library collaboration, conflict resolution, LAN Smart HTTP server, and threaded team memo board"
+
+[dependencies]
+turna-course-core = { path = "../turna-course-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

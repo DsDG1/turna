@@ -1,0 +1,52 @@
+name: Turna GUI (Rust) Release
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'tool/gui_rs/**'
+      - '.github/workflows/gui_rs_release.yml'
+    tags:
+      - 'gui-rs-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: tool/gui_rs
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tool/gui_rs
+
+      - name: Run full workspace tests
+        run: cargo test --workspace
+
+      - name: Build single-file release executable
+        run: cargo build --release -p turna-gui
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: turna-gui-windows-x86_64
+          path: tool/gui_rs/target/release/turna-gui.exe
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/gui-rs-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: tool/gui_rs/target/release/turna-gui.exe
+          generate_release_notes: true

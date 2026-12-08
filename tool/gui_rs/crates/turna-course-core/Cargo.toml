@@ -1,0 +1,16 @@
+[package]
+name = "turna-course-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core course model, lossless JSON IO, atomic save/rollback, and validation bridge for Turna Course Editor"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tempfile.workspace = true
+chrono.workspace = true
+csv.workspace = true
+encoding_rs.workspace = true
+uuid.workspace = true

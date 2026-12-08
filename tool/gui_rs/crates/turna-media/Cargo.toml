@@ -1,0 +1,18 @@
+[package]
+name = "turna-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Finalization delivery diff & media hard gate, MiniMax TTS t2a_v2 client, and static web preview publisher"
+
+[dependencies]
+turna-course-core = { path = "../turna-course-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

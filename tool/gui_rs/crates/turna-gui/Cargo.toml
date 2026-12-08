@@ -1,0 +1,23 @@
+[package]
+name = "turna-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Rust desktop course editor for Turna (egui/eframe)"
+
+[dependencies]
+turna-course-core = { path = "../turna-course-core" }
+turna-ai = { path = "../turna-ai" }
+turna-media = { path = "../turna-media" }
+turna-git = { path = "../turna-git" }
+turna-experience = { path = "../turna-experience" }
+tokio.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+directories.workspace = true
+toml.workspace = true

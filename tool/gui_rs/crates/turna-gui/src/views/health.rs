@@ -1,0 +1,202 @@
+//! Read-only Course Health Audit & Repair Worklist panel.
+//!
+//! Mirrors `tool/gui/src/widgets/course_health_panel.py`.
+
+use egui::{RichText, ScrollArea, Ui};
+use turna_course_core::{
+    audit_course, build_repair_plan, CourseStore, HealthFinding, HealthSeverity, RepairStep,
+};
+
+use crate::theme::{BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
+use crate::views::SelectedNode;
+
+#[derive(Default)]
+pub struct HealthViewState {
+    pub findings: Vec<HealthFinding>,
+    pub repair_steps: Vec<RepairStep>,
+    pub scanned: bool,
+    pub severity_filter: Option<HealthSeverity>,
+}
+
+impl HealthViewState {
+    pub fn refresh(&mut self, store: &CourseStore) {
+        self.findings = audit_course(&store.bundle, 400);
+        self.repair_steps = build_repair_plan(&self.findings, 30);
+        self.scanned = true;
+    }
+}
+
+/// Render the embedded course health audit panel.
+/// Returns `Some(SelectedNode)` if the user clicked a finding/step to jump to that node.
+pub fn show_health_panel(
+    ui: &mut Ui,
+    store: &CourseStore,
+    state: &mut HealthViewState,
+) -> Option<SelectedNode> {
+    let mut jump: Option<SelectedNode> = None;
+
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("🩺 课程体检工作单").strong().color(BRAND_TEAL));
+        if ui.button("🔍 立即体检扫描").clicked() {
+            state.refresh(store);
+        }
+        if state.scanned {
+            let errs = state
+                .findings
+                .iter()
+                .filter(|f| f.severity == HealthSeverity::Error)
+                .count();
+            let warns = state
+                .findings
+                .iter()
+                .filter(|f| f.severity == HealthSeverity::Warning)
+                .count();
+            let infos = state
+                .findings
+                .iter()
+                .filter(|f| f.severity == HealthSeverity::Info)
+                .count();
+            ui.separator();
+            if ui
+                .selectable_label(state.severity_filter.is_none(), format!("全部 ({})", state.findings.len()))
+                .clicked()
+            {
+                state.severity_filter = None;
+            }
+            if ui
+                .selectable_label(
+                    state.severity_filter == Some(HealthSeverity::Error),
+                    RichText::new(format!("错误 ({errs})")).color(DANGER_RED),
+                )
+                .clicked()
+            {
+                state.severity_filter = Some(HealthSeverity::Error);
+            }
+            if ui
+                .selectable_label(
+                    state.severity_filter == Some(HealthSeverity::Warning),
+                    RichText::new(format!("警告 ({warns})")).color(WARN_AMBER),
+                )
+                .clicked()
+            {
+                state.severity_filter = Some(HealthSeverity::Warning);
+            }
+            if ui
+                .selectable_label(
+                    state.severity_filter == Some(HealthSeverity::Info),
+                    format!("提示 ({infos})"),
+                )
+                .clicked()
+            {
+                state.severity_filter = Some(HealthSeverity::Info);
+            }
+        }
+    });
+    ui.separator();
+
+    if !state.scanned {
+        ui.weak("只读扫描：零写盘、零 LLM。检测空课、词汇螺旋缺口、阅读空段、听力缺口、语法未覆盖、前置依赖环与词条冲突。");
+        return None;
+    }
+
+    if state.findings.is_empty() {
+        ui.colored_label(SUCCESS_GREEN, "✓ 课程体检全绿，未发现结构或资源隐患！");
+        return None;
+    }
+
+    ui.columns(2, |cols| {
+        // Left: findings list
+        cols[0].label(RichText::new("发现项 (点击定位)").strong());
+        ScrollArea::vertical()
+            .max_height(320.0)
+            .id_salt("health_findings_scroll")
+            .show(&mut cols[0], |ui| {
+                for f in &state.findings {
+                    if let Some(sev) = state.severity_filter {
+                        if f.severity != sev {
+                            continue;
+                        }
+                    }
+                    let color = match f.severity {
+                        HealthSeverity::Error => DANGER_RED,
+                        HealthSeverity::Warning => WARN_AMBER,
+                        HealthSeverity::Info => ui.visuals().text_color(),
+                    };
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(
+                                color,
+                                RichText::new(format!("[{}·{}]", f.severity.label(), f.kind_label))
+                                    .small()
+                                    .strong(),
+                            );
+                            ui.strong(&f.title);
+                        });
+                        if !f.detail.is_empty() {
+                            ui.label(RichText::new(&f.detail).small().weak());
+                        }
+                        if !f.section_id.is_empty() {
+                            if ui.small_button("📍 定位到课程树").clicked() {
+                                jump = Some(node_from_ids(&f.section_id, &f.unit_id, &f.lesson_id));
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
+            });
+
+        // Right: ordered repair worklist
+        cols[1].label(RichText::new("建议修复工作单 (结构 → 听力 → 质量 → 资源)").strong());
+        ScrollArea::vertical()
+            .max_height(320.0)
+            .id_salt("health_repair_scroll")
+            .show(&mut cols[1], |ui| {
+                if state.repair_steps.is_empty() {
+                    ui.weak("暂无需要自动排程的修复项。");
+                } else {
+                    for step in &state.repair_steps {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(BRAND_TEAL, RichText::new(&step.step_id).strong());
+                                ui.strong(&step.title);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.monospace(&step.action_id);
+                                if !step.section_id.is_empty()
+                                    && ui.small_button("前往处理 →").clicked()
+                                {
+                                    jump = Some(node_from_ids(
+                                        &step.section_id,
+                                        &step.unit_id,
+                                        &step.lesson_id,
+                                    ));
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                }
+            });
+    });
+
+    jump
+}
+
+fn node_from_ids(section_id: &str, unit_id: &str, lesson_id: &str) -> SelectedNode {
+    if !lesson_id.is_empty() && !unit_id.is_empty() {
+        SelectedNode::Lesson {
+            section_id: section_id.to_string(),
+            unit_id: unit_id.to_string(),
+            lesson_id: lesson_id.to_string(),
+        }
+    } else if !unit_id.is_empty() {
+        SelectedNode::Unit {
+            section_id: section_id.to_string(),
+            unit_id: unit_id.to_string(),
+        }
+    } else if !section_id.is_empty() {
+        SelectedNode::Section(section_id.to_string())
+    } else {
+        SelectedNode::None
+    }
+}

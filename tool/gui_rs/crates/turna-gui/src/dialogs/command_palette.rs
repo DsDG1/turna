@@ -1,0 +1,311 @@
+//! Command Palette (`Ctrl+K`) for rapid view switching, action dispatch, and node jump.
+
+use egui::{Context, Key, RichText, ScrollArea, TextEdit};
+use turna_course_core::CourseStore;
+
+use crate::theme::BRAND_TEAL;
+use crate::views::SelectedNode;
+
+#[derive(Debug, Clone)]
+pub enum PaletteAction {
+    SwitchEditor,
+    SwitchWorkshop,
+    SwitchOverview,
+    SwitchResources,
+    SwitchTeacher,
+    OpenCoursePlan,
+    OpenDeliveryCheck,
+    OpenAudioGenerator,
+    OpenWebPreview,
+    ToggleCopilot,
+    RunSoftAutopilot,
+    OpenCourseDir,
+    NewCourse,
+    SaveCourse,
+    ValidateCourse,
+    RunHealthAudit,
+    OpenSettings,
+    ToggleTheme,
+    ToggleSidebar,
+    SelectNode(SelectedNode),
+}
+
+struct PaletteItem {
+    category: &'static str,
+    title: String,
+    subtitle: String,
+    action: PaletteAction,
+}
+
+#[derive(Default)]
+pub struct CommandPaletteState {
+    pub open: bool,
+    pub query: String,
+    pub selected_idx: usize,
+    pub focus_requested: bool,
+}
+
+impl CommandPaletteState {
+    pub fn trigger_open(&mut self) {
+        self.open = true;
+        self.query.clear();
+        self.selected_idx = 0;
+        self.focus_requested = true;
+    }
+}
+
+pub fn show_command_palette(
+    ctx: &Context,
+    state: &mut CommandPaletteState,
+    store: &CourseStore,
+) -> Option<PaletteAction> {
+    if !state.open {
+        return None;
+    }
+
+    let mut items = vec![
+        PaletteItem {
+            category: "视图",
+            title: "切换到编辑视图".to_string(),
+            subtitle: "Ctrl+1".to_string(),
+            action: PaletteAction::SwitchEditor,
+        },
+        PaletteItem {
+            category: "视图",
+            title: "切换到 AI 课程工坊 (四阶段画布)".to_string(),
+            subtitle: "Ctrl+2".to_string(),
+            action: PaletteAction::SwitchWorkshop,
+        },
+        PaletteItem {
+            category: "动作",
+            title: "打开整门课程规划窗口".to_string(),
+            subtitle: "纲领导入与逐节生成".to_string(),
+            action: PaletteAction::OpenCoursePlan,
+        },
+        PaletteItem {
+            category: "发布",
+            title: "定稿与媒体硬门检查".to_string(),
+            subtitle: "同 ID Diff + 媒体清单硬门 + Markdown 报告".to_string(),
+            action: PaletteAction::OpenDeliveryCheck,
+        },
+        PaletteItem {
+            category: "媒体",
+            title: "生成听力音频 (MiniMax TTS)".to_string(),
+            subtitle: "t2a_v2 批量合成 MP3".to_string(),
+            action: PaletteAction::OpenAudioGenerator,
+        },
+        PaletteItem {
+            category: "发布",
+            title: "网页预览与 SSH 发布".to_string(),
+            subtitle: "生成静态题目审校页".to_string(),
+            action: PaletteAction::OpenWebPreview,
+        },
+        PaletteItem {
+            category: "Copilot",
+            title: "打开 / 收起右侧 Copilot 建议面板".to_string(),
+            subtitle: "Ctrl+J".to_string(),
+            action: PaletteAction::ToggleCopilot,
+        },
+        PaletteItem {
+            category: "Copilot",
+            title: "运行 Soft Autopilot 安全规范化".to_string(),
+            subtitle: "补齐缺失 ID / 修剪空白 / 引用去重".to_string(),
+            action: PaletteAction::RunSoftAutopilot,
+        },
+        PaletteItem {
+            category: "视图",
+            title: "切换到课程总览与体检".to_string(),
+            subtitle: "Ctrl+3".to_string(),
+            action: PaletteAction::SwitchOverview,
+        },
+        PaletteItem {
+            category: "视图",
+            title: "切换到语言资源库".to_string(),
+            subtitle: "Ctrl+4".to_string(),
+            action: PaletteAction::SwitchResources,
+        },
+        PaletteItem {
+            category: "视图",
+            title: "切换到教师试做模式".to_string(),
+            subtitle: "Ctrl+5".to_string(),
+            action: PaletteAction::SwitchTeacher,
+        },
+        PaletteItem {
+            category: "动作",
+            title: "打开课程目录...".to_string(),
+            subtitle: "加载本地课程".to_string(),
+            action: PaletteAction::OpenCourseDir,
+        },
+        PaletteItem {
+            category: "动作",
+            title: "新建课程目录...".to_string(),
+            subtitle: "初始化示例课程脚手架".to_string(),
+            action: PaletteAction::NewCourse,
+        },
+        PaletteItem {
+            category: "动作",
+            title: "保存课程 (含校验与回滚)".to_string(),
+            subtitle: "Ctrl+S".to_string(),
+            action: PaletteAction::SaveCourse,
+        },
+        PaletteItem {
+            category: "动作",
+            title: "运行 course_cli 校验与 Lint".to_string(),
+            subtitle: "校验当前课程".to_string(),
+            action: PaletteAction::ValidateCourse,
+        },
+        PaletteItem {
+            category: "动作",
+            title: "执行课程体检扫描".to_string(),
+            subtitle: "空课/螺旋/阅读/听力/依赖环".to_string(),
+            action: PaletteAction::RunHealthAudit,
+        },
+        PaletteItem {
+            category: "动作",
+            title: "打开偏好与设置".to_string(),
+            subtitle: "Ctrl+,".to_string(),
+            action: PaletteAction::OpenSettings,
+        },
+        PaletteItem {
+            category: "动作",
+            title: "切换深色 / 浅色主题".to_string(),
+            subtitle: "外观".to_string(),
+            action: PaletteAction::ToggleTheme,
+        },
+        PaletteItem {
+            category: "动作",
+            title: "显示 / 隐藏左侧课程树".to_string(),
+            subtitle: "Ctrl+B".to_string(),
+            action: PaletteAction::ToggleSidebar,
+        },
+    ];
+
+    if store.is_loaded() {
+        for s in &store.bundle.sections {
+            items.push(PaletteItem {
+                category: "章节",
+                title: format!("{} ({})", s.name, s.id),
+                subtitle: s.level.clone().unwrap_or_default(),
+                action: PaletteAction::SelectNode(SelectedNode::Section(s.id.clone())),
+            });
+            for u in &s.units {
+                items.push(PaletteItem {
+                    category: "单元",
+                    title: format!("{} / {}", s.name, u.name),
+                    subtitle: u.id.clone(),
+                    action: PaletteAction::SelectNode(SelectedNode::Unit {
+                        section_id: s.id.clone(),
+                        unit_id: u.id.clone(),
+                    }),
+                });
+                for l in &u.lessons {
+                    items.push(PaletteItem {
+                        category: "课时",
+                        title: format!("{} · {}", l.name, l.template_type().label()),
+                        subtitle: format!("{} / {} ({})", s.name, u.name, l.id),
+                        action: PaletteAction::SelectNode(SelectedNode::Lesson {
+                            section_id: s.id.clone(),
+                            unit_id: u.id.clone(),
+                            lesson_id: l.id.clone(),
+                        }),
+                    });
+                }
+            }
+        }
+    }
+
+    let q = state.query.trim().to_lowercase();
+    let filtered: Vec<&PaletteItem> = items
+        .iter()
+        .filter(|it| {
+            q.is_empty()
+                || it.title.to_lowercase().contains(&q)
+                || it.subtitle.to_lowercase().contains(&q)
+                || it.category.to_lowercase().contains(&q)
+        })
+        .take(50)
+        .collect();
+
+    if state.selected_idx >= filtered.len() && !filtered.is_empty() {
+        state.selected_idx = filtered.len() - 1;
+    }
+
+    let mut chosen: Option<PaletteAction> = None;
+
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        state.open = false;
+        return None;
+    }
+    if ctx.input(|i| i.key_pressed(Key::ArrowDown)) && !filtered.is_empty() {
+        state.selected_idx = (state.selected_idx + 1) % filtered.len();
+    }
+    if ctx.input(|i| i.key_pressed(Key::ArrowUp)) && !filtered.is_empty() {
+        state.selected_idx = if state.selected_idx == 0 {
+            filtered.len() - 1
+        } else {
+            state.selected_idx - 1
+        };
+    }
+    if ctx.input(|i| i.key_pressed(Key::Enter)) {
+        if let Some(it) = filtered.get(state.selected_idx) {
+            chosen = Some(it.action.clone());
+            state.open = false;
+        }
+    }
+
+    let mut open = state.open;
+    egui::Window::new("⌘ 命令面板 (Ctrl+K)")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 64.0])
+        .fixed_size([540.0, 380.0])
+        .show(ctx, |ui| {
+            let resp = ui.add(
+                TextEdit::singleline(&mut state.query)
+                    .hint_text("输入命令、视图名、章节/课时名称或 ID...")
+                    .desired_width(f32::INFINITY),
+            );
+            if state.focus_requested {
+                resp.request_focus();
+                state.focus_requested = false;
+            }
+            ui.separator();
+
+            ScrollArea::vertical()
+                .max_height(310.0)
+                .id_salt("command_palette_scroll")
+                .show(ui, |ui| {
+                    if filtered.is_empty() {
+                        ui.weak("无匹配命令或课程节点");
+                    } else {
+                        for (idx, it) in filtered.iter().enumerate() {
+                            let is_sel = idx == state.selected_idx;
+                            let resp = ui
+                                .horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("[{}]", it.category))
+                                            .small()
+                                            .color(BRAND_TEAL),
+                                    );
+                                    let btn = ui.selectable_label(is_sel, &it.title);
+                                    if !it.subtitle.is_empty() {
+                                        ui.weak(&it.subtitle);
+                                    }
+                                    btn
+                                })
+                                .inner;
+                            if resp.clicked() {
+                                chosen = Some(it.action.clone());
+                                state.open = false;
+                            }
+                        }
+                    }
+                });
+        });
+
+    if chosen.is_none() {
+        state.open = open;
+    }
+    chosen
+}

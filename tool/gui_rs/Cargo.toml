@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/turna-course-core",
+    "crates/turna-ai",
+    "crates/turna-media",
+    "crates/turna-git",
+    "crates/turna-experience",
+    "crates/turna-gui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Turna Contributors"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tempfile = "3"
+chrono = "0.4"
+csv = "1"
+encoding_rs = "0.8"
+uuid = { version = "1", features = ["v4"] }
+eframe = "0.31"
+egui = "0.31"
+egui_extras = "0.31"
+rfd = "0.15"
+directories = "6"
+toml = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+futures-util = "0.3"
+lru = "0.12"
+sha2 = "0.10"
+regex = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
