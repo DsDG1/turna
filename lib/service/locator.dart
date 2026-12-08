@@ -321,6 +321,12 @@ abstract final class LocalStateKeys {
       'remoteBackup.restoreBlockedReason';
   static const String remoteBackupNormalizationPending =
       'remoteBackup.normalizationPending';
+
+  /// Last SQLite schema version successfully opened on this device. Used only
+  /// to let [backupCourseDbBeforeMigration] skip spawning a raw sqlite3 isolate
+  /// when `-wal` is non-empty on a same-version restart (never skips on app
+  /// upgrade, downgrade, or after a remote restore).
+  static const String courseDbSchemaVersion = 'courseDb.lastSchemaVersion';
 }
 
 /// Manual track of the two-track DI bootstrap.
@@ -337,10 +343,11 @@ abstract final class LocalStateKeys {
 ///    must only exist when the database actually opened;
 ///  * `RemoteBackupService`, whose factory closes over an async-resolved
 ///    `appSupport` directory and a WebDAV client builder.
-/// Cached application documents directory resolved during [setupLocator] so
-/// other startup consumers (e.g. `LogCapture.install`) avoid redundant
-/// platform-channel round-trips.
+/// Cached application directories resolved during [setupLocator] so other
+/// startup consumers (e.g. `LogCapture.install`, `CourseContentSource`,
+/// `OfficialAnkiCompositionRoot`) avoid redundant platform-channel round-trips.
 Directory? cachedAppDocumentsDir;
+Directory? cachedAppSupportDir;
 
 Future<void> setupLocator() async {
   // Kick off independent platform-channel calls in parallel instead of
@@ -348,10 +355,9 @@ Future<void> setupLocator() async {
   final prefsFuture = StreamingSharedPreferences.instance;
   final appSupportFuture = kIsWeb ? null : getApplicationSupportDirectory();
   final appDocumentsFuture = kIsWeb ? null : getApplicationDocumentsDirectory();
-  final packageInfoFuture =
-      (!kIsWeb && !getIt.isRegistered<PackageInfo>())
-          ? PackageInfo.fromPlatform()
-          : null;
+  final packageInfoFuture = (!kIsWeb && !getIt.isRegistered<PackageInfo>())
+      ? PackageInfo.fromPlatform()
+      : null;
 
   final preferences = await prefsFuture;
   getIt.registerLazySingleton<AppPrefs>(() => AppPrefs(preferences));
@@ -393,6 +399,7 @@ Future<void> setupLocator() async {
   if (!kIsWeb) {
     appSupport = await appSupportFuture!;
     appDocuments = await appDocumentsFuture!;
+    cachedAppSupportDir = appSupport;
     cachedAppDocumentsDir = appDocuments;
     final outcome = await RestoreApplier(
       prefs: getIt<AppPrefs>(),
@@ -423,7 +430,22 @@ Future<void> setupLocator() async {
   // Open + migrate before the first frame so the registered handle is the
   // post-restore instance (a failed migrate swaps the database). Seeding and
   // scope repair wait for [ensureCourseDatabaseReady] so the splash can paint.
-  final db = await _openAndMigrateCourseDatabase(appDocuments: appDocuments);
+  final lastOpenedSchema = getIt<AppPrefs>()
+      .preferences
+      .getInt(LocalStateKeys.courseDbSchemaVersion, defaultValue: 0)
+      .getValue();
+  final allowWalHeaderFastPath = !remoteRestoreApplied &&
+      lastOpenedSchema == CourseDatabase.kSchemaVersion;
+  final db = await _openAndMigrateCourseDatabase(
+    appDocuments: appDocuments,
+    allowNonEmptyWalHeaderFastPath: allowWalHeaderFastPath,
+  );
+  if (lastOpenedSchema != CourseDatabase.kSchemaVersion) {
+    await getIt<AppPrefs>().preferences.setInt(
+          LocalStateKeys.courseDbSchemaVersion,
+          CourseDatabase.kSchemaVersion,
+        );
+  }
   getIt.registerSingleton<CourseDatabase>(db);
   getIt.registerSingleton<IAnkiUnificationStore>(AnkiUnificationDao(db));
   getIt.registerSingleton<IMistakeRepository>(MistakeRepository(db));
@@ -480,6 +502,11 @@ Future<void> setupLocator() async {
 
 CourseDbReadyGate? _courseDbReadyGate;
 CourseDatabase? _readyCourseDb;
+bool _lastCourseSeedWrote = false;
+
+/// Whether the most recent [ensureCourseDatabaseReady] run actually wrote new
+/// course content (first seed or version upgrade) rather than short-circuiting.
+bool get lastCourseSeedWrote => _lastCourseSeedWrote;
 
 /// Replaces a failed seed gate so the next [ensureCourseDatabaseReady] runs
 /// again. [seedIfNeeded] stays idempotent when the previous attempt wrote
@@ -487,6 +514,7 @@ CourseDatabase? _readyCourseDb;
 void retryCourseDatabaseReady() {
   final db = _readyCourseDb;
   if (db == null) return;
+  _lastCourseSeedWrote = false;
   _courseDbReadyGate = CourseDbReadyGate(() => _seedCourseDatabase(db));
 }
 
@@ -512,6 +540,7 @@ Future<void> ensureCourseDatabaseReady() {
 /// bridge that used to cover this platform is retired.
 Future<CourseDatabase> _openAndMigrateCourseDatabase({
   Directory? appDocuments,
+  bool allowNonEmptyWalHeaderFastPath = false,
 }) async {
   // Non-final: the backup-restore path replaces a broken database handle.
   CourseDatabase db;
@@ -532,6 +561,7 @@ Future<CourseDatabase> _openAndMigrateCourseDatabase({
   await backupCourseDbBeforeMigration(
     file,
     isolateSetup: ensureOfficialAnkiSqlite,
+    allowNonEmptyWalHeaderFastPath: allowNonEmptyWalHeaderFastPath,
   );
   // SQL runs on a dedicated background isolate so large imports (Anki deck
   // assembly, SRS migration) never occupy the UI thread — every awaited
@@ -578,7 +608,7 @@ Future<CourseDatabase> _openAndMigrateCourseDatabase({
 Future<void> _seedCourseDatabase(CourseDatabase db) async {
   try {
     await LanguageRegistry.instance.load();
-    await DatabaseSeeder(db).seedIfNeeded();
+    _lastCourseSeedWrote = await DatabaseSeeder(db).seedIfNeeded();
   } catch (e, st) {
     logger.e('Course database seed failed', error: e, stackTrace: st);
     rethrow;

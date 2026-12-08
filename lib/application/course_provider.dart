@@ -97,6 +97,7 @@ class CourseProvider extends ChangeNotifier {
   String? _selectedUnitId;
   String? _selectedLessonId;
   bool _isLoaded = false;
+  bool _fastBootPendingHydration = false;
   int _contentRevision = 0;
 
   /// The revision of builtin content applied during this app session.
@@ -334,22 +335,51 @@ class CourseProvider extends ChangeNotifier {
   /// units/lessons，[ensureSectionLoaded] 无需再走 drift 装载。
   Set<String> _v2SectionIds = <String>{};
 
-  /// v1 壳 + v2 视图壳（B6 读面分叉；flag 关时 v2 侧为空）。
+  /// v1 壳 + v2 视图壳（B6 读面分叉；flag 关时 v2 侧为空），同时返回
+  /// `sectionId -> languageCode` 映射，避免对 `sections` 表做重复全表扫描。
   ///
   /// 视图 SQL 失败时保留内置壳并记下 [officialTreeLoadError]，不把官方课
   /// 程伪装成「没有」。
-  Future<List<Section>> _shellsWithV2() async {
-    final shells = await loadSectionShells();
+  Future<({List<Section> shells, Map<String, String> languageCodes})>
+      _shellsWithV2AndLanguages() async {
     final read = _v2Read();
+    final dbFuture = _loadDbShellsAndLanguages();
     if (read == null) {
       _officialTreeLoadError = null;
-      return shells;
+      return dbFuture;
     }
+    final (dbResult, v2Shells) = await (
+      dbFuture,
+      _safeV2Shells(read),
+    ).wait;
+    if (v2Shells.isEmpty) return dbResult;
+    return (
+      shells: [...dbResult.shells, ...v2Shells],
+      languageCodes: dbResult.languageCodes,
+    );
+  }
+
+  Future<({List<Section> shells, Map<String, String> languageCodes})>
+      _loadDbShellsAndLanguages() async {
+    try {
+      return await CourseLoader.loadAllSectionShellsWithLanguages();
+    } catch (_) {
+      final shells = await loadSectionShells();
+      Map<String, String> codes;
+      try {
+        codes = await CourseLoader.sectionLanguageCodes();
+      } catch (_) {
+        codes = const {};
+      }
+      return (shells: shells, languageCodes: codes);
+    }
+  }
+
+  Future<List<Section>> _safeV2Shells(OfficialAnkiV2CourseRead read) async {
     try {
       final v2Shells = await read.sectionShells();
       _officialTreeLoadError = null;
-      if (v2Shells.isEmpty) return shells;
-      return [...shells, ...v2Shells];
+      return v2Shells;
     } catch (error, stackTrace) {
       _officialTreeLoadError = error;
       logger.w(
@@ -357,7 +387,7 @@ class CourseProvider extends ChangeNotifier {
         error: error,
         stackTrace: stackTrace,
       );
-      return shells;
+      return const [];
     }
   }
 
@@ -396,6 +426,209 @@ class CourseProvider extends ChangeNotifier {
     return OfficialAnkiV2CourseRead(catalog: catalog, viewStore: viewStore);
   }
 
+  /// Fast pre-first-frame boot from an already-seeded SQLite database.
+  ///
+  /// Loads only the active scope's section shells and the first section's L1
+  /// tree (units + lesson metadata) so [HomePage] can render directly on frame
+  /// 1 without showing [SplashPage] or a course-validation spinner. Returns
+  /// `false` (leaving [isLoaded] false) when the database has no sections for
+  /// the active scope (first install / empty DB), letting the normal splash
+  /// seeding path take over.
+  ///
+  /// Call [completeBackgroundHydration] after the first frame to hydrate the
+  /// full course catalog (card counts, Official Anki decks) and practice stores
+  /// (vocabulary, SRS, grammar, mistakes).
+  Future<bool> tryFastLoadFromDb() async {
+    if (_isLoaded) return true;
+    final repo = _repositoryOrNull();
+    if (repo == null) return false;
+
+    final (uninstalled, dbResult) = await (
+      _safeUninstalledLanguageCodes(repo),
+      _loadDbShellsAndLanguages(),
+    ).wait;
+
+    if (dbResult.shells.isEmpty) return false;
+
+    await _restoreScopeFromPrefs(uninstalled: uninstalled);
+    _sectionLanguageCodes = dbResult.languageCodes;
+
+    List<Section> rawShells = dbResult.shells;
+    Set<String>? officialActive;
+    if (_scope is OfficialAnkiCourseScope) {
+      final read = _v2Read();
+      final (v2Ids, active, v2Shells) = await (
+        _loadV2SectionIds(),
+        OfficialAnkiCourseEntry.flagsOf().allowsCourseEntry
+            ? OfficialAnkiCourseEntry.resolveActiveSectionIds()
+            : Future<Set<String>?>.value(null),
+        read == null
+            ? Future<List<Section>>.value(const [])
+            : _safeV2Shells(read),
+      ).wait;
+      _v2SectionIds = v2Ids;
+      officialActive = active;
+      if (v2Shells.isNotEmpty) {
+        rawShells = [...rawShells, ...v2Shells];
+      }
+    }
+
+    _allSections = OfficialAnkiCourseEntry.filterShells(
+      rawShells,
+      activeIds: officialActive,
+    );
+    _sections = _applyScopeFilter(_allSections);
+
+    if (_sections.isEmpty) {
+      // Builtin DB empty or scoped Official Anki deck missing — let the full
+      // startup path (seeding / fallback) handle it cleanly.
+      _allSections = const [];
+      _sectionLanguageCodes = const {};
+      _sections = const [];
+      _v2SectionIds = <String>{};
+      return false;
+    }
+
+    // Seed lightweight builtin catalog entries immediately (zero extra DB
+    // queries); full card counts and Official Anki catalog entries arrive in
+    // [completeBackgroundHydration].
+    _catalogEntries = _buildLightweightBuiltinCatalog(
+      shells: _allSections,
+      languageBySection: _sectionLanguageCodes,
+      uninstalledLanguageCodes: uninstalled,
+    );
+    _currentSectionId = _sections.first.id;
+    _selectedUnitId = null;
+    _selectedLessonId = null;
+    for (final section in _sections) {
+      _sectionLoadStates.putIfAbsent(
+        section.id,
+        () => SectionLoadState.initial,
+      );
+    }
+
+    if (_currentSectionId != null) {
+      await ensureSectionLoaded(_currentSectionId!);
+    }
+    _isLoaded = true;
+    _fastBootPendingHydration = true;
+    notifyListeners();
+    return true;
+  }
+
+  /// Finishes non-critical hydration deferred from [tryFastLoadFromDb] (or
+  /// `load(deferPracticeSync: true)`): merges Official Anki v2 shells, loads
+  /// the full course catalog (card counts, imported language names, Official
+  /// Anki decks), and hydrates practice stores (`LanguageContentStore`, SRS,
+  /// grammar, mistakes, stats).
+  Future<void> completeBackgroundHydration() async {
+    if (_fastBootPendingHydration) {
+      _fastBootPendingHydration = false;
+      try {
+        final read = _v2Read();
+        if (read != null) {
+          final (v2Ids, active, v2Shells) = await (
+            _loadV2SectionIds(),
+            OfficialAnkiCourseEntry.flagsOf().allowsCourseEntry
+                ? OfficialAnkiCourseEntry.resolveActiveSectionIds()
+                : Future<Set<String>?>.value(null),
+            _safeV2Shells(read),
+          ).wait;
+          _v2SectionIds = v2Ids;
+          if (v2Shells.isNotEmpty) {
+            final loadedById = {
+              for (final s in _allSections)
+                if (_loadedSectionIds.contains(s.id)) s.id: s,
+            };
+            final existingIds = {for (final s in _allSections) s.id};
+            final mergedRaw = <Section>[
+              ..._allSections,
+              for (final s in v2Shells)
+                if (!existingIds.contains(s.id)) s,
+            ];
+            final filtered = OfficialAnkiCourseEntry.filterShells(
+              mergedRaw,
+              activeIds: active,
+            );
+            _allSections = [
+              for (final s in filtered) loadedById[s.id] ?? s,
+            ];
+            _sections = _applyScopeFilter(_allSections);
+          }
+        }
+        await _reloadCatalog(
+          shells: _allSections,
+          languageBySection: _sectionLanguageCodes,
+        );
+        notifyListeners();
+      } catch (e, st) {
+        logger.w(
+          'CourseProvider.completeBackgroundHydration catalog refresh failed',
+          error: e,
+          stackTrace: st,
+        );
+      }
+    }
+    await _syncPracticeLanguage();
+  }
+
+  /// Reloads the visible course tree and bumps [contentRevision] after a
+  /// background startup seed actually wrote updated content (e.g., following
+  /// an app upgrade). Serialized with scope switches.
+  Future<void> handleBackgroundReseed() {
+    final run = _scopeSwitchChain.then((_) async {
+      await Future.wait(_sectionLoadFutures.values.toList());
+      for (final lang in LanguageRegistry.instance.languages) {
+        LanguageContentStore.drop(lang.code);
+      }
+      await reloadCourse();
+      _contentRevision++;
+      notifyListeners();
+    });
+    _scopeSwitchChain = run.then<void>((_) {}, onError: (Object _) {});
+    return run;
+  }
+
+  List<CourseCatalogEntry> _buildLightweightBuiltinCatalog({
+    required List<Section> shells,
+    required Map<String, String> languageBySection,
+    required Set<String> uninstalledLanguageCodes,
+  }) {
+    final codesFromDb = <String>{};
+    for (final section in shells) {
+      if (_isAnyAnkiSection(section)) continue;
+      final code =
+          CourseCatalog.builtinLanguageOf(section.id, languageBySection);
+      if (code != null) codesFromDb.add(code);
+    }
+    final builtinCodes = <String>[
+      for (final language in LanguageRegistry.instance.languages)
+        if (codesFromDb.contains(language.code) &&
+            !uninstalledLanguageCodes.contains(language.code))
+          language.code,
+      for (final code in codesFromDb)
+        if (!LanguageRegistry.instance.languages.any((l) => l.code == code) &&
+            !uninstalledLanguageCodes.contains(code))
+          code,
+    ];
+    return List.unmodifiable([
+      for (final code in builtinCodes)
+        CourseCatalogEntry(
+          scope: BuiltinCourseScope(code),
+          displayName:
+              ImportedLanguageRegistry.instance.displayNameOrNull(code) ??
+                  LanguageRegistry.instance.displayName(code),
+          isBuiltin: true,
+          sectionCount: shells
+              .where((s) =>
+                  !_isAnyAnkiSection(s) &&
+                  CourseCatalog.builtinLanguageOf(s.id, languageBySection) ==
+                      code)
+              .length,
+        ),
+    ]);
+  }
+
   /// Load the course shells from the index and pre-load the first
   /// section's body so the course tree has something to show immediately.
   ///
@@ -404,29 +637,41 @@ class CourseProvider extends ChangeNotifier {
   /// (e.g. switching away from the Learn tab and back via [AnimatedSwitcher])
   /// reset [_sections] back to shells while [_loadedSectionIds] still
   /// claimed they were populated — the user saw a blank Course Tree.
-  Future<void> load() async {
+  ///
+  /// Pass [deferPracticeSync] = true on cold startup when the caller will
+  /// invoke [completeBackgroundHydration] right after the home page mounts so
+  /// splash never waits on vocabulary/SRS hydration.
+  Future<void> load({bool deferPracticeSync = false}) async {
     if (_isLoaded) {
       logger.i('CourseProvider.load: already loaded, skipping re-entry');
       return;
     }
     logger.i('CourseProvider.load: first load, fetching from DB');
-    await _restoreScopeFromPrefs();
-    _v2SectionIds = await _loadV2SectionIds();
-    Set<String>? officialActive;
-    if (OfficialAnkiCourseEntry.flagsOf().allowsCourseEntry) {
-      officialActive = await OfficialAnkiCourseEntry.resolveActiveSectionIds();
-    }
-    final rawShells = await _shellsWithV2();
+    final repo = _repositoryOrNull();
+    final (uninstalled, v2Ids, officialActive, shellsAndLangs) = await (
+      repo == null
+          ? Future<Set<String>>.value(const <String>{})
+          : _safeUninstalledLanguageCodes(repo),
+      _loadV2SectionIds(),
+      OfficialAnkiCourseEntry.flagsOf().allowsCourseEntry
+          ? OfficialAnkiCourseEntry.resolveActiveSectionIds()
+          : Future<Set<String>?>.value(null),
+      _shellsWithV2AndLanguages(),
+    ).wait;
+
+    await _restoreScopeFromPrefs(uninstalled: uninstalled);
+    _v2SectionIds = v2Ids;
+    final rawShells = shellsAndLangs.shells;
+    _sectionLanguageCodes = shellsAndLangs.languageCodes;
     _allSections = OfficialAnkiCourseEntry.filterShells(
       rawShells,
       activeIds: officialActive,
     );
-    try {
-      _sectionLanguageCodes = await CourseLoader.sectionLanguageCodes();
-    } catch (_) {
-      _sectionLanguageCodes = const {};
-    }
-    await _reloadCatalog(shells: _allSections);
+    await _reloadCatalog(
+      shells: _allSections,
+      uninstalled: uninstalled,
+      languageBySection: _sectionLanguageCodes,
+    );
     _sections = _applyScopeFilter(_allSections);
     if (_scope case BuiltinCourseScope() when _sections.isEmpty) {
       // No builtin content (data wipe): keep the builtin scope with an
@@ -447,7 +692,11 @@ class CourseProvider extends ChangeNotifier {
         rawShells,
         activeIds: ownedIds,
       );
-      await _reloadCatalog(shells: _allSections);
+      await _reloadCatalog(
+        shells: _allSections,
+        uninstalled: uninstalled,
+        languageBySection: _sectionLanguageCodes,
+      );
       _sections = _applyScopeFilter(_allSections);
     } else if (_sections.isEmpty) {
       // The scoped source was uninstalled — fall back to the built-in
@@ -463,13 +712,21 @@ class CourseProvider extends ChangeNotifier {
     _currentSectionId = _sections.isNotEmpty ? _sections.first.id : null;
     _selectedUnitId = null;
     _selectedLessonId = null;
-    _isLoaded = true;
     for (final section in _sections) {
       _sectionLoadStates.putIfAbsent(
         section.id,
         () => SectionLoadState.initial,
       );
     }
+    if (deferPracticeSync) {
+      if (_currentSectionId != null) {
+        await ensureSectionLoaded(_currentSectionId!);
+      }
+      _isLoaded = true;
+      notifyListeners();
+      return;
+    }
+    _isLoaded = true;
     notifyListeners();
     await _syncPracticeLanguage();
     if (_currentSectionId != null) {
@@ -609,6 +866,7 @@ class CourseProvider extends ChangeNotifier {
     // in [allSections] / [catalogEntries].
     CourseLoader.invalidateCaches();
     _isLoaded = false;
+    _fastBootPendingHydration = false;
     _sections = const [];
     _allSections = const [];
     _currentSectionId = null;
@@ -951,30 +1209,54 @@ class CourseProvider extends ChangeNotifier {
         OfficialAnkiCourseEntry.isOfficialSectionId(s.id);
   }
 
-  /// Marker codes + content counts for [CourseCatalog.load]; empty when the
-  /// DB is not reachable (tests without a DB).
-  Future<(Set<String>, Map<String, int>)> _uninstalledAndCardCounts() async {
-    final repo = _repositoryOrNull();
-    if (repo == null) return (const <String>{}, const <String, int>{});
-    return (
-      await repo.uninstalledLanguageCodes(),
-      await repo.builtinCardCounts(),
-    );
+  Future<Set<String>> _safeUninstalledLanguageCodes(
+    ICourseRepository repo,
+  ) async {
+    try {
+      return await repo.uninstalledLanguageCodes();
+    } catch (error) {
+      logger.w('CourseProvider: uninstall-marker check failed: $error');
+      return const <String>{};
+    }
   }
 
-  Future<void> _reloadCatalog({List<Section>? shells}) async {
+  /// Marker codes + content counts for [CourseCatalog.load]; empty when the
+  /// DB is not reachable (tests without a DB).
+  Future<(Set<String>, Map<String, int>)> _uninstalledAndCardCounts({
+    Set<String>? knownUninstalled,
+  }) async {
+    final repo = _repositoryOrNull();
+    if (repo == null) return (const <String>{}, const <String, int>{});
+    if (knownUninstalled != null) {
+      return (knownUninstalled, await repo.builtinCardCounts());
+    }
+    return (
+      repo.uninstalledLanguageCodes(),
+      repo.builtinCardCounts(),
+    ).wait;
+  }
+
+  Future<void> _reloadCatalog({
+    List<Section>? shells,
+    Set<String>? uninstalled,
+    Map<String, String>? languageBySection,
+  }) async {
     final repo = _repositoryOrNull();
     final viewStore = _v2ViewStoreOrNull();
-    final (uninstalled, cardCounts) = await _uninstalledAndCardCounts();
+    final (resolvedUninstalled, cardCounts) = await _uninstalledAndCardCounts(
+      knownUninstalled: uninstalled,
+    );
     final entries = await CourseCatalog.load(
       shells: shells ?? _allSections,
+      languageBySection: languageBySection ??
+          (_sectionLanguageCodes.isNotEmpty ? _sectionLanguageCodes : null),
       courseRepository: repo,
       v2ViewStore: viewStore,
-      uninstalledLanguageCodes: uninstalled,
+      uninstalledLanguageCodes: resolvedUninstalled,
       builtinCardCounts: cardCounts,
     );
     _restorableLanguages = List.unmodifiable([
-      for (final code in uninstalled)
+      for (final code in resolvedUninstalled)
         (
           code: code,
           displayName:
@@ -1017,7 +1299,7 @@ class CourseProvider extends ChangeNotifier {
     _catalogEntries = List.unmodifiable(ordered);
   }
 
-  Future<void> _restoreScopeFromPrefs() async {
+  Future<void> _restoreScopeFromPrefs({Set<String>? uninstalled}) async {
     final prefs = _appPrefs;
     if (prefs == null) return;
     final raw = prefs.courseScope.getValue();
@@ -1030,11 +1312,16 @@ class CourseProvider extends ChangeNotifier {
       // tab permanently empty, so fall back to an installed builtin course.
       if (decoded is BuiltinCourseScope) {
         try {
-          final repo = _repositoryOrNull();
-          final uninstalled = repo == null
-              ? const <String>{}
-              : await repo.uninstalledLanguageCodes();
-          if (uninstalled
+          final Set<String> resolvedUninstalled;
+          if (uninstalled != null) {
+            resolvedUninstalled = uninstalled;
+          } else {
+            final repo = _repositoryOrNull();
+            resolvedUninstalled = repo == null
+                ? const <String>{}
+                : await repo.uninstalledLanguageCodes();
+          }
+          if (resolvedUninstalled
               .contains(LanguageCodes.canonicalize(decoded.languageCode))) {
             logger
                 .w('CourseProvider: persisted scope "$decoded" is uninstalled; '

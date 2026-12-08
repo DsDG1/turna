@@ -30,10 +30,14 @@ import 'package:turna/application/review/review_lesson_sampler.dart';
 import 'package:turna/application/lesson_srs_undo_log.dart';
 import 'package:turna/application/srs_provider.dart';
 import 'package:turna/domain/review/review_grade.dart';
+import 'package:turna/application/language_registry.dart';
 import 'package:turna/courses/course_loader.dart';
+import 'package:turna/courses/languages/language_content_store.dart';
+import 'package:turna/domain/course/course_scope.dart';
 import 'package:turna/domain/course/interaction.dart';
 import 'package:turna/domain/course/guide_page.dart';
 import 'package:turna/domain/course/interaction_state.dart';
+import 'package:turna/domain/course/language_codes.dart';
 import 'package:turna/domain/course/lesson.dart';
 import 'package:turna/domain/course/lesson_segment.dart';
 import 'package:turna/domain/course/lesson_word_link.dart';
@@ -412,6 +416,32 @@ class LessonViewModel extends ChangeNotifier {
   /// (see [_targetedSubLessonSession]). Returns `true` if the lesson was
   /// found and loaded.
   Future<bool> loadLesson(String lessonId, {String? subLessonId}) async {
+    // Fast-boot hydrates vocabulary/SRS/mistakes in the background right after
+    // HomePage paints. Coalesce onto those already-in-flight futures if the
+    // learner taps a lesson within the first few milliseconds of launch; once
+    // hydrated, all checks below short-circuit synchronously.
+    if (CourseLoader.databaseOrNull() != null) {
+      final activeCode = switch (_courseProvider.scope) {
+        BuiltinCourseScope(languageCode: final code) =>
+          LanguageCodes.canonicalize(code),
+        _ => LanguageRegistry.instance.defaultCode,
+      };
+      final needsContent = !LanguageContentStore.of(activeCode).isLoaded ||
+          LanguageContentStore.activeCode != activeCode;
+      final needsSrs = !_srsProvider.isLoaded;
+      final needsGrammar = !_grammarReviewProvider.isLoaded;
+      if (needsContent || needsSrs || needsGrammar) {
+        await Future.wait([
+          if (needsContent) LanguageContentStore.activate(activeCode),
+          if (needsSrs) _srsProvider.ensureLoaded(),
+          if (needsGrammar) _grammarReviewProvider.ensureLoaded(),
+          _mistakeProvider.ensureLoaded(),
+        ]);
+      } else {
+        await _mistakeProvider.ensureLoaded();
+      }
+    }
+
     Lesson? lesson = _courseProvider.findLessonById(lessonId);
     if (lesson != null && !_lessonHasBody(lesson)) {
       lesson = null;

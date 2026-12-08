@@ -47,6 +47,14 @@ class CourseRepository implements ICourseRepository {
   /// deterministic when sort orders collide across writers.
   @override
   Future<List<Section>> sectionShells({String? languageCode}) async {
+    final result = await sectionShellsWithLanguages(languageCode: languageCode);
+    return result.shells;
+  }
+
+  /// Single-query variant returning both section shells and their canonical
+  /// `sectionId -> languageCode` map so callers don't scan `sections` twice.
+  Future<({List<Section> shells, Map<String, String> languageCodes})>
+      sectionShellsWithLanguages({String? languageCode}) async {
     final query = database.select(database.sections);
     if (languageCode != null) {
       query.where(
@@ -58,17 +66,20 @@ class CourseRepository implements ICourseRepository {
       (t) => OrderingTerm(expression: t.id),
     ]);
     final rows = await query.get();
-    return [
-      for (final r in rows)
-        Section(
-          id: r.id,
-          name: r.name,
-          description: r.description,
-          level: r.level.isEmpty ? null : r.level,
-          prerequisiteSectionIds: _decodeStringList(r.prerequisiteSectionIds),
-          units: const <Unit>[],
-        ),
-    ];
+    final shells = <Section>[];
+    final languageCodes = <String, String>{};
+    for (final r in rows) {
+      shells.add(Section(
+        id: r.id,
+        name: r.name,
+        description: r.description,
+        level: r.level.isEmpty ? null : r.level,
+        prerequisiteSectionIds: _decodeStringList(r.prerequisiteSectionIds),
+        units: const <Unit>[],
+      ));
+      languageCodes[r.id] = LanguageCodes.canonicalize(r.languageCode);
+    }
+    return (shells: shells, languageCodes: languageCodes);
   }
 
   /// Full vocabulary list.
@@ -562,8 +573,9 @@ class CourseRepository implements ICourseRepository {
         if (lessonIds.isNotEmpty) {
           const chunkSize = 500;
           for (var i = 0; i < lessonIds.length; i += chunkSize) {
-            final end =
-                i + chunkSize > lessonIds.length ? lessonIds.length : i + chunkSize;
+            final end = i + chunkSize > lessonIds.length
+                ? lessonIds.length
+                : i + chunkSize;
             final chunk = lessonIds.sublist(i, end);
             await (database.delete(database.lessonContents)
                   ..where((t) => t.lessonId.isIn(chunk)))
@@ -1041,7 +1053,8 @@ class CourseRepository implements ICourseRepository {
     }
 
     final secHit = await (database.select(database.sections)
-          ..where((t) => t.id.equals(section.id) & t.languageCode.isNotValue(code))
+          ..where(
+              (t) => t.id.equals(section.id) & t.languageCode.isNotValue(code))
           ..limit(1))
         .getSingleOrNull();
     if (secHit != null) {

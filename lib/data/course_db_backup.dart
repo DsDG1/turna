@@ -33,9 +33,14 @@ import 'package:turna/data/course_database.dart';
 /// 60..63). Returns `null` when the file is too small, lacks the SQLite magic
 /// header, or has a non-empty `-wal` sidecar (which might hold an uncheckpointed
 /// `user_version` update) so the caller falls back to opening SQLite.
-Future<int?> _tryReadHeaderUserVersion(File dbFile) async {
-  final wal = File('${dbFile.path}-wal');
-  if (await wal.exists() && await wal.length() > 0) return null;
+Future<int?> _tryReadHeaderUserVersion(
+  File dbFile, {
+  bool allowNonEmptyWal = false,
+}) async {
+  if (!allowNonEmptyWal) {
+    final wal = File('${dbFile.path}-wal');
+    if (await wal.exists() && await wal.length() > 0) return null;
+  }
   final raf = await dbFile.open();
   try {
     final header = await raf.read(64);
@@ -55,14 +60,24 @@ Future<int?> _tryReadHeaderUserVersion(File dbFile) async {
 Future<File?> backupCourseDbBeforeMigration(
   File dbFile, {
   void Function()? isolateSetup,
+  bool allowNonEmptyWalHeaderFastPath = false,
 }) async {
   try {
     if (!await dbFile.exists()) return null;
-    // Fast path: when no WAL frames are pending, read the 4-byte user_version
-    // directly from the SQLite header instead of opening sqlite3 on startup.
-    final headerVersion = await _tryReadHeaderUserVersion(dbFile);
+    // Fast path: read the 4-byte user_version directly from the SQLite header
+    // instead of spawning an isolate and opening sqlite3 on startup. When
+    // [allowNonEmptyWalHeaderFastPath] is true (the caller verified the last
+    // opened app schema version already equals [CourseDatabase.kSchemaVersion]
+    // and no remote restore was applied), a non-empty `-wal` from a normal
+    // unclean shutdown cannot indicate a pending schema migration, so we avoid
+    // a redundant isolate + WAL replay before Drift opens the DB.
+    final headerVersion = await _tryReadHeaderUserVersion(
+      dbFile,
+      allowNonEmptyWal: allowNonEmptyWalHeaderFastPath,
+    );
     if (headerVersion != null &&
-        (headerVersion <= 0 || headerVersion == CourseDatabase.kSchemaVersion)) {
+        (headerVersion <= 0 ||
+            headerVersion == CourseDatabase.kSchemaVersion)) {
       return null;
     }
 

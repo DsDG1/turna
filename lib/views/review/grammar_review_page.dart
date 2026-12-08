@@ -19,7 +19,8 @@ import 'package:turna/core/spacing.dart';
 import 'package:turna/core/text_styles.dart';
 import 'package:turna/core/theme.dart';
 import 'package:turna/core/turna_icon_id.dart';
-import 'package:turna/courses/languages/grammar_points.dart';
+import 'package:turna/courses/course_loader.dart';
+import 'package:turna/courses/languages/language_content_store.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/domain/course/grammar_point.dart';
 import 'package:turna/domain/course/interaction.dart';
@@ -68,6 +69,22 @@ class _GrammarReviewPageState extends State<GrammarReviewPage> {
   void initState() {
     super.initState();
     _loadQueue();
+    final grammar = context.read<GrammarReviewProvider>();
+    if (CourseLoader.databaseOrNull() != null &&
+        (!grammar.isLoaded || !LanguageContentStore.active.isLoaded)) {
+      unawaited(() async {
+        try {
+          await Future.wait([
+            if (!grammar.isLoaded) grammar.ensureLoaded(),
+            if (!LanguageContentStore.active.isLoaded)
+              LanguageContentStore.activate(LanguageContentStore.activeCode),
+          ]);
+        } catch (_) {
+          // Best-effort hydration.
+        }
+        if (mounted) _loadQueue();
+      }());
+    }
   }
 
   void _loadQueue() {
@@ -107,9 +124,8 @@ class _GrammarReviewPageState extends State<GrammarReviewPage> {
       _showExplanation = true;
       final point = _currentPoint;
       final items = _practiceFor(point);
-      _phase = items.isEmpty
-          ? _GrammarCardPhase.rate
-          : _GrammarCardPhase.practice;
+      _phase =
+          items.isEmpty ? _GrammarCardPhase.rate : _GrammarCardPhase.practice;
       _practiceIndex = 0;
       _practiceSubmitted = false;
       _practiceCorrect = null;
@@ -180,12 +196,12 @@ class _GrammarReviewPageState extends State<GrammarReviewPage> {
     // Record study activity for statistics dashboard
     try {
       await context.read<StudyStatsProvider>().recordActivity(
-        type: StudyActivityType.grammarReview,
-        xpEarned: xp,
-        durationSeconds: 0,
-        correctCount: reviewedCount,
-        incorrectCount: 0,
-      );
+            type: StudyActivityType.grammarReview,
+            xpEarned: xp,
+            durationSeconds: 0,
+            correctCount: reviewedCount,
+            incorrectCount: 0,
+          );
     } catch (e) {
       logger.w('Error recording grammar study stats: $e');
     }
@@ -260,9 +276,9 @@ class _GrammarReviewPageState extends State<GrammarReviewPage> {
     var ok = false;
     try {
       ok = await context.read<GrammarReviewProvider>().rollbackGrammarPoint(
-        previous.wordId,
-        previous,
-      );
+            previous.wordId,
+            previous,
+          );
       if (!ok && mounted) {
         TurnaSnackBar.show(context, AppStrings.grammarRateFailed);
       }
@@ -359,23 +375,23 @@ class _GrammarReviewPageState extends State<GrammarReviewPage> {
           ),
           child:
               _phase == _GrammarCardPhase.practice && practiceItems.isNotEmpty
-              ? _PracticePanel(
-                  interaction: practiceItems[_practiceIndex],
-                  renderers: _renderers,
-                  submitted: _practiceSubmitted,
-                  correct: _practiceCorrect,
-                  onSubmit: _onPracticeSubmit,
-                  progressLabel: AppStrings.reviewGrammarPracticeLabel(
-                    _practiceIndex + 1,
-                    practiceItems.length,
-                  ),
-                )
-              : _GrammarCard(
-                  word: item,
-                  point: point,
-                  showExplanation: _showExplanation,
-                  onFlip: _onRevealExplanation,
-                ),
+                  ? _PracticePanel(
+                      interaction: practiceItems[_practiceIndex],
+                      renderers: _renderers,
+                      submitted: _practiceSubmitted,
+                      correct: _practiceCorrect,
+                      onSubmit: _onPracticeSubmit,
+                      progressLabel: AppStrings.reviewGrammarPracticeLabel(
+                        _practiceIndex + 1,
+                        practiceItems.length,
+                      ),
+                    )
+                  : _GrammarCard(
+                      word: item,
+                      point: point,
+                      showExplanation: _showExplanation,
+                      onFlip: _onRevealExplanation,
+                    ),
         ),
       ),
       bottomNavigationBar: SessionActionBand(
@@ -389,9 +405,9 @@ class _GrammarReviewPageState extends State<GrammarReviewPage> {
   Widget _buildPhaseAction(List<Interaction> practiceItems) {
     if (_phase == _GrammarCardPhase.rate) {
       final passDays = context.read<GrammarReviewProvider>().previewOutcomeDays(
-        _queue[_currentIndex],
-        ReviewOutcome.pass,
-      );
+            _queue[_currentIndex],
+            ReviewOutcome.pass,
+          );
       return SessionRatingBand(
         above: Text(
           AppStrings.reviewGrammarDoYouUnderstand,
@@ -408,9 +424,8 @@ class _GrammarReviewPageState extends State<GrammarReviewPage> {
           SessionRatingAction(
             label: AppStrings.reviewKnowIt,
             tone: SessionRatingTone.primary,
-            interval: passDays > 0
-                ? AppStrings.reviewIntervalDays(passDays)
-                : null,
+            interval:
+                passDays > 0 ? AppStrings.reviewIntervalDays(passDays) : null,
             onPressed: () => unawaited(_onRate(ReviewGrade.known)),
           ),
         ],

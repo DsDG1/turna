@@ -13,6 +13,7 @@ import 'package:turna/courses/course_json_parser.dart';
 import 'package:turna/courses/course_validator.dart';
 import 'package:turna/domain/course/language_codes.dart';
 import 'package:turna/domain/course/section.dart';
+import 'package:turna/service/locator.dart' show cachedAppDocumentsDir;
 
 /// The index and expression versions used by the existing reseed key.
 typedef CourseContentVersion = ({int index, int expressions});
@@ -120,6 +121,94 @@ class CourseContentSource {
   Future<CourseContentVersion> versionFor(String languageCode) async {
     final (_, content) = await _contentFor(languageCode);
     return content.version;
+  }
+
+  /// Lightweight metadata-only peek (`index.json` + optional `expressions.json`)
+  /// for startup version checks. Unlike [readerFor] / [versionFor], this does
+  /// **not** read every section file or run full [validateCourse] on a
+  /// downloaded update directory — callers that only need to verify whether
+  /// SQLite already holds the latest version avoid re-validating the whole
+  /// course on every launch. When a reseed is actually required, callers fall
+  /// through to [readerFor] which runs full validation with bundled fallback.
+  Future<
+      ({
+        CourseContentVersion version,
+        String indexRaw,
+        String? expressionsRaw
+      })?> peekMetadata(String languageCode) async {
+    final registry = LanguageRegistry.instance;
+    if (!registry.isLoaded) await registry.load(bundle: _bundle);
+    final code = LanguageCodes.canonicalize(languageCode);
+    if (!registry.languages.any((language) => language.code == code)) {
+      return null;
+    }
+    final baseDir = registry.byCode(code).assetBaseDir;
+    final cached = _selections[(code, baseDir)];
+    if (cached != null) {
+      try {
+        final snapshot = await cached;
+        return (
+          version: snapshot.version,
+          indexRaw: snapshot.files['index.json']!,
+          expressionsRaw: snapshot.files['expressions.json'],
+        );
+      } catch (_) {
+        // Fall through to fresh metadata peek.
+      }
+    }
+
+    _ContentSnapshot? bundled;
+    try {
+      bundled = await _readMetadata(
+        (path) => _bundle.loadString('$baseDir/$path'),
+        code,
+        downloaded: false,
+      );
+    } catch (_) {
+      bundled = null;
+    }
+
+    try {
+      final root = await _updatesDirectory();
+      if (root != null && RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(code)) {
+        final directory = Directory(p.join(root.path, code));
+        if (await directory.exists()) {
+          final resolvedRoot = await directory.resolveSymbolicLinks();
+          Future<String> read(String path) async {
+            validateRelativePath(path);
+            final file = File(p.joinAll([directory.path, ...path.split('/')]));
+            final resolvedFile = await file.resolveSymbolicLinks();
+            if (!p.isWithin(resolvedRoot, resolvedFile)) {
+              throw const FormatException(
+                'Course JSON escapes update directory',
+              );
+            }
+            return file.readAsString();
+          }
+
+          final update = await _readMetadata(read, code, downloaded: true);
+          if (bundled == null ||
+              compareVersions(update.version, bundled.version) > 0) {
+            return (
+              version: update.version,
+              indexRaw: update.files['index.json']!,
+              expressionsRaw: update.files['expressions.json'],
+            );
+          }
+        }
+      }
+    } catch (_) {
+      // Unusable downloaded metadata falls back to bundled assets.
+    }
+
+    if (bundled != null) {
+      return (
+        version: bundled.version,
+        indexRaw: bundled.files['index.json']!,
+        expressionsRaw: bundled.files['expressions.json'],
+      );
+    }
+    return null;
   }
 
   /// Drops source selections after a complete update is installed or removed.
@@ -346,7 +435,8 @@ class CourseContentSource {
   }
 
   static Future<Directory?> _defaultUpdatesDirectory() async {
-    final documents = await getApplicationDocumentsDirectory();
+    final documents =
+        cachedAppDocumentsDir ?? await getApplicationDocumentsDirectory();
     return Directory(p.join(documents.path, 'content_updates'));
   }
 }

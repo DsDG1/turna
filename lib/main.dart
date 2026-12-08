@@ -65,7 +65,10 @@ Future<void> main() async {
   // Run independent pre-first-frame tasks concurrently:
   // 1) Local transparency log capture (reuses cached appDocuments dir);
   // 2) User AI prompt overrides (read synchronously on first request);
-  // 3) Portrait orientation lock before splash paints.
+  // 3) Portrait orientation lock before first frame paints;
+  // 4) Fast-path DB read of section shells + Section 1 L1 tree so already-
+  //    seeded installs open directly onto HomeRoute without showing SplashPage
+  //    or a course-validation spinner. Fresh/empty DBs fall back to SplashRoute.
   await Future.wait([
     LogCapture.instance.install(documentsDir: cachedAppDocumentsDir),
     AiPromptOverridesStore.resolve().load(),
@@ -74,14 +77,9 @@ Future<void> main() async {
           ? []
           : [DeviceOrientation.portraitUp],
     ),
+    tryFastBootCourse(),
   ]);
 
-  // Kick off the course load on the first frame instead of blocking before
-  // runApp. CourseTree renders its own loading indicator until the shells
-  // arrive, so the app paints immediately rather than showing a blank screen
-  // during the (cold) DB read. CourseProvider.load() is idempotent, so the
-  // CourseTree's defensive ensureSectionLoaded can never double-load or reset
-  // shells back to their initial state.
   runApp(const TurnaApp());
 
   WidgetsBinding.instance.addPostFrameCallback((_) {

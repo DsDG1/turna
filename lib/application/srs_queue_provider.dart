@@ -204,6 +204,9 @@ abstract class SrsQueueProvider extends ChangeNotifier {
   DateTime? _cachedDueValidUntil;
   bool _loaded = false;
 
+  /// Whether [ensureLoaded] has completed for the current language filter.
+  bool get isLoaded => _loaded;
+
   /// Monotonic token bumped by [setLanguageFilter] and [reloadFromStorage].
   /// A hydration run or in-flight grade started under an older token discards
   /// its result — a slow load for language A must not merge into the cache

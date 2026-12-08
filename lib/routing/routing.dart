@@ -29,11 +29,13 @@ class AppRouter extends RootStackRouter {
 
   @override
   List<AutoRoute> get routes => [
-        AutoRoute(page: SplashRoute.page, initial: true),
-        // CourseReadyGuard: redirect to splash when shells are not loaded yet.
-        // Splash itself has no guard. Phase 22 can attach the same guard to
-        // dictionary / deep-link routes.
-        AutoRoute(page: HomeRoute.page, guards: [_courseReadyGuard]),
+        // HomeRoute is initial so already-seeded installs open directly into
+        // the course tree on frame 1 (zero splash / validation spinner). On a
+        // fresh/empty DB (isLoaded == false), CourseReadyGuard redirects to
+        // SplashRoute for one-time initial seeding.
+        AutoRoute(
+            page: HomeRoute.page, initial: true, guards: [_courseReadyGuard]),
+        AutoRoute(page: SplashRoute.page),
         AutoRoute(page: NewLessonRoute.page),
         AutoRoute(page: AiHintChatRoute.page),
         AutoRoute(page: AiTutorChatRoute.page),

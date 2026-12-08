@@ -148,7 +148,6 @@ class DatabaseSeeder {
     _contentReaders.clear();
     final languages = LanguageRegistry.instance.languages;
     var wrote = false;
-    CourseLoader.invalidateCaches();
     for (final language in languages) {
       try {
         wrote = await _seedLanguageIfNeeded(language) || wrote;
@@ -165,7 +164,9 @@ class DatabaseSeeder {
         );
       }
     }
-    CourseLoader.invalidateCaches();
+    if (wrote) {
+      CourseLoader.invalidateCaches();
+    }
     return wrote;
   }
 
@@ -256,9 +257,51 @@ class DatabaseSeeder {
   Future<bool> _seedLanguageIfNeeded(LanguageDescriptor language) async {
     // Perform read-only version checks and asset I/O outside a write
     // transaction so we never hold a SQLite write lock during asset reads.
-    final uninstalled = await _readMeta(metaUninstalledFor(language.code));
-    if (uninstalled != null) {
-      return false;
+    //
+    // Fast-path for bundled/OTA sources: peek only `index.json` +
+    // `expressions.json` concurrently with the DB version/existence checks.
+    // When SQLite already matches the winning version, skip full OTA graph
+    // validation completely; only fall through to [readerFor] when a reseed
+    // is actually needed.
+    if (source == null) {
+      final (uninstalled, storedMeta, legacyMeta, existingSections, peeked) =
+          await (
+        _readMeta(metaUninstalledFor(language.code)),
+        _readMeta(metaContentVersionFor(language.code)),
+        language.code == LanguageCodes.turkish
+            ? _readMeta(metaContentVersion)
+            : Future<String?>.value(null),
+        (db.select(db.sections)
+              ..where((t) => t.languageCode.equals(language.code))
+              ..limit(1))
+            .get(),
+        contentSource.peekMetadata(language.code),
+      ).wait;
+      if (uninstalled != null) {
+        return false;
+      }
+      if (peeked != null && existingSections.isNotEmpty) {
+        final peekVersion =
+            '${peeked.version.index}+${peeked.version.expressions}';
+        var storedVersion = storedMeta;
+        if (language.code == LanguageCodes.turkish) {
+          if (storedVersion == null) {
+            storedVersion = legacyMeta;
+          } else if (legacyMeta != null &&
+              legacyMeta != storedVersion &&
+              legacyMeta != peekVersion) {
+            storedVersion = legacyMeta;
+          }
+        }
+        if (storedVersion == peekVersion) {
+          return false;
+        }
+      }
+    } else {
+      final uninstalled = await _readMeta(metaUninstalledFor(language.code));
+      if (uninstalled != null) {
+        return false;
+      }
     }
     final (indexRaw, expressionsRaw) = await (
       _tryLoadAsset(CourseLoader.indexAssetFor(language.code)),
