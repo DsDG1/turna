@@ -1,15 +1,16 @@
 //! Resource exchange: CSV import/export for all 3 tables, duplicate/conflict detection,
 //! and unified JSON Resource Pack export/import.
 //!
-//! Mirrors `tool/gui/src/backend/course_exchange.py`.
+//! Mirrors `tool/gui/src/backend/course_exchange.py` and `tool/course_cli.py`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::io::{decode_utf8_or_gbk, CourseError};
+use crate::io::{decode_utf8_or_gbk, parse_csv_tags, CourseError};
 use crate::model::{CourseBundle, ExpressionEntry, GrammarPoint, VocabEntry};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +53,12 @@ pub fn detect_duplicates(bundle: &CourseBundle) -> Vec<DuplicateTerm> {
     let mut dupes = Vec::new();
 
     for v in &bundle.vocab {
-        let term = v.term.trim().to_lowercase();
+        let raw_term = if !v.term.trim().is_empty() {
+            v.term.as_str()
+        } else {
+            v.extra.get("source").and_then(Value::as_str).unwrap_or("")
+        };
+        let term = raw_term.trim().to_lowercase();
         if term.is_empty() {
             continue;
         }
@@ -69,7 +75,12 @@ pub fn detect_duplicates(bundle: &CourseBundle) -> Vec<DuplicateTerm> {
     }
 
     for e in &bundle.expressions {
-        let term = e.term.trim().to_lowercase();
+        let raw_term = if !e.term.trim().is_empty() {
+            e.term.as_str()
+        } else {
+            e.extra.get("source").and_then(Value::as_str).unwrap_or("")
+        };
+        let term = raw_term.trim().to_lowercase();
         if term.is_empty() {
             continue;
         }
@@ -118,21 +129,36 @@ pub fn detect_term_conflicts(bundle: &CourseBundle) -> Vec<TermConflict> {
     conflicts
 }
 
-/// Export expressions to UTF-8 CSV.
+/// Export expressions to UTF-8 CSV matching `tool/course_cli.py`:
+/// `id,term,translation,pronunciation,audioAsset,tags`.
 pub fn export_expressions_csv(
     expressions: &[ExpressionEntry],
     path: impl AsRef<Path>,
 ) -> Result<(), CourseError> {
-    let mut wtr = csv::Writer::from_path(path.as_ref()).map_err(|e| CourseError::Csv(e.to_string()))?;
-    wtr.write_record(["id", "term", "translation", "pronunciation", "level"])
-        .map_err(|e| CourseError::Csv(e.to_string()))?;
+    let mut wtr =
+        csv::Writer::from_path(path.as_ref()).map_err(|e| CourseError::Csv(e.to_string()))?;
+    wtr.write_record([
+        "id",
+        "term",
+        "translation",
+        "pronunciation",
+        "audioAsset",
+        "tags",
+    ])
+    .map_err(|e| CourseError::Csv(e.to_string()))?;
     for e in expressions {
+        let audio = e
+            .extra
+            .get("audioAsset")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         wtr.write_record([
             e.id.as_str(),
             e.term.as_str(),
             e.translation.as_str(),
             e.pronunciation.as_deref().unwrap_or(""),
-            e.level.as_deref().unwrap_or(""),
+            audio,
+            &e.tags.join(", "),
         ])
         .map_err(|e| CourseError::Csv(e.to_string()))?;
     }
@@ -167,6 +193,8 @@ pub fn import_expressions_csv(
     let i_term = col(&["term", "source", "expression"]);
     let i_trans = col(&["translation", "meaning"]);
     let i_pron = col(&["pronunciation"]);
+    let i_audio = col(&["audioAsset", "audio_asset", "audio"]);
+    let i_tags = col(&["tags"]);
     let i_level = col(&["level"]);
 
     let mut merged = existing.to_vec();
@@ -200,11 +228,21 @@ pub fn import_expressions_csv(
         let translation = get(i_trans);
         let pronunciation = {
             let s = get(i_pron);
-            if s.is_empty() { None } else { Some(s) }
+            if s.is_empty() {
+                None
+            } else {
+                Some(s)
+            }
         };
+        let audio = get(i_audio);
+        let tags = parse_csv_tags(&get(i_tags));
         let level = {
             let s = get(i_level);
-            if s.is_empty() { None } else { Some(s) }
+            if s.is_empty() {
+                None
+            } else {
+                Some(s)
+            }
         };
         if let Some(&pos) = idx_by_id.get(&id) {
             merged[pos].term = term;
@@ -212,19 +250,31 @@ pub fn import_expressions_csv(
             if pronunciation.is_some() {
                 merged[pos].pronunciation = pronunciation;
             }
+            if !tags.is_empty() {
+                merged[pos].tags = tags;
+            }
             if level.is_some() {
                 merged[pos].level = level;
             }
+            if !audio.is_empty() {
+                merged[pos]
+                    .extra
+                    .insert("audioAsset".to_string(), Value::String(audio));
+            }
         } else {
+            let mut extra = BTreeMap::new();
+            if !audio.is_empty() {
+                extra.insert("audioAsset".to_string(), Value::String(audio));
+            }
             idx_by_id.insert(id.clone(), merged.len());
             merged.push(ExpressionEntry {
                 id,
                 term,
                 translation,
                 pronunciation,
-                tags: Vec::new(),
+                tags,
                 level,
-                extra: BTreeMap::new(),
+                extra,
             });
         }
         touched += 1;
@@ -232,20 +282,29 @@ pub fn import_expressions_csv(
     Ok((merged, touched))
 }
 
-/// Export grammar points to UTF-8 CSV.
+/// Export grammar points to UTF-8 CSV matching `tool/course_cli.py`:
+/// `id,title,explanation,exampleExpressionIds,exampleSentenceIds`.
 pub fn export_grammar_csv(
     grammar_points: &[GrammarPoint],
     path: impl AsRef<Path>,
 ) -> Result<(), CourseError> {
-    let mut wtr = csv::Writer::from_path(path.as_ref()).map_err(|e| CourseError::Csv(e.to_string()))?;
-    wtr.write_record(["id", "title", "summary", "level"])
-        .map_err(|e| CourseError::Csv(e.to_string()))?;
+    let mut wtr =
+        csv::Writer::from_path(path.as_ref()).map_err(|e| CourseError::Csv(e.to_string()))?;
+    wtr.write_record([
+        "id",
+        "title",
+        "explanation",
+        "exampleExpressionIds",
+        "exampleSentenceIds",
+    ])
+    .map_err(|e| CourseError::Csv(e.to_string()))?;
     for g in grammar_points {
         wtr.write_record([
             g.id.as_str(),
             g.title.as_str(),
-            g.summary.as_str(),
-            g.level.as_deref().unwrap_or(""),
+            g.explanation.as_str(),
+            &g.example_expression_ids.join(", "),
+            &g.example_sentence_ids.join(", "),
         ])
         .map_err(|e| CourseError::Csv(e.to_string()))?;
     }
@@ -278,7 +337,9 @@ pub fn import_grammar_csv(
     };
     let i_id = col(&["id"]);
     let i_title = col(&["title", "name"]);
-    let i_summary = col(&["summary", "explanation", "description"]);
+    let i_explanation = col(&["explanation", "summary", "description"]);
+    let i_ex_expr = col(&["exampleExpressionIds", "example_expression_ids"]);
+    let i_ex_sent = col(&["exampleSentenceIds", "example_sentence_ids"]);
     let i_level = col(&["level"]);
 
     let mut merged = existing.to_vec();
@@ -309,15 +370,27 @@ pub fn import_grammar_csv(
                 raw_id
             }
         };
-        let summary = get(i_summary);
+        let explanation = get(i_explanation);
+        let example_expression_ids = parse_csv_tags(&get(i_ex_expr));
+        let example_sentence_ids = parse_csv_tags(&get(i_ex_sent));
         let level = {
             let s = get(i_level);
-            if s.is_empty() { None } else { Some(s) }
+            if s.is_empty() {
+                None
+            } else {
+                Some(s)
+            }
         };
         if let Some(&pos) = idx_by_id.get(&id) {
             merged[pos].title = title;
-            if !summary.is_empty() {
-                merged[pos].summary = summary;
+            if !explanation.is_empty() {
+                merged[pos].explanation = explanation;
+            }
+            if !example_expression_ids.is_empty() {
+                merged[pos].example_expression_ids = example_expression_ids;
+            }
+            if !example_sentence_ids.is_empty() {
+                merged[pos].example_sentence_ids = example_sentence_ids;
             }
             if level.is_some() {
                 merged[pos].level = level;
@@ -327,7 +400,10 @@ pub fn import_grammar_csv(
             merged.push(GrammarPoint {
                 id,
                 title,
-                summary,
+                explanation,
+                example_expression_ids,
+                example_sentence_ids,
+                practice_items: Vec::new(),
                 level,
                 extra: BTreeMap::new(),
             });
@@ -365,7 +441,8 @@ pub fn import_resource_pack(
         path: path.as_ref().to_path_buf(),
         source: e,
     })?;
-    let pack: ResourcePack = serde_json::from_str(&text).map_err(|e| CourseError::JsonParse {
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let pack: ResourcePack = serde_json::from_str(trimmed).map_err(|e| CourseError::JsonParse {
         path: path.as_ref().to_path_buf(),
         source: e,
     })?;

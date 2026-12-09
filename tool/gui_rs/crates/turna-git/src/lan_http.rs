@@ -2,20 +2,26 @@
 //!
 //! Mirrors `tool/gui/src/dialogs/git_library/lan_share.py`:
 //! - Binds `0.0.0.0` or `127.0.0.1` with automatic port retry (up to 10 attempts)
-//! - Optional Bearer/Basic Access Token auth, read-only mode (blocks `git-receive-pack`),
-//!   IP allowlist, and active peer heartbeat tracking (60s TTL).
+//! - Exact constant-time Bearer / Base64 Basic / `X-Turna-Token` authentication
+//! - Full writable `git push` support (`REMOTE_USER` + `-c http.receivepack=true` +
+//!   `-c receive.denyCurrentBranch=updateInstead`) or strict read-only mode
+//! - IP allowlist, 120s CGI timeout, `Drop` cleanup, active peer heartbeat tracking (60s TTL),
+//!   and offline LAN IP discovery.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
 use tokio::sync::oneshot;
+
+const CGI_TIMEOUT_SECS: u64 = 120;
 
 #[derive(Debug, Clone)]
 pub struct LanShareConfig {
@@ -25,6 +31,7 @@ pub struct LanShareConfig {
     pub access_token: String,
     pub read_only: bool,
     pub allowed_ips: Vec<String>,
+    pub git_bin: String,
 }
 
 impl Default for LanShareConfig {
@@ -36,6 +43,7 @@ impl Default for LanShareConfig {
             access_token: String::new(),
             read_only: false,
             allowed_ips: Vec::new(),
+            git_bin: "git".to_string(),
         }
     }
 }
@@ -60,7 +68,9 @@ impl LanShareHandle {
             return Vec::new();
         };
         guard.retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(60));
-        guard.keys().cloned().collect()
+        let mut keys: Vec<String> = guard.keys().cloned().collect();
+        keys.sort();
+        keys
     }
 
     pub fn recent_logs(&self) -> Vec<String> {
@@ -68,8 +78,20 @@ impl LanShareHandle {
     }
 }
 
+impl Drop for LanShareHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// Start the LAN Git Smart HTTP server with up to 10 automatic port retries.
 pub async fn start_lan_share(cfg: LanShareConfig) -> Result<LanShareHandle, String> {
+    if !cfg.repo_dir.is_dir() {
+        return Err(format!(
+            "共享仓库目录不存在：{}",
+            cfg.repo_dir.display()
+        ));
+    }
     let mut listener = None;
     let mut last_err = String::new();
     for offset in 0..10u16 {
@@ -88,7 +110,8 @@ pub async fn start_lan_share(cfg: LanShareConfig) -> Result<LanShareHandle, Stri
 
     let peers = Arc::new(Mutex::new(HashMap::new()));
     let logs = Arc::new(Mutex::new(vec![format!(
-        "LAN Git Smart HTTP 已监听 http://{bound_addr}"
+        "LAN Git Smart HTTP 已监听 http://{bound_addr} ({})",
+        if cfg.read_only { "只读" } else { "可读写" }
     )]));
     let (tx, mut rx) = oneshot::channel::<()>();
 
@@ -120,23 +143,107 @@ pub async fn start_lan_share(cfg: LanShareConfig) -> Result<LanShareHandle, Stri
     })
 }
 
-/// Enumerate best-effort local LAN IPv4 addresses for sharing URLs.
+/// Enumerate local LAN IPv4 addresses (including offline private-LAN & hostname DNS fallbacks).
 pub fn get_local_ips() -> Vec<String> {
     let mut ips = Vec::new();
-    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("8.8.8.8:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                let ip = addr.ip().to_string();
-                if !ips.contains(&ip) {
-                    ips.push(ip);
+    let mut push_unique = |ip: String| {
+        if !ip.is_empty() && !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    };
+
+    // 1. UDP routing probes (never sends packets; works offline on private LAN gateways too)
+    for probe in [
+        "8.8.8.8:80",
+        "192.168.1.1:80",
+        "10.0.0.1:80",
+        "172.16.0.1:80",
+    ] {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect(probe).is_ok() {
+                if let Ok(addr) = sock.local_addr() {
+                    if let IpAddr::V4(v4) = addr.ip() {
+                        if !v4.is_unspecified() && !v4.is_loopback() {
+                            push_unique(v4.to_string());
+                        }
+                    }
                 }
             }
         }
     }
-    if !ips.iter().any(|x| x == "127.0.0.1") {
-        ips.push("127.0.0.1".to_string());
+
+    // 2. Hostname DNS lookup fallback (works in offline/air-gapped LAN)
+    if let Ok(host) = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")) {
+        let host = host.trim();
+        if !host.is_empty() {
+            if let Ok(addrs) = (host, 0u16).to_socket_addrs() {
+                for sa in addrs {
+                    if let IpAddr::V4(v4) = sa.ip() {
+                        if !v4.is_unspecified() && !v4.is_loopback() {
+                            push_unique(v4.to_string());
+                        }
+                    }
+                }
+            }
+        }
     }
+
+    push_unique("127.0.0.1".to_string());
     ips
+}
+
+fn ct_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Strictly verify `Authorization: Bearer <tok>`, `Authorization: Basic base64(user:tok)`,
+/// or `X-Turna-Token: <tok>` against `expected` without substring bypass.
+pub fn verify_lan_auth_headers(header_str: &str, expected: &str) -> bool {
+    let expected = expected.trim();
+    if expected.is_empty() {
+        return true;
+    }
+    for line in header_str.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let key = name.trim();
+        let val = value.trim();
+        if key.eq_ignore_ascii_case("x-turna-token") && ct_eq(val, expected) {
+            return true;
+        }
+        if key.eq_ignore_ascii_case("authorization") {
+            let mut parts = val.splitn(2, ' ');
+            let scheme = parts.next().unwrap_or("").trim();
+            let cred = parts.next().unwrap_or("").trim();
+            if scheme.eq_ignore_ascii_case("bearer") && ct_eq(cred, expected) {
+                return true;
+            }
+            if scheme.eq_ignore_ascii_case("basic") {
+                if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(cred) {
+                    if let Ok(text) = std::str::from_utf8(&decoded) {
+                        if let Some((user, pass)) = text.split_once(':') {
+                            if ct_eq(pass, expected) || ct_eq(user, expected) {
+                                return true;
+                            }
+                        } else if ct_eq(text, expected) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Read full HTTP request headers and body (supporting both `Content-Length` and `Transfer-Encoding: chunked`).
@@ -145,7 +252,10 @@ async fn read_full_http_request(stream: &mut TcpStream) -> Option<(String, Vec<u
     let mut raw = Vec::with_capacity(8192);
     let mut chunk = [0u8; 8192];
     let header_end = loop {
-        let n = stream.read(&mut chunk).await.ok()?;
+        let n = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut chunk))
+            .await
+            .ok()?
+            .ok()?;
         if n == 0 {
             return None;
         }
@@ -163,6 +273,7 @@ async fn read_full_http_request(stream: &mut TcpStream) -> Option<(String, Vec<u
 
     let mut content_length: Option<usize> = None;
     let mut is_chunked = false;
+    let mut expects_continue = false;
     for line in header_str.lines().skip(1) {
         if let Some((k, v)) = line.split_once(':') {
             let kl = k.trim().to_ascii_lowercase();
@@ -171,12 +282,17 @@ async fn read_full_http_request(stream: &mut TcpStream) -> Option<(String, Vec<u
                 content_length = vl.parse::<usize>().ok();
             } else if kl == "transfer-encoding" && vl.to_ascii_lowercase().contains("chunked") {
                 is_chunked = true;
+            } else if kl == "expect" && vl.to_ascii_lowercase().contains("100-continue") {
+                expects_continue = true;
             }
         }
     }
 
+    if expects_continue && body_buf.is_empty() {
+        let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
+    }
+
     if is_chunked {
-        // Read until terminating `0\r\n\r\n` and decode chunks
         loop {
             if let Some(decoded) = try_decode_chunked(&body_buf) {
                 return Some((header_str, decoded));
@@ -184,7 +300,10 @@ async fn read_full_http_request(stream: &mut TcpStream) -> Option<(String, Vec<u
             if body_buf.len() >= MAX_BODY_BYTES {
                 return None;
             }
-            let n = stream.read(&mut chunk).await.ok()?;
+            let n = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut chunk))
+                .await
+                .ok()?
+                .ok()?;
             if n == 0 {
                 break;
             }
@@ -195,7 +314,10 @@ async fn read_full_http_request(stream: &mut TcpStream) -> Option<(String, Vec<u
     } else if let Some(expected) = content_length {
         let target = expected.min(MAX_BODY_BYTES);
         while body_buf.len() < target {
-            let n = stream.read(&mut chunk).await.ok()?;
+            let n = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut chunk))
+                .await
+                .ok()?
+                .ok()?;
             if n == 0 {
                 break;
             }
@@ -227,7 +349,7 @@ fn try_decode_chunked(buf: &[u8]) -> Option<Vec<u8>> {
             return None;
         }
         out.extend_from_slice(&buf[pos..pos + size]);
-        pos += size + 2; // skip trailing \r\n
+        pos += size + 2;
     }
 }
 
@@ -237,9 +359,14 @@ fn format_cgi_http_response(cgi_stdout: &[u8]) -> Vec<u8> {
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .map(|p| (p, 4))
-        .or_else(|| cgi_stdout.windows(2).position(|w| w == b"\n\n").map(|p| (p, 2)));
+        .or_else(|| {
+            cgi_stdout
+                .windows(2)
+                .position(|w| w == b"\n\n")
+                .map(|p| (p, 2))
+        });
     let Some((hdr_end, sep_len)) = sep_pos else {
-        let mut resp = b"HTTP/1.1 200 OK\r\n".to_vec();
+        let mut resp = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
         resp.extend_from_slice(cgi_stdout);
         return resp;
     };
@@ -247,14 +374,24 @@ fn format_cgi_http_response(cgi_stdout: &[u8]) -> Vec<u8> {
     let body = &cgi_stdout[hdr_end + sep_len..];
     let mut status_line = "200 OK".to_string();
     let mut filtered_headers = String::new();
+    let mut has_content_len = false;
     for line in hdr_str.lines() {
-        if let Some(rest) = line.strip_prefix("Status:").or_else(|| line.strip_prefix("status:")) {
-            status_line = rest.trim().to_string();
-        } else if !line.trim().is_empty() {
-            filtered_headers.push_str(line.trim_end());
-            filtered_headers.push_str("\r\n");
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("status") {
+                status_line = v.trim().to_string();
+            } else {
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    has_content_len = true;
+                }
+                filtered_headers.push_str(line.trim_end());
+                filtered_headers.push_str("\r\n");
+            }
         }
     }
+    if !has_content_len {
+        filtered_headers.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    filtered_headers.push_str("Connection: close\r\n");
     let mut out = format!("HTTP/1.1 {status_line}\r\n{filtered_headers}\r\n").into_bytes();
     out.extend_from_slice(body);
     out
@@ -270,7 +407,7 @@ async fn handle_connection(
     let ip = peer_addr.ip().to_string();
     if !cfg.allowed_ips.is_empty() && !cfg.allowed_ips.iter().any(|a| a.trim() == ip) {
         let _ = stream
-            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nForbidden")
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden")
             .await;
         return;
     }
@@ -293,38 +430,50 @@ async fn handle_connection(
     let target = parts[1];
     let (path_info, query_string) = target.split_once('?').unwrap_or((target, ""));
 
-    // Auth token check if configured
-    if !cfg.access_token.trim().is_empty() {
-        let expected = cfg.access_token.trim();
-        let authorized = header_str.lines().any(|l| {
-            let lower = l.to_lowercase();
-            (lower.starts_with("authorization:") && l.contains(expected))
-                || (lower.starts_with("x-turna-token:") && l.contains(expected))
-        });
-        if !authorized {
-            let _ = stream
-                .write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"TurnaGit\"\r\nContent-Length: 12\r\n\r\nUnauthorized")
-                .await;
-            return;
-        }
+    // Strict auth verification (Basic Base64 / Bearer / X-Turna-Token)
+    if !verify_lan_auth_headers(&header_str, &cfg.access_token) {
+        let _ = stream
+            .write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"TurnaGit\"\r\nContent-Length: 12\r\nConnection: close\r\n\r\nUnauthorized")
+            .await;
+        return;
     }
 
     // Read-only guard
-    if cfg.read_only && (path_info.contains("git-receive-pack") || query_string.contains("git-receive-pack")) {
+    if cfg.read_only
+        && (path_info.contains("git-receive-pack") || query_string.contains("git-receive-pack"))
+    {
         let _ = stream
-            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\n\r\nRead-only server")
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\nConnection: close\r\n\r\nRead-only server")
             .await;
         return;
     }
 
     let content_type = header_str
         .lines()
-        .find_map(|l| l.strip_prefix("Content-Type:").or_else(|| l.strip_prefix("content-type:")))
-        .unwrap_or("")
-        .trim()
-        .to_string();
+        .skip(1)
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case("content-type")
+                .then(|| v.trim().to_string())
+        })
+        .unwrap_or_default();
 
-    let mut cmd = Command::new("git");
+    let git_bin = if cfg.git_bin.trim().is_empty() {
+        "git"
+    } else {
+        cfg.git_bin.trim()
+    };
+
+    let mut cmd = Command::new(git_bin);
+    if !cfg.read_only {
+        cmd.args([
+            "-c",
+            "http.receivepack=true",
+            "-c",
+            "receive.denyCurrentBranch=updateInstead",
+        ]);
+    }
     cmd.arg("http-backend")
         .env("GIT_PROJECT_ROOT", &cfg.repo_dir)
         .env("GIT_HTTP_EXPORT_ALL", "1")
@@ -333,28 +482,52 @@ async fn handle_connection(
         .env("QUERY_STRING", query_string)
         .env("CONTENT_TYPE", &content_type)
         .env("CONTENT_LENGTH", body.len().to_string())
+        .env("REMOTE_ADDR", &ip)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    if !cfg.read_only {
+        cmd.env("REMOTE_USER", "turna-lan");
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
     if let Ok(mut child) = cmd.spawn() {
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(&body).await;
+            drop(stdin);
         }
-        if let Ok(out) = child.wait_with_output().await {
-            if let Ok(mut lg) = logs.lock() {
-                lg.push(format!("{ip} {method} {target} -> {} bytes", out.stdout.len()));
-                if lg.len() > 100 {
-                    lg.remove(0);
+        let wait_res =
+            tokio::time::timeout(Duration::from_secs(CGI_TIMEOUT_SECS), child.wait_with_output())
+                .await;
+        match wait_res {
+            Ok(Ok(out)) => {
+                if let Ok(mut lg) = logs.lock() {
+                    lg.push(format!("{ip} {method} {target} -> {} bytes", out.stdout.len()));
+                    if lg.len() > 100 {
+                        lg.remove(0);
+                    }
                 }
+                let http_resp = format_cgi_http_response(&out.stdout);
+                let _ = stream.write_all(&http_resp).await;
+                return;
             }
-            let http_resp = format_cgi_http_response(&out.stdout);
-            let _ = stream.write_all(&http_resp).await;
-            return;
+            Err(_) => {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 23\r\nConnection: close\r\n\r\ngit http-backend timeout")
+                    .await;
+                return;
+            }
+            Ok(Err(_)) => {}
         }
     }
 
     let _ = stream
-        .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\n\r\ngit http-backend fail")
+        .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\nConnection: close\r\n\r\ngit http-backend fail")
         .await;
 }

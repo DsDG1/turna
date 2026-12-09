@@ -40,22 +40,12 @@ pub fn pick_course_media_file(
     copy_into_course_media(dir, &src, kind, subdir).map(Some)
 }
 
+#[derive(Default)]
 pub struct NewCourseDialogState {
     pub open: bool,
     pub target_dir: String,
     pub config: NewCourseConfig,
     pub error: Option<String>,
-}
-
-impl Default for NewCourseDialogState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            target_dir: String::new(),
-            config: NewCourseConfig::default(),
-            error: None,
-        }
-    }
 }
 
 /// Returns `Some((dir, config))` when the user confirms creating a new course.

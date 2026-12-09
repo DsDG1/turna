@@ -1,6 +1,6 @@
-//! Course-level read-only health audit + repair worklist.
+//! Course-level read-only health audit + repair worklist + section quality scoring.
 //!
-//! Mirrors `tool/gui/src/backend/course_health.py`.
+//! Mirrors `tool/gui/src/backend/course_health.py` & `content_quality.py` spiral/reading/quality checks.
 //! Never writes to disk and never calls any LLM.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde_json::Value;
 
 use crate::exchange::{detect_duplicates, detect_term_conflicts};
-use crate::model::{CourseBundle, Lesson, Section};
+use crate::grading::fold_turkish;
+use crate::model::{CourseBundle, Lesson, Section, VocabEntry};
+use crate::pedagogy::evaluate_lesson_pedagogy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HealthSeverity {
@@ -47,6 +49,9 @@ pub struct HealthFinding {
     pub unit_id: String,
     pub lesson_id: String,
     pub action_id: String,
+    pub scope: BTreeMap<String, String>,
+    pub estimated_calls: usize,
+    pub needs_confirm: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +63,9 @@ pub struct RepairStep {
     pub unit_id: String,
     pub lesson_id: String,
     pub finding_ids: Vec<String>,
+    pub scope: BTreeMap<String, String>,
+    pub estimated_calls: usize,
+    pub needs_confirm: bool,
 }
 
 fn kind_label(kind: &str) -> &'static str {
@@ -68,6 +76,7 @@ fn kind_label(kind: &str) -> &'static str {
         "listening_audio_gap" => "听力缺音频",
         "listening_transcript_gap" => "听力缺文本",
         "listening_empty_phase" => "听力空阶段",
+        "low_quality" => "低质章节",
         "grammar_uncovered" => "语法未覆盖",
         "duplicate_term" => "重复词条",
         "term_conflict" => "词条冲突",
@@ -86,34 +95,64 @@ fn action_rank(action_id: &str) -> usize {
         "unit.spiral_vocab" => 30,
         "listening.fill_gaps" => 40,
         "listening.transcript_gap" => 50,
-        "section.edit" => 60,
+        "section.edit" | "quality.campaign_worst_n" => 60,
         "resource.resolve_term_conflicts" => 70,
         "resource.dedupe_suggest" => 80,
         _ => 90,
     }
 }
 
-fn make_finding(
-    kind: &str,
+fn action_cost_and_confirm(action_id: &str) -> (usize, bool) {
+    match action_id {
+        "lesson.fill_empty"
+        | "reading.passages_gen"
+        | "unit.spiral_vocab"
+        | "listening.fill_gaps"
+        | "listening.transcript_gap"
+        | "section.edit"
+        | "quality.campaign_worst_n" => (1, true),
+        "resource.resolve_term_conflicts" | "resource.dedupe_suggest" => (0, true),
+        _ => (0, false),
+    }
+}
+
+struct FindingArgs<'a> {
+    kind: &'a str,
     severity: HealthSeverity,
-    section_id: &str,
-    unit_id: &str,
-    lesson_id: &str,
+    section_id: &'a str,
+    unit_id: &'a str,
+    lesson_id: &'a str,
     title: String,
     detail: String,
-    action_id: &str,
-) -> HealthFinding {
+    action_id: &'a str,
+}
+
+fn make_finding(a: FindingArgs<'_>) -> HealthFinding {
+    let mut scope = BTreeMap::new();
+    if !a.section_id.is_empty() {
+        scope.insert("section_id".to_string(), a.section_id.to_string());
+    }
+    if !a.unit_id.is_empty() {
+        scope.insert("unit_id".to_string(), a.unit_id.to_string());
+    }
+    if !a.lesson_id.is_empty() {
+        scope.insert("lesson_id".to_string(), a.lesson_id.to_string());
+    }
+    let (estimated_calls, needs_confirm) = action_cost_and_confirm(a.action_id);
     HealthFinding {
-        finding_id: format!("{kind}:{section_id}:{unit_id}:{lesson_id}"),
-        kind: kind.to_string(),
-        kind_label: kind_label(kind).to_string(),
-        severity,
-        title,
-        detail,
-        section_id: section_id.to_string(),
-        unit_id: unit_id.to_string(),
-        lesson_id: lesson_id.to_string(),
-        action_id: action_id.to_string(),
+        finding_id: format!("{}:{}:{}:{}", a.kind, a.section_id, a.unit_id, a.lesson_id),
+        kind: a.kind.to_string(),
+        kind_label: kind_label(a.kind).to_string(),
+        severity: a.severity,
+        title: a.title,
+        detail: a.detail,
+        section_id: a.section_id.to_string(),
+        unit_id: a.unit_id.to_string(),
+        lesson_id: a.lesson_id.to_string(),
+        action_id: a.action_id.to_string(),
+        scope,
+        estimated_calls,
+        needs_confirm,
     }
 }
 
@@ -140,6 +179,9 @@ pub fn iter_lesson_interactions(lesson: &Lesson) -> Vec<&Value> {
     if let Some(items) = obj.get("items").and_then(|v| v.as_array()) {
         out.extend(items.iter());
     }
+    if let Some(items) = obj.get("questions").and_then(|v| v.as_array()) {
+        out.extend(items.iter());
+    }
     out
 }
 
@@ -164,7 +206,193 @@ fn collect_lesson_grammar_refs(lesson: &Lesson, out: &mut HashSet<String>) {
     }
 }
 
-fn audit_section(section: &Section, vocab_map: &HashMap<&str, &str>) -> Vec<HealthFinding> {
+fn is_placeholder_text(s: &str) -> bool {
+    let low = s.trim().to_lowercase();
+    low.is_empty()
+        || matches!(low.as_str(), "..." | "…" | "tbd" | "todo" | "[待补]" | "待补")
+        || low.contains("[待补]")
+}
+
+/// Extract searchable folded text corpus from a lesson (reading passage + all non-showWord items)
+/// to accurately detect vocabulary spiral reinforcement (mirrors `content_quality.py:evaluate_unit_spiral`).
+fn collect_lesson_practice_corpus(lesson: &Lesson) -> (HashSet<String>, String) {
+    let mut explicit_ids = HashSet::new();
+    let mut text_buf = String::new();
+
+    if let Some(rp) = lesson.content.get("readingPassage").and_then(Value::as_object) {
+        if let Some(wfm) = rp.get("wordFormMap").and_then(Value::as_object) {
+            for target in wfm.values().filter_map(Value::as_str) {
+                explicit_ids.insert(target.to_string());
+            }
+        }
+        if let Some(linked) = rp.get("linkedWordIds").and_then(Value::as_array) {
+            for wid in linked.iter().filter_map(Value::as_str) {
+                explicit_ids.insert(wid.to_string());
+            }
+        }
+        if let Some(paras) = rp.get("paragraphs").and_then(Value::as_array) {
+            for p in paras.iter().filter_map(Value::as_str) {
+                text_buf.push(' ');
+                text_buf.push_str(&fold_turkish(p));
+            }
+        }
+    }
+
+    for item in iter_lesson_interactions(lesson) {
+        let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+        if rt == "showWord" {
+            continue;
+        }
+        if let Some(wid) = item.get("wordId").and_then(Value::as_str) {
+            if !wid.is_empty() {
+                explicit_ids.insert(wid.to_string());
+            }
+        }
+        for key in [
+            "prompt",
+            "sentence",
+            "source",
+            "expected",
+            "expectedAnswer",
+            "answer",
+            "answerText",
+            "targetText",
+            "statement",
+            "transcript",
+        ] {
+            if let Some(s) = item.get(key).and_then(Value::as_str) {
+                text_buf.push(' ');
+                text_buf.push_str(&fold_turkish(s));
+            }
+        }
+        for key in ["options", "choices", "scrambled", "correct", "acceptedAnswers"] {
+            if let Some(arr) = item.get(key).and_then(Value::as_array) {
+                for s in arr.iter().filter_map(Value::as_str) {
+                    text_buf.push(' ');
+                    text_buf.push_str(&fold_turkish(s));
+                }
+            }
+        }
+    }
+
+    (explicit_ids, text_buf)
+}
+
+/// Fast, deterministic section quality score in `0.0..=1.0` used by `health.rs` and `stats.rs`.
+pub fn compute_section_quality_mean(section: &Section, vocab: &[VocabEntry]) -> f32 {
+    if section.units.is_empty() {
+        return 1.0;
+    }
+    let mut total_lessons = 0usize;
+    let mut non_empty_lessons = 0usize;
+    let mut total_items = 0usize;
+    let mut rts = HashSet::new();
+    let mut mcq_total = 0usize;
+    let mut mcq_good = 0usize;
+    let mut audio_needed = 0usize;
+    let mut audio_ok = 0usize;
+    let mut hygiene_issues = 0usize;
+    let mut pedagogy_warnings = 0usize;
+
+    let level = section.level.as_deref().unwrap_or("A1");
+
+    for u in &section.units {
+        for l in &u.lessons {
+            total_lessons += 1;
+            if !l.is_empty() {
+                non_empty_lessons += 1;
+            }
+            pedagogy_warnings += evaluate_lesson_pedagogy(l, level, vocab).len();
+            if let Some(phases) = l.content.get("listeningPhases").and_then(Value::as_array) {
+                for ph in phases {
+                    let pt = ph.get("type").and_then(Value::as_str).unwrap_or("");
+                    if matches!(pt, "dialogue" | "summary") {
+                        audio_needed += 1;
+                        let has_a = ph
+                            .get("audioAsset")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty());
+                        let has_t = ph
+                            .get("transcript")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty());
+                        if has_a && has_t {
+                            audio_ok += 1;
+                        }
+                    }
+                }
+            }
+            for item in iter_lesson_interactions(l) {
+                total_items += 1;
+                let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+                if !rt.is_empty() {
+                    rts.insert(rt.to_string());
+                } else {
+                    hygiene_issues += 1;
+                }
+                if matches!(rt, "multipleChoice" | "listenAndPick" | "readingMcq") {
+                    mcq_total += 1;
+                    if let Some(opts) = item.get("options").and_then(Value::as_array) {
+                        let uniq: HashSet<String> = opts
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| s.trim().to_lowercase())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if opts.len() >= 3 && uniq.len() == opts.len() {
+                            mcq_good += 1;
+                        }
+                    }
+                }
+                if matches!(rt, "listenAndPick" | "typeTheWord") {
+                    audio_needed += 1;
+                    if item
+                        .get("audioAsset")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                    {
+                        audio_ok += 1;
+                    }
+                }
+                if let Ok(s) = serde_json::to_string(item) {
+                    if s.contains("[待补]") {
+                        hygiene_issues += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    if total_lessons == 0 {
+        return 1.0;
+    }
+    let coverage = non_empty_lessons as f32 / total_lessons as f32;
+    let diversity = (rts.len() as f32 / 4.0).min(1.0);
+    let distractors = if mcq_total == 0 {
+        1.0
+    } else {
+        mcq_good as f32 / mcq_total as f32
+    };
+    let audio_ready = if audio_needed == 0 {
+        1.0
+    } else {
+        audio_ok as f32 / audio_needed as f32
+    };
+    let hygiene = if total_items == 0 {
+        0.0
+    } else {
+        (1.0 - (hygiene_issues as f32 / total_items as f32)).max(0.0)
+    };
+    let ped_score = (1.0 - (pedagogy_warnings as f32 / (total_lessons * 3).max(1) as f32)).max(0.0);
+
+    ((coverage + diversity + distractors + audio_ready + hygiene + ped_score) / 6.0).clamp(0.0, 1.0)
+}
+
+fn audit_section(
+    section: &Section,
+    vocab: &[VocabEntry],
+    vocab_map: &HashMap<&str, &str>,
+) -> Vec<HealthFinding> {
     let mut out = Vec::new();
     let sid = section.id.as_str();
     if sid.is_empty() {
@@ -172,76 +400,104 @@ fn audit_section(section: &Section, vocab_map: &HashMap<&str, &str>) -> Vec<Heal
     }
 
     if section.units.is_empty() {
-        out.push(make_finding(
-            "section_planned",
-            HealthSeverity::Info,
-            sid,
-            "",
-            "",
-            format!("待施工章节：{}", if section.name.is_empty() { sid } else { &section.name }),
-            "该章节尚无单元或课时；属于课程完成度提示，不是技术校验错误。".to_string(),
-            "",
-        ));
+        out.push(make_finding(FindingArgs {
+            kind: "section_planned",
+            severity: HealthSeverity::Info,
+            section_id: sid,
+            unit_id: "",
+            lesson_id: "",
+            title: format!(
+                "待施工章节：{}",
+                if section.name.is_empty() {
+                    sid
+                } else {
+                    &section.name
+                }
+            ),
+            detail: "该章节尚无单元或课时；属于课程完成度提示，不是技术校验错误。".to_string(),
+            action_id: "",
+        }));
         return out;
     }
-
-    // Track introduced vs reinforced wordIds for spiral gap check.
-    let mut introduced_words: BTreeSet<String> = BTreeSet::new();
-    let mut practiced_words: HashSet<String> = HashSet::new();
 
     let mut missing_audio_count = 0usize;
     let mut missing_transcript_count = 0usize;
     let mut empty_phase_count = 0usize;
 
+    // Collect flat ordered lessons per unit for accurate spiral reinforcement checks.
     for unit in &section.units {
         let uid = unit.id.as_str();
+        let mut lesson_intro_words: Vec<BTreeSet<String>> = Vec::with_capacity(unit.lessons.len());
+        let mut lesson_corpora: Vec<(HashSet<String>, String)> =
+            Vec::with_capacity(unit.lessons.len());
+
         for lesson in &unit.lessons {
             let lid = lesson.id.as_str();
-            let lname = if lesson.name.is_empty() { lid } else { &lesson.name };
+            let lname = if lesson.name.is_empty() {
+                lid
+            } else {
+                &lesson.name
+            };
+            let mut intro_in_this_lesson = BTreeSet::new();
+            for item in iter_lesson_interactions(lesson) {
+                if item.get("runtimeType").and_then(Value::as_str) == Some("showWord") {
+                    if let Some(wid) = item.get("wordId").and_then(Value::as_str) {
+                        if !wid.is_empty() {
+                            intro_in_this_lesson.insert(wid.to_string());
+                        }
+                    }
+                }
+            }
+            lesson_intro_words.push(intro_in_this_lesson);
+            lesson_corpora.push(collect_lesson_practice_corpus(lesson));
+
             if lid.is_empty() {
                 continue;
             }
 
-            if lesson.is_empty() {
-                out.push(make_finding(
-                    "empty_lesson",
-                    HealthSeverity::Warning,
-                    sid,
-                    uid,
-                    lid,
-                    format!("空课：{lname}"),
-                    "该课没有任何题目或页面内容。可在编辑器中套用预设或手动添加题项。".to_string(),
-                    "lesson.fill_empty",
-                ));
-                continue;
+            // Reading empty / placeholder passage check (runs BEFORE empty_lesson continue!)
+            if lesson.template.as_deref() == Some("reading") {
+                let rp = lesson.content.get("readingPassage").and_then(Value::as_object);
+                let title_ok = rp
+                    .and_then(|o| o.get("title"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !is_placeholder_text(s));
+                let para_ok = rp
+                    .and_then(|o| o.get("paragraphs"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .any(|s| !is_placeholder_text(s))
+                    });
+                if !title_ok || !para_ok {
+                    out.push(make_finding(FindingArgs {
+                        kind: "reading_empty",
+                        severity: HealthSeverity::Warning,
+                        section_id: sid,
+                        unit_id: uid,
+                        lesson_id: lid,
+                        title: format!("阅读空段：{lname}"),
+                        detail: "阅读课缺少非占位标题或正文段落（readingPassage.title / paragraphs）。"
+                            .to_string(),
+                        action_id: "reading.passages_gen",
+                    }));
+                }
             }
 
-            // Reading empty passage check
-            if lesson.template.as_deref() == Some("reading") {
-                let paragraphs = lesson
-                    .content
-                    .get("readingPassage")
-                    .and_then(|p| p.get("paragraphs"))
-                    .and_then(|v| v.as_array());
-                let non_empty_para = paragraphs
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str())
-                            .any(|s| !s.trim().is_empty())
-                    })
-                    .unwrap_or(false);
-                if !non_empty_para {
-                    out.push(make_finding(
-                        "reading_empty",
-                        HealthSeverity::Warning,
-                        sid,
-                        uid,
-                        lid,
-                        format!("阅读空段：{lname}"),
-                        "阅读课缺少非空段落（readingPassage.paragraphs）。".to_string(),
-                        "reading.passages_gen",
-                    ));
-                }
+            if lesson.is_empty() {
+                out.push(make_finding(FindingArgs {
+                    kind: "empty_lesson",
+                    severity: HealthSeverity::Warning,
+                    section_id: sid,
+                    unit_id: uid,
+                    lesson_id: lid,
+                    title: format!("空课：{lname}"),
+                    detail: "该课没有任何题目或页面内容。可在编辑器中套用预设或使用 AI 填充。"
+                        .to_string(),
+                    action_id: "lesson.fill_empty",
+                }));
+                continue;
             }
 
             // Listening phase checks
@@ -268,126 +524,185 @@ fn audit_section(section: &Section, vocab_map: &HashMap<&str, &str>) -> Vec<Heal
                             missing_transcript_count += 1;
                         }
                     }
-                    if ptype != "summary" && items.map(|a| a.is_empty()).unwrap_or(true) {
+                    if ptype != "summary" && items.is_none_or(Vec::is_empty) {
                         empty_phase_count += 1;
                     }
                 }
             }
 
-            // Per-interaction checks (readAloud empty target, listenAndPick audio, spiral tracking)
+            // Per-interaction checks (readAloud, listenAndPick, typeTheWord, listenOnly)
             for item in iter_lesson_interactions(lesson) {
                 let rt = item.get("runtimeType").and_then(|v| v.as_str()).unwrap_or("");
-                if rt == "readAloud" {
-                    let target = item
-                        .get("targetText")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim();
-                    if target.is_empty() {
-                        let iid = item.get("id").and_then(|v| v.as_str()).unwrap_or("未编号");
-                        out.push(make_finding(
-                            "read_aloud_empty_target",
-                            HealthSeverity::Warning,
-                            sid,
-                            uid,
-                            lid,
-                            format!("跟读缺目标句：{lname}（题 {iid}）"),
-                            "跟读练习缺少 targetText，移动端将无法朗读与打分比对。".to_string(),
-                            "",
-                        ));
-                    }
-                }
-                if rt == "listenAndPick" {
-                    let audio = item
-                        .get("audioAsset")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim();
-                    if audio.is_empty() {
-                        missing_audio_count += 1;
-                    }
-                }
-                if let Some(wid) = item.get("wordId").and_then(|v| v.as_str()) {
-                    if !wid.is_empty() {
-                        if rt == "showWord" {
-                            introduced_words.insert(wid.to_string());
-                        } else {
-                            practiced_words.insert(wid.to_string());
+                match rt {
+                    "readAloud" => {
+                        let target = item
+                            .get("targetText")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if target.is_empty() {
+                            let iid = item.get("id").and_then(|v| v.as_str()).unwrap_or("未编号");
+                            out.push(make_finding(FindingArgs {
+                                kind: "read_aloud_empty_target",
+                                severity: HealthSeverity::Warning,
+                                section_id: sid,
+                                unit_id: uid,
+                                lesson_id: lid,
+                                title: format!("跟读缺目标句：{lname}（题 {iid}）"),
+                                detail: "跟读练习缺少 targetText，移动端将无法朗读与打分比对。"
+                                    .to_string(),
+                                action_id: "",
+                            }));
                         }
                     }
+                    "listenAndPick" | "typeTheWord" => {
+                        let audio = item
+                            .get("audioAsset")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if audio.is_empty() {
+                            missing_audio_count += 1;
+                        }
+                    }
+                    "listenOnly" => {
+                        let has_a = item
+                            .get("audioAsset")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|s| !s.trim().is_empty());
+                        let has_t = item
+                            .get("transcript")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|s| !s.trim().is_empty());
+                        if !has_a {
+                            missing_audio_count += 1;
+                        } else if !has_t {
+                            missing_transcript_count += 1;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
+
+        // Unit-level spiral reinforcement check (strictly later lessons in the unit,
+        // matching `content_quality.py:evaluate_unit_spiral`).
+        let mut unsurfaced: Vec<String> = Vec::new();
+        for (idx, intro_set) in lesson_intro_words.iter().enumerate() {
+            if intro_set.is_empty() {
+                continue;
+            }
+            // If this is the only lesson in the unit, check non-showWord items in the same lesson;
+            // otherwise check strictly later lessons in the unit.
+            let check_range = if idx + 1 < unit.lessons.len() {
+                (idx + 1)..unit.lessons.len()
+            } else {
+                idx..(idx + 1)
+            };
+            for wid in intro_set {
+                let folded_term = vocab_map
+                    .get(wid.as_str())
+                    .map(|t| fold_turkish(t))
+                    .unwrap_or_default();
+                let reinforced = check_range.clone().any(|later_i| {
+                    let (ref ids, ref corpus) = lesson_corpora[later_i];
+                    ids.contains(wid)
+                        || (!folded_term.is_empty() && corpus.contains(&folded_term))
+                });
+                if !reinforced && !unsurfaced.contains(wid) {
+                    unsurfaced.push(wid.clone());
+                }
+            }
+        }
+        if !unsurfaced.is_empty() {
+            let preview: Vec<String> = unsurfaced
+                .iter()
+                .take(5)
+                .map(|id| {
+                    vocab_map
+                        .get(id.as_str())
+                        .map(|t| (*t).to_string())
+                        .unwrap_or_else(|| id.clone())
+                })
+                .collect();
+            let suffix = if unsurfaced.len() > 5 {
+                format!(" 等 {} 个", unsurfaced.len())
+            } else {
+                String::new()
+            };
+            out.push(make_finding(FindingArgs {
+                kind: "spiral_gap",
+                severity: HealthSeverity::Warning,
+                section_id: sid,
+                unit_id: uid,
+                lesson_id: "",
+                title: format!("词汇螺旋缺口：{} 个词引入后未复现", unsurfaced.len()),
+                detail: format!(
+                    "{}{suffix}。建议在本单元后续练习中追加复现题。",
+                    preview.join("、")
+                ),
+                action_id: "unit.spiral_vocab",
+            }));
+        }
     }
 
-    // Spiral gap: introduced via showWord in this section, never practiced in any other item
-    let unsurfaced: Vec<String> = introduced_words
-        .into_iter()
-        .filter(|w| !practiced_words.contains(w))
-        .collect();
-    if !unsurfaced.is_empty() {
-        let preview: Vec<String> = unsurfaced
-            .iter()
-            .take(5)
-            .map(|id| {
-                vocab_map
-                    .get(id.as_str())
-                    .map(|t| (*t).to_string())
-                    .unwrap_or_else(|| id.clone())
-            })
-            .collect();
-        let suffix = if unsurfaced.len() > 5 {
-            format!(" 等 {} 个", unsurfaced.len())
+    // Section-level low_quality check (`course_health.py:293-324`, threshold = 0.70)
+    let q_score = compute_section_quality_mean(section, vocab);
+    if q_score < 0.70 {
+        let sname = if section.name.is_empty() {
+            sid
         } else {
-            String::new()
+            &section.name
         };
-        out.push(make_finding(
-            "spiral_gap",
-            HealthSeverity::Warning,
-            sid,
-            "",
-            "",
-            format!("词汇螺旋缺口：{} 个词引入后未复现", unsurfaced.len()),
-            format!("{}{suffix}。建议在本节后续练习中追加复现题。", preview.join("、")),
-            "unit.spiral_vocab",
-        ));
+        out.push(make_finding(FindingArgs {
+            kind: "low_quality",
+            severity: HealthSeverity::Warning,
+            section_id: sid,
+            unit_id: "",
+            lesson_id: "",
+            title: format!("低质章节：{sname}（综合分 {:.2} < 0.70）", q_score),
+            detail: "该章节在覆盖率、题型多样性、干扰项、教学法或资源卫生方面偏低，建议进入质量战役定向精修。"
+                .to_string(),
+            action_id: "quality.campaign_worst_n",
+        }));
     }
 
     if missing_audio_count > 0 {
-        out.push(make_finding(
-            "listening_audio_gap",
-            HealthSeverity::Warning,
-            sid,
-            "",
-            "",
-            format!("听力缺口：{missing_audio_count} 处缺音频资源"),
-            "听力阶段或听音选词缺少 audioAsset，请补齐路径或生成音频。".to_string(),
-            "listening.fill_gaps",
-        ));
+        out.push(make_finding(FindingArgs {
+            kind: "listening_audio_gap",
+            severity: HealthSeverity::Warning,
+            section_id: sid,
+            unit_id: "",
+            lesson_id: "",
+            title: format!("听力缺口：{missing_audio_count} 处缺音频资源"),
+            detail: "听力阶段或听音/听写/只听题缺少 audioAsset，请补齐路径或生成音频。"
+                .to_string(),
+            action_id: "listening.fill_gaps",
+        }));
     }
     if missing_transcript_count > 0 {
-        out.push(make_finding(
-            "listening_transcript_gap",
-            HealthSeverity::Warning,
-            sid,
-            "",
-            "",
-            format!("听力文本缺口：{missing_transcript_count} 处缺 transcript"),
-            "已有音频但缺少对应原文 transcript，建议补全便于审校与回退。".to_string(),
-            "listening.transcript_gap",
-        ));
+        out.push(make_finding(FindingArgs {
+            kind: "listening_transcript_gap",
+            severity: HealthSeverity::Warning,
+            section_id: sid,
+            unit_id: "",
+            lesson_id: "",
+            title: format!("听力文本缺口：{missing_transcript_count} 处缺 transcript"),
+            detail: "已有音频但缺少对应原文 transcript，建议补全便于审校与回退。".to_string(),
+            action_id: "listening.transcript_gap",
+        }));
     }
     if empty_phase_count > 0 {
-        out.push(make_finding(
-            "listening_empty_phase",
-            HealthSeverity::Info,
-            sid,
-            "",
-            "",
-            format!("听力空阶段：{empty_phase_count} 个阶段没有题目"),
-            "可在蓝图编辑器中为该听力阶段补充互动题。".to_string(),
-            "",
-        ));
+        out.push(make_finding(FindingArgs {
+            kind: "listening_empty_phase",
+            severity: HealthSeverity::Info,
+            section_id: sid,
+            unit_id: "",
+            lesson_id: "",
+            title: format!("听力空阶段：{empty_phase_count} 个阶段没有题目"),
+            detail: "可在蓝图编辑器中为该听力阶段补充互动题。".to_string(),
+            action_id: "",
+        }));
     }
 
     out
@@ -403,7 +718,7 @@ pub fn audit_course(bundle: &CourseBundle, max_findings: usize) -> Vec<HealthFin
         .collect();
 
     for section in &bundle.sections {
-        findings.extend(audit_section(section, &vocab_map));
+        findings.extend(audit_section(section, &bundle.vocab, &vocab_map));
     }
 
     // Course-level grammar coverage
@@ -428,18 +743,23 @@ pub fn audit_course(bundle: &CourseBundle, max_findings: usize) -> Vec<HealthFin
         })
         .collect();
     if !uncovered.is_empty() {
-        let preview = uncovered.iter().take(8).copied().collect::<Vec<_>>().join("、");
+        let preview = uncovered
+            .iter()
+            .take(8)
+            .copied()
+            .collect::<Vec<_>>()
+            .join("、");
         let ellipsis = if uncovered.len() > 8 { "…" } else { "" };
-        findings.push(make_finding(
-            "grammar_uncovered",
-            HealthSeverity::Info,
-            "",
-            "",
-            "",
-            format!("语法点未覆盖：{} 个没有任何课时引用", uncovered.len()),
-            format!("{preview}{ellipsis}"),
-            "",
-        ));
+        findings.push(make_finding(FindingArgs {
+            kind: "grammar_uncovered",
+            severity: HealthSeverity::Info,
+            section_id: "",
+            unit_id: "",
+            lesson_id: "",
+            title: format!("语法点未覆盖：{} 个没有任何课时引用", uncovered.len()),
+            detail: format!("{preview}{ellipsis}"),
+            action_id: "",
+        }));
     }
 
     // Prerequisite sanity (missing / self / cross-section / cycle)
@@ -478,22 +798,26 @@ pub fn audit_course(bundle: &CourseBundle, max_findings: usize) -> Vec<HealthFin
                     cross.into_iter().take(5).collect::<Vec<_>>().join("、")
                 ));
             }
-            let lname = if lesson.name.is_empty() { lid } else { &lesson.name };
-            findings.push(make_finding(
-                "prereq_invalid",
-                HealthSeverity::Warning,
-                sid,
-                uid,
-                lid,
-                format!("前置依赖异常：{lname}"),
-                parts.join("；"),
-                "",
-            ));
+            let lname = if lesson.name.is_empty() {
+                lid
+            } else {
+                &lesson.name
+            };
+            findings.push(make_finding(FindingArgs {
+                kind: "prereq_invalid",
+                severity: HealthSeverity::Warning,
+                section_id: sid,
+                unit_id: uid,
+                lesson_id: lid,
+                title: format!("前置依赖异常：{lname}"),
+                detail: parts.join("；"),
+                action_id: "",
+            }));
         }
     }
 
     // Cycle detection on lesson prerequisites (DFS 3-color)
-    let mut color: HashMap<&str, u8> = HashMap::new(); // 0=white, 1=gray, 2=black
+    let mut color: HashMap<&str, u8> = HashMap::new();
     let mut cycle_nodes: BTreeSet<&str> = BTreeSet::new();
     fn dfs<'a>(
         node: &'a str,
@@ -525,46 +849,51 @@ pub fn audit_course(bundle: &CourseBundle, max_findings: usize) -> Vec<HealthFin
     }
     for lid in cycle_nodes {
         if let Some(&(sid, uid, lesson)) = lesson_loc.get(lid) {
-            let lname = if lesson.name.is_empty() { lid } else { &lesson.name };
-            findings.push(make_finding(
-                "prereq_cycle",
-                HealthSeverity::Error,
-                sid,
-                uid,
-                lid,
-                format!("前置依赖循环：{lname}"),
-                "该课时位于前置依赖环路中，会导致移动端解锁死锁。".to_string(),
-                "",
-            ));
+            let lname = if lesson.name.is_empty() {
+                lid
+            } else {
+                &lesson.name
+            };
+            findings.push(make_finding(FindingArgs {
+                kind: "prereq_cycle",
+                severity: HealthSeverity::Error,
+                section_id: sid,
+                unit_id: uid,
+                lesson_id: lid,
+                title: format!("前置依赖循环：{lname}"),
+                detail: "该课时位于前置依赖环路中，会导致移动端解锁死锁。".to_string(),
+                action_id: "",
+            }));
         }
     }
 
     // Resource duplicates & term conflicts
     let dupes = detect_duplicates(bundle);
     if !dupes.is_empty() {
-        findings.push(make_finding(
-            "duplicate_term",
-            HealthSeverity::Info,
-            "",
-            "",
-            "",
-            format!("重复词条：{} 条", dupes.len()),
-            "跨 vocab / expressions 的重复 term；可在资源库中查重并合并。".to_string(),
-            "resource.dedupe_suggest",
-        ));
+        findings.push(make_finding(FindingArgs {
+            kind: "duplicate_term",
+            severity: HealthSeverity::Info,
+            section_id: "",
+            unit_id: "",
+            lesson_id: "",
+            title: format!("重复词条：{} 条", dupes.len()),
+            detail: "跨 vocab / expressions 的重复 term；可在资源库中查重并合并。".to_string(),
+            action_id: "resource.dedupe_suggest",
+        }));
     }
     let conflicts = detect_term_conflicts(bundle);
     if !conflicts.is_empty() {
-        findings.push(make_finding(
-            "term_conflict",
-            HealthSeverity::Info,
-            "",
-            "",
-            "",
-            format!("词条释义冲突：{} 对", conflicts.len()),
-            "同一 term 在 vocab 与 expressions 中释义不同；可在资源库核对统一。".to_string(),
-            "resource.resolve_term_conflicts",
-        ));
+        findings.push(make_finding(FindingArgs {
+            kind: "term_conflict",
+            severity: HealthSeverity::Info,
+            section_id: "",
+            unit_id: "",
+            lesson_id: "",
+            title: format!("词条释义冲突：{} 对", conflicts.len()),
+            detail: "同一 term 在 vocab 与 expressions 中释义不同；可在资源库核对统一。"
+                .to_string(),
+            action_id: "resource.resolve_term_conflicts",
+        }));
     }
 
     findings.sort_by(|a, b| {
@@ -607,8 +936,13 @@ pub fn build_repair_plan(findings: &[HealthFinding], limit: usize) -> Vec<Repair
     let mut steps: Vec<RepairStep> = grouped
         .into_iter()
         .map(|((action_id, _), mut items)| {
-            items.sort_by(|a, b| a.severity.cmp(&b.severity).then_with(|| a.finding_id.cmp(&b.finding_id)));
+            items.sort_by(|a, b| {
+                a.severity
+                    .cmp(&b.severity)
+                    .then_with(|| a.finding_id.cmp(&b.finding_id))
+            });
             let first = items[0];
+            let est: usize = items.iter().map(|i| i.estimated_calls).sum();
             RepairStep {
                 step_id: String::new(),
                 action_id,
@@ -617,6 +951,9 @@ pub fn build_repair_plan(findings: &[HealthFinding], limit: usize) -> Vec<Repair
                 unit_id: first.unit_id.clone(),
                 lesson_id: first.lesson_id.clone(),
                 finding_ids: items.iter().map(|f| f.finding_id.clone()).collect(),
+                scope: first.scope.clone(),
+                estimated_calls: est,
+                needs_confirm: items.iter().any(|i| i.needs_confirm),
             }
         })
         .collect();

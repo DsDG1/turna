@@ -3,13 +3,19 @@ name = "turna-experience"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Experience OS backend: Context Bus, proactive P0-P3 suggestions, intent router, and Soft Autopilot"
+description = "Experience OS backend: Policy Engine, 3-Tier Memory, Reversible Patches, Context Bus, P0-P3 Suggestions, 48 Slash Commands, Soft Autopilot, Goal Sandbox & Multimodal Skills"
 
 [dependencies]
 turna-course-core = { path = "../turna-course-core" }
+turna-ai = { path = "../turna-ai" }
+turna-git = { path = "../turna-git" }
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+sha2.workspace = true
+base64.workspace = true
+image.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

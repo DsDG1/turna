@@ -1,9 +1,106 @@
-//! Domain schema constants, templates, and interaction field specs.
+//! Domain schema constants, templates, guide blocks, and interaction field specs.
 //!
-//! Mirrors `tool/gui/src/backend/schema_constants.py` and `lesson_content.py`.
+//! Mirrors `tool/gui/src/backend/schema_constants.py`, `lesson_content.py`,
+//! `tool/course_cli.py`, and Flutter `lib/domain/course/*.dart`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+
+use crate::model::{CourseBundle, Lesson};
+
+/// Canonical 16 vocabulary/expression tags from `tool/course_cli.py`.
+pub const ALLOWED_TAGS: &[&str] = &[
+    "pronoun",
+    "greeting",
+    "verb",
+    "noun",
+    "animal",
+    "color",
+    "number",
+    "emotion",
+    "nature",
+    "travel",
+    "food",
+    "family",
+    "question",
+    "particle",
+    "adjective",
+    "adverb",
+];
+
+/// Canonical 10 closed-set POS tags from `tool/course_cli.py` & `lib/domain/course/pos_tag.dart`.
+pub const POS_TAGS: &[&str] = &[
+    "noun",
+    "verb",
+    "adjective",
+    "adverb",
+    "pronoun",
+    "preposition",
+    "conjunction",
+    "interjection",
+    "numeral",
+    "determiner",
+];
+
+/// Canonical 5 guide block `runtimeType` values matching `lib/domain/course/guide_page.dart`.
+pub const GUIDE_BLOCK_TYPES: &[&str] = &[
+    "text",
+    "terms",
+    "classification",
+    "suffixBuilder",
+    "wordOrder",
+];
+
+/// Canonical 6 `LessonType` values matching `lib/domain/course/lesson.dart`.
+pub const LESSON_TYPES: &[&str] = &[
+    "normal",
+    "listening",
+    "dialogue",
+    "reading",
+    "review",
+    "challenge",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ListeningPhaseType {
+    WordPairing,
+    Dialogue,
+    Summary,
+}
+
+impl ListeningPhaseType {
+    pub const ALL: &'static [ListeningPhaseType] = &[
+        ListeningPhaseType::WordPairing,
+        ListeningPhaseType::Dialogue,
+        ListeningPhaseType::Summary,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ListeningPhaseType::WordPairing => "wordPairing",
+            ListeningPhaseType::Dialogue => "dialogue",
+            ListeningPhaseType::Summary => "summary",
+        }
+    }
+
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s {
+            "wordPairing" => Some(ListeningPhaseType::WordPairing),
+            "dialogue" => Some(ListeningPhaseType::Dialogue),
+            "summary" => Some(ListeningPhaseType::Summary),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ListeningPhaseType::WordPairing => "听音配对 (wordPairing)",
+            ListeningPhaseType::Dialogue => "对话理解 (dialogue)",
+            ListeningPhaseType::Summary => "摘要回顾 (summary)",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +171,21 @@ impl TemplateType {
         }
     }
 
+    /// Canonical `LessonType` (`lesson.type`) matching `lib/domain/course/lesson.dart`.
+    pub fn default_lesson_type(self) -> &'static str {
+        match self {
+            TemplateType::Listening => "listening",
+            TemplateType::Dialogue => "dialogue",
+            TemplateType::Reading => "reading",
+            TemplateType::Review => "review",
+            TemplateType::Mastery => "challenge",
+            TemplateType::Guide
+            | TemplateType::Intro
+            | TemplateType::Practice
+            | TemplateType::Legacy => "normal",
+        }
+    }
+
     /// RGB color matching `TEMPLATE_COLORS` in `lesson_content.py` / `theme_tokens.py`.
     pub fn badge_rgb(self) -> [u8; 3] {
         match self {
@@ -99,6 +211,35 @@ impl TemplateType {
         }
     }
 
+    /// Canonical allowed content keys for this template (mirrors `CONTENT_BY_TEMPLATE`).
+    pub fn allowed_content_keys(self) -> &'static [&'static str] {
+        match self {
+            TemplateType::Guide => &["pages", "linkedGrammarPointIds"],
+            TemplateType::Intro | TemplateType::Practice => {
+                &["subLessons", "linkedGrammarPointIds"]
+            }
+            TemplateType::Review => &["subLessons", "stages", "reviewPolicy", "linkedGrammarPointIds"],
+            TemplateType::Listening => &["listeningPhases", "linkedGrammarPointIds"],
+            TemplateType::Dialogue => &["dialogueScene", "stages", "linkedGrammarPointIds"],
+            TemplateType::Reading => &["readingPassage", "stages", "linkedGrammarPointIds"],
+            TemplateType::Mastery => &["stages", "linkedGrammarPointIds"],
+            TemplateType::Legacy => &["stages", "subLessons", "listeningPhases", "linkedGrammarPointIds"],
+        }
+    }
+
+    /// Whether this template has a dedicated visual blueprint editor.
+    pub fn prefers_blueprint(self) -> bool {
+        matches!(
+            self,
+            TemplateType::Listening
+                | TemplateType::Reading
+                | TemplateType::Dialogue
+                | TemplateType::Guide
+                | TemplateType::Mastery
+        )
+    }
+
+    /// Build canonical empty `Lesson.content` map matching `lesson_content.py`.
     pub fn default_content(self) -> Map<String, Value> {
         let mut map = Map::new();
         match self {
@@ -107,14 +248,17 @@ impl TemplateType {
             }
             TemplateType::Intro | TemplateType::Practice | TemplateType::Review => {
                 map.insert("subLessons".to_string(), json!([]));
+                map.insert("linkedGrammarPointIds".to_string(), json!([]));
             }
             TemplateType::Listening => {
                 map.insert("listeningPhases".to_string(), json!([]));
             }
             TemplateType::Dialogue => {
+                map.insert("dialogueScene".to_string(), empty_dialogue_scene());
                 map.insert("stages".to_string(), json!([]));
             }
             TemplateType::Reading => {
+                map.insert("readingPassage".to_string(), empty_reading_passage());
                 map.insert("stages".to_string(), json!([]));
             }
             TemplateType::Mastery | TemplateType::Legacy => {
@@ -123,6 +267,252 @@ impl TemplateType {
         }
         map
     }
+}
+
+/// Canonical empty `ReadingPassage` JSON matching `lib/domain/course/reading_passage.dart`.
+pub fn empty_reading_passage() -> Value {
+    json!({
+        "title": "",
+        "paragraphs": [],
+        "difficulty": 1,
+        "linkedWordIds": [],
+        "linkedExpressionIds": [],
+        "wordFormMap": {},
+        "imageAlt": ""
+    })
+}
+
+/// Canonical empty `DialogueScene` JSON matching `lib/domain/course/dialogue_scene.dart`.
+pub fn empty_dialogue_scene() -> Value {
+    json!({
+        "id": CourseBundle::next_short_id("scene"),
+        "title": "",
+        "characters": [
+            { "id": "speaker-1", "name": "Ayşe" },
+            { "id": "learner", "name": "你" }
+        ],
+        "turns": []
+    })
+}
+
+/// Canonical `GuideBlock` JSON matching `lib/domain/course/guide_page.dart` (`runtimeType` + `id`).
+pub fn default_guide_block(kind: &str) -> Value {
+    let bid = CourseBundle::next_short_id("gb");
+    match kind {
+        "terms" => json!({
+            "runtimeType": "terms",
+            "id": bid,
+            "title": "关键术语",
+            "compact": false,
+            "items": [
+                {
+                    "text": "Merhaba",
+                    "translation": "你好",
+                    "note": ""
+                }
+            ]
+        }),
+        "classification" => {
+            let c1 = CourseBundle::next_short_id("gc");
+            let c2 = CourseBundle::next_short_id("gc");
+            json!({
+                "runtimeType": "classification",
+                "id": bid,
+                "title": "分类练习",
+                "instruction": "将词语归入对应类别",
+                "categories": [
+                    { "id": c1, "label": "前元音", "description": "e, i, ö, ü" },
+                    { "id": c2, "label": "后元音", "description": "a, ı, o, u" }
+                ],
+                "cards": [
+                    {
+                        "id": CourseBundle::next_short_id("gcard"),
+                        "text": "ev",
+                        "categoryId": c1,
+                        "hint": "",
+                        "highlight": "e"
+                    }
+                ],
+                "completionNote": ""
+            })
+        }
+        "suffixBuilder" => json!({
+            "runtimeType": "suffixBuilder",
+            "id": bid,
+            "title": "词缀构造器",
+            "instruction": "点击观察词根如何逐层加缀",
+            "examples": [
+                {
+                    "id": CourseBundle::next_short_id("gex"),
+                    "root": "ev",
+                    "rootMeaning": "家",
+                    "label": "复数变化",
+                    "steps": [
+                        {
+                            "suffix": "-ler",
+                            "result": "evler",
+                            "meaning": "家（复数）"
+                        }
+                    ]
+                }
+            ]
+        }),
+        "wordOrder" => json!({
+            "runtimeType": "wordOrder",
+            "id": bid,
+            "title": "语序演示",
+            "translation": "我在学土耳其语",
+            "tokens": [
+                {
+                    "id": CourseBundle::next_short_id("gtok"),
+                    "text": "Ben",
+                    "role": "主语",
+                    "meaning": "我",
+                    "optional": true
+                },
+                {
+                    "id": CourseBundle::next_short_id("gtok"),
+                    "text": "Türkçe",
+                    "role": "宾语",
+                    "meaning": "土耳其语",
+                    "optional": false
+                },
+                {
+                    "id": CourseBundle::next_short_id("gtok"),
+                    "text": "öğreniyorum",
+                    "role": "谓语",
+                    "meaning": "正在学习",
+                    "optional": false
+                }
+            ],
+            "optionalToggleLabel": "省略主语",
+            "note": ""
+        }),
+        _ => json!({
+            "runtimeType": "text",
+            "id": bid,
+            "title": "要点说明",
+            "body": "在此输入导览说明正文。"
+        }),
+    }
+}
+
+/// Canonical empty `GuidePage` JSON matching `lib/domain/course/guide_page.dart`.
+pub fn default_guide_page(title: &str) -> Value {
+    json!({
+        "id": CourseBundle::next_short_id("gp"),
+        "title": title,
+        "kicker": "",
+        "intro": "",
+        "blocks": [default_guide_block("text")]
+    })
+}
+
+/// Switch a lesson's template, preserving `linkedGrammarPointIds` and migrating existing items
+/// into the new template's primary container whenever structurally compatible.
+pub fn switch_template(lesson: &mut Lesson, new_template: TemplateType) {
+    let old_template = lesson.template_type();
+    if old_template == new_template && lesson.template.as_deref() == Some(new_template.as_str()) {
+        return;
+    }
+
+    let linked_gp = lesson.content.get("linkedGrammarPointIds").cloned();
+    // Collect any existing flat stages or subLesson items so switching templates does not silently
+    // discard authored work unless switching to Guide.
+    let existing_stages: Vec<Value> = if let Some(arr) = lesson.content.get("stages").and_then(Value::as_array) {
+        arr.clone()
+    } else if let Some(subs) = lesson.content.get("subLessons").and_then(Value::as_array) {
+        subs.iter()
+            .filter_map(|sl| sl.get("stages").and_then(Value::as_array))
+            .flatten()
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let existing_sub_lessons = lesson.content.get("subLessons").and_then(Value::as_array).cloned();
+    let existing_listening = lesson.content.get("listeningPhases").and_then(Value::as_array).cloned();
+    let existing_reading = lesson.content.get("readingPassage").cloned();
+    let existing_dialogue = lesson.content.get("dialogueScene").cloned();
+    let existing_pages = lesson.content.get("pages").and_then(Value::as_array).cloned();
+
+    let mut content = new_template.default_content();
+    match new_template {
+        TemplateType::Guide => {
+            if let Some(pages) = existing_pages.filter(|p| !p.is_empty()) {
+                content.insert("pages".to_string(), Value::Array(pages));
+            }
+        }
+        TemplateType::Intro | TemplateType::Practice | TemplateType::Review => {
+            if let Some(subs) = existing_sub_lessons.filter(|s| !s.is_empty()) {
+                content.insert("subLessons".to_string(), Value::Array(subs));
+            } else if !existing_stages.is_empty() {
+                content.insert(
+                    "subLessons".to_string(),
+                    json!([{
+                        "id": CourseBundle::next_short_id("sl"),
+                        "name": "小课 1",
+                        "stages": existing_stages
+                    }]),
+                );
+            }
+        }
+        TemplateType::Listening => {
+            if let Some(phases) = existing_listening.filter(|p| !p.is_empty()) {
+                content.insert("listeningPhases".to_string(), Value::Array(phases));
+            }
+        }
+        TemplateType::Dialogue => {
+            if let Some(scene) = existing_dialogue.filter(|v| v.is_object()) {
+                content.insert("dialogueScene".to_string(), scene);
+            }
+            if !existing_stages.is_empty() {
+                content.insert("stages".to_string(), Value::Array(existing_stages));
+            }
+        }
+        TemplateType::Reading => {
+            if let Some(rp) = existing_reading.filter(|v| v.is_object()) {
+                content.insert("readingPassage".to_string(), rp);
+            }
+            if !existing_stages.is_empty() {
+                content.insert("stages".to_string(), Value::Array(existing_stages));
+            }
+        }
+        TemplateType::Mastery => {
+            if !existing_stages.is_empty() {
+                // Mastery requires a single stage: merge all items into stage 0.
+                let mut merged_items = Vec::new();
+                for st in &existing_stages {
+                    if let Some(items) = st.get("items").and_then(Value::as_array) {
+                        merged_items.extend(items.iter().cloned());
+                    }
+                }
+                if !merged_items.is_empty() {
+                    content.insert(
+                        "stages".to_string(),
+                        json!([{
+                            "id": CourseBundle::next_short_id("st"),
+                            "name": "综合测验",
+                            "items": merged_items
+                        }]),
+                    );
+                }
+            }
+        }
+        TemplateType::Legacy => {
+            if !existing_stages.is_empty() {
+                content.insert("stages".to_string(), Value::Array(existing_stages));
+            }
+        }
+    }
+
+    if let Some(gp) = linked_gp {
+        content.insert("linkedGrammarPointIds".to_string(), gp);
+    }
+
+    lesson.template = Some(new_template.as_str().to_string());
+    lesson.lesson_type = Some(new_template.default_lesson_type().to_string());
+    lesson.content = content;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -351,6 +741,10 @@ impl InteractionType {
                     FieldSpec::opt("sourceNoteId", FieldKind::String),
                     FieldSpec::opt("audioAssets", FieldKind::StringList),
                     FieldSpec::opt("imageAssets", FieldKind::StringList),
+                    FieldSpec::opt("frontAudioAssets", FieldKind::StringList),
+                    FieldSpec::opt("frontImageAssets", FieldKind::StringList),
+                    FieldSpec::opt("backAudioAssets", FieldKind::StringList),
+                    FieldSpec::opt("backImageAssets", FieldKind::StringList),
                 ]
             },
             InteractionType::AnkiHtmlCard => const {
@@ -363,6 +757,8 @@ impl InteractionType {
                     FieldSpec::opt("allowJs", FieldKind::Bool),
                     FieldSpec::opt("sourceNoteId", FieldKind::String),
                     FieldSpec::opt("sourceCardId", FieldKind::String),
+                    FieldSpec::opt("audioAssets", FieldKind::StringList),
+                    FieldSpec::opt("wordId", FieldKind::String),
                 ]
             },
             InteractionType::ReadAloud => const {
@@ -370,38 +766,39 @@ impl InteractionType {
                     FieldSpec::opt("id", FieldKind::String),
                     FieldSpec::req("targetText", FieldKind::String),
                     FieldSpec::opt("prompt", FieldKind::String),
-                    FieldSpec::opt("audioAsset", FieldKind::String),
-                    FieldSpec::opt("hint", FieldKind::String),
                     FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
                 ]
             },
             InteractionType::ImageRecall => const {
                 &[
                     FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("imageAsset", FieldKind::String),
-                    FieldSpec::req("expected", FieldKind::String),
-                    FieldSpec::opt("acceptedAnswers", FieldKind::StringList),
-                    FieldSpec::opt("prompt", FieldKind::String),
-                    FieldSpec::opt("imageAlt", FieldKind::String),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                    FieldSpec::req("imageAssets", FieldKind::StringList),
+                    FieldSpec::req("answerText", FieldKind::String),
+                    FieldSpec::opt("hint", FieldKind::String),
+                    FieldSpec::opt("sourceNoteId", FieldKind::String),
                 ]
             },
             InteractionType::Dictation => const {
                 &[
                     FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("audioAsset", FieldKind::String),
+                    FieldSpec::req("audioAssets", FieldKind::StringList),
                     FieldSpec::req("expected", FieldKind::String),
-                    FieldSpec::opt("acceptedAnswers", FieldKind::StringList),
-                    FieldSpec::opt("prompt", FieldKind::String),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                    FieldSpec::opt("hint", FieldKind::String),
+                    FieldSpec::opt("sourceNoteId", FieldKind::String),
                 ]
             },
         }
     }
 
     /// Build a valid default JSON object for a newly inserted interaction item.
+    /// Aligns with `lesson_content.py:default_interaction`.
     pub fn default_item_json(self) -> Value {
+        let prefix: String = self.as_str().chars().take(2).collect();
         let mut obj = Map::new();
+        obj.insert(
+            "id".to_string(),
+            Value::String(CourseBundle::next_short_id(&prefix)),
+        );
         obj.insert(
             "runtimeType".to_string(),
             Value::String(self.as_str().to_string()),
@@ -422,8 +819,152 @@ impl InteractionType {
             };
             obj.insert(spec.name.to_string(), val);
         }
+        // Apply canonical non-zero optional defaults matching Flutter / lesson_content.py.
+        match self {
+            InteractionType::MultiSelect => {
+                obj.insert("minSelections".to_string(), json!(1));
+                obj.insert("maxSelections".to_string(), json!(2_147_483_647_i64));
+            }
+            InteractionType::ListenOnly => {
+                obj.insert("prompt".to_string(), json!("Listen to the summary"));
+            }
+            InteractionType::ReadAloud => {
+                obj.insert("prompt".to_string(), json!("Read the sentence aloud"));
+            }
+            _ => {}
+        }
         Value::Object(obj)
     }
+}
+
+const SEMANTIC_FIELD_GROUPS: &[&[&str]] = &[
+    &["prompt", "sentence", "source", "statement", "front", "frontHtml"],
+    &[
+        "expected",
+        "answer",
+        "expectedAnswer",
+        "answerText",
+        "targetText",
+        "back",
+        "backHtml",
+    ],
+    &["correctIndex", "correctIndices"],
+    &["options"],
+    &["choices"],
+    &["acceptedAnswers"],
+    &["wordId"],
+    &["audioAsset"],
+    &["audioAssets"],
+    &["imageAsset"],
+    &["imageAssets"],
+    &["context"],
+    &["transcript"],
+    &["hints"],
+    &["hint"],
+    &["grammarPointId"],
+    &["id"],
+];
+
+fn field_semantic_group(field: &str) -> Option<&'static str> {
+    for group in SEMANTIC_FIELD_GROUPS {
+        if group.contains(&field) {
+            return Some(group[0]);
+        }
+    }
+    None
+}
+
+/// Switch an interaction item to `new_type`, preserving its `id` and semantically equivalent
+/// fields across runtime types (mirrors `lesson_content.py:switch_runtime_type`).
+pub fn switch_runtime_type(item: &Value, new_type: InteractionType) -> Value {
+    let mut new_item = new_type.default_item_json();
+    let Some(old_map) = item.as_object() else {
+        return new_item;
+    };
+    let Some(new_map) = new_item.as_object_mut() else {
+        return new_item;
+    };
+
+    let new_specs = new_type.field_specs();
+    let new_names: std::collections::HashSet<&str> = new_specs.iter().map(|s| s.name).collect();
+    let mut semantic_values: std::collections::HashMap<String, Value> =
+        std::collections::HashMap::new();
+
+    for (k, v) in old_map {
+        if k == "runtimeType" || v.is_null() {
+            continue;
+        }
+        if new_names.contains(k.as_str()) {
+            semantic_values.insert(k.clone(), v.clone());
+            continue;
+        }
+        if let Some(group) = field_semantic_group(k) {
+            semantic_values
+                .entry(group.to_string())
+                .or_insert_with(|| v.clone());
+        }
+    }
+
+    for spec in new_specs {
+        if spec.name == "id" {
+            if let Some(id) = old_map.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                new_map.insert("id".to_string(), Value::String(id.to_string()));
+            }
+            continue;
+        }
+        let candidate = semantic_values.get(spec.name).cloned().or_else(|| {
+            field_semantic_group(spec.name).and_then(|g| semantic_values.get(g).cloned())
+        });
+        let Some(val) = candidate else {
+            continue;
+        };
+        let coerced = match spec.kind {
+            FieldKind::String
+            | FieldKind::RefWord
+            | FieldKind::RefExpression
+            | FieldKind::RefGrammar => match val {
+                Value::String(s) => Some(Value::String(s)),
+                _ => None,
+            },
+            FieldKind::StringList => match val {
+                Value::Array(arr) if arr.iter().all(Value::is_string) => Some(Value::Array(arr)),
+                Value::String(s) if !s.trim().is_empty() => Some(Value::Array(vec![Value::String(s)])),
+                _ => None,
+            },
+            FieldKind::IntList => match val {
+                Value::Array(arr) if arr.iter().all(|v| v.as_i64().is_some()) => {
+                    Some(Value::Array(arr))
+                }
+                Value::Number(n) if n.as_i64().is_some() => Some(Value::Array(vec![Value::Number(n)])),
+                _ => None,
+            },
+            FieldKind::Int => match val {
+                Value::Number(n) if n.as_i64().is_some() => Some(Value::Number(n)),
+                Value::String(s) => s.trim().parse::<i64>().ok().map(|n| json!(n)),
+                Value::Array(arr) => arr.first().and_then(Value::as_i64).map(|n| json!(n)),
+                _ => None,
+            },
+            FieldKind::Bool => match val {
+                Value::Bool(b) => Some(Value::Bool(b)),
+                Value::String(s) => {
+                    let low = s.trim().to_lowercase();
+                    if matches!(low.as_str(), "true" | "1" | "yes") {
+                        Some(Value::Bool(true))
+                    } else if matches!(low.as_str(), "false" | "0" | "no") {
+                        Some(Value::Bool(false))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
+        };
+        if let Some(v) = coerced {
+            new_map.insert(spec.name.to_string(), v);
+        }
+    }
+
+    new_item
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

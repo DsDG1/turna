@@ -86,7 +86,7 @@ pub fn init_new_course(
 
     let vocab = sample_vocab(lang);
     let expressions = sample_expressions(lang);
-    let grammar_points = sample_grammar_points(lang);
+    let grammar_points = sample_grammar_points(lang, &expressions);
 
     let mut index_sections = Vec::new();
     let mut sections = Vec::new();
@@ -111,8 +111,6 @@ pub fn init_new_course(
         } else {
             let first_word = vocab.first();
             for li in 1..=lessons_per_unit {
-                let mut extra = BTreeMap::new();
-                extra.insert("type".to_string(), Value::String("normal".to_string()));
                 let placeholder_item = if let Some(w) = first_word {
                     json!({
                         "id": format!("{sid}-u1-l{li}-i1"),
@@ -133,6 +131,7 @@ pub fn init_new_course(
                     id: format!("{sid}-u1-l{li}"),
                     name: format!("Lesson {li}"),
                     description: String::new(),
+                    lesson_type: Some("normal".to_string()),
                     template: None,
                     prerequisite_lesson_ids: Vec::new(),
                     content: json_map(json!({
@@ -144,20 +143,18 @@ pub fn init_new_course(
                             }
                         ]
                     })),
-                    extra,
+                    extra: BTreeMap::new(),
                 });
             }
         }
-
-        let mut unit_extra = BTreeMap::new();
-        unit_extra.insert("prerequisiteUnitIds".to_string(), json!([]));
 
         let unit = Unit {
             id: format!("{sid}-u1"),
             name: "Unit 1".to_string(),
             description: String::new(),
+            prerequisite_unit_ids: Some(Vec::new()),
             lessons,
-            extra: unit_extra,
+            extra: BTreeMap::new(),
         };
 
         sections.push(Section {
@@ -195,7 +192,12 @@ pub fn init_new_course(
         vocab,
         expressions,
         grammar_points,
+        vocab_version: 1,
         expressions_version: 1,
+        grammar_version: Some(1),
+        vocab_extra: BTreeMap::new(),
+        expressions_extra: BTreeMap::new(),
+        grammar_extra: BTreeMap::new(),
     };
 
     write_files_to_dir(&bundle, dir)?;
@@ -203,34 +205,38 @@ pub fn init_new_course(
 }
 
 fn sample_vocab(lang: &str) -> Vec<VocabEntry> {
-    let pairs: &[(&str, &str, &str)] = if lang.eq_ignore_ascii_case("tr") {
+    let pairs: &[(&str, &str, &str, &str, &str)] = if lang.eq_ignore_ascii_case("tr") {
         &[
-            ("w-merhaba", "Merhaba", "你好"),
-            ("w-tesekkurler", "Teşekkürler", "谢谢"),
-            ("w-gule-gule", "Güle güle", "再见"),
-            ("w-su", "su", "水"),
-            ("w-cay", "çay", "茶"),
+            ("w-merhaba", "Merhaba", "你好", "greeting", "interjection"),
+            ("w-tesekkurler", "Teşekkürler", "谢谢", "greeting", "interjection"),
+            ("w-gule-gule", "Güle güle", "再见", "greeting", "interjection"),
+            ("w-su", "su", "水", "food", "noun"),
+            ("w-cay", "çay", "茶", "food", "noun"),
         ]
     } else {
         &[
-            ("w-hello", "Hello", "你好"),
-            ("w-thanks", "Thank you", "谢谢"),
-            ("w-goodbye", "Goodbye", "再见"),
-            ("w-water", "Water", "水"),
-            ("w-tea", "Tea", "茶"),
+            ("w-hello", "Hello", "你好", "greeting", "interjection"),
+            ("w-thanks", "Thank you", "谢谢", "greeting", "interjection"),
+            ("w-goodbye", "Goodbye", "再见", "greeting", "interjection"),
+            ("w-water", "Water", "水", "food", "noun"),
+            ("w-tea", "Tea", "茶", "food", "noun"),
         ]
     };
 
     pairs
         .iter()
-        .map(|(id, term, trans)| VocabEntry {
-            id: (*id).to_string(),
-            term: (*term).to_string(),
-            translation: (*trans).to_string(),
-            pronunciation: None,
-            tags: Vec::new(),
-            level: Some("A1".to_string()),
-            extra: BTreeMap::new(),
+        .map(|(id, term, trans, tag, pos)| {
+            let mut extra = BTreeMap::new();
+            extra.insert("pos".to_string(), Value::String((*pos).to_string()));
+            VocabEntry {
+                id: (*id).to_string(),
+                term: (*term).to_string(),
+                translation: (*trans).to_string(),
+                pronunciation: None,
+                tags: vec![(*tag).to_string()],
+                level: Some("A1".to_string()),
+                extra,
+            }
         })
         .collect()
 }
@@ -246,22 +252,26 @@ fn sample_expressions(lang: &str) -> Vec<ExpressionEntry> {
         term: term.to_string(),
         translation: trans.to_string(),
         pronunciation: None,
-        tags: Vec::new(),
+        tags: vec!["greeting".to_string()],
         level: Some("A1".to_string()),
         extra: BTreeMap::new(),
     }]
 }
 
-fn sample_grammar_points(lang: &str) -> Vec<GrammarPoint> {
-    let (id, title, summary) = if lang.eq_ignore_ascii_case("tr") {
+fn sample_grammar_points(lang: &str, expressions: &[ExpressionEntry]) -> Vec<GrammarPoint> {
+    let (id, title, explanation) = if lang.eq_ignore_ascii_case("tr") {
         ("g-greetings", "基础问候语", "用于日常见面与道别的常用礼貌表达。")
     } else {
         ("g-greetings", "Basic Greetings", "Polite everyday greeting phrases.")
     };
+    let ex_ids: Vec<String> = expressions.iter().map(|e| e.id.clone()).collect();
     vec![GrammarPoint {
         id: id.to_string(),
         title: title.to_string(),
-        summary: summary.to_string(),
+        explanation: explanation.to_string(),
+        example_expression_ids: ex_ids,
+        example_sentence_ids: Vec::new(),
+        practice_items: Vec::new(),
         level: Some("A1".to_string()),
         extra: BTreeMap::new(),
     }]
@@ -284,20 +294,17 @@ fn build_sample_intro_lesson(vocab: &[VocabEntry]) -> Lesson {
         items.push(json!({
             "id": "i-mc-1",
             "runtimeType": "multipleChoice",
-            "prompt": format!("“{}” 对应的词是？", a.translation),
+            "prompt": format!("“{}” 对应的表达是？", a.translation),
             "options": [a.term, b.term],
             "correctIndex": 0,
-            "wordId": a.id,
         }));
     }
-
-    let mut extra = BTreeMap::new();
-    extra.insert("type".to_string(), Value::String("normal".to_string()));
 
     Lesson {
         id: "section1-u1-l1".to_string(),
         name: "Lesson 1 · 问候".to_string(),
         description: "示例新词引入课".to_string(),
+        lesson_type: Some("normal".to_string()),
         template: Some("intro".to_string()),
         prerequisite_lesson_ids: Vec::new(),
         content: json_map(json!({
@@ -316,6 +323,6 @@ fn build_sample_intro_lesson(vocab: &[VocabEntry]) -> Lesson {
             ],
             "linkedGrammarPointIds": ["g-greetings"]
         })),
-        extra,
+        extra: BTreeMap::new(),
     }
 }

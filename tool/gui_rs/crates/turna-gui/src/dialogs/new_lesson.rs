@@ -5,7 +5,8 @@
 use egui::{ComboBox, RichText, ScrollArea, TextEdit};
 use serde_json::json;
 use turna_course_core::{
-    build_preset_lesson, CourseBundle, CourseStore, InteractionType, TemplateType, LESSON_PRESETS,
+    build_preset_lesson, default_guide_page, CourseBundle, CourseStore, InteractionType,
+    TemplateType, LESSON_PRESETS,
 };
 
 use crate::theme::BRAND_TEAL;
@@ -92,15 +93,18 @@ impl NewLessonDialogState {
         }
         match self.template {
             TemplateType::Listening => {
+                let canonical_types = ["wordPairing", "dialogue", "summary"];
                 let mut phases = Vec::new();
                 for i in 0..self.listening_phase_count.max(1) {
+                    let ptype = canonical_types[i.min(canonical_types.len() - 1)];
                     let mut items = Vec::new();
                     for _ in 0..self.items_per_stage.max(1) {
                         items.push(InteractionType::ListenAndPick.default_item_json());
                     }
                     phases.push(json!({
                         "id": CourseBundle::next_short_id("lp"),
-                        "title": format!("听力阶段 {}", i + 1),
+                        "name": format!("听力阶段 {}", i + 1),
+                        "type": ptype,
                         "audioAsset": "",
                         "transcript": "",
                         "items": items
@@ -131,17 +135,23 @@ impl NewLessonDialogState {
             }
             TemplateType::Guide => {
                 let pages: Vec<serde_json::Value> = (0..self.guide_page_count.max(1))
-                    .map(|i| {
-                        json!({
-                            "id": CourseBundle::next_short_id("pg"),
-                            "title": format!("第 {} 页", i + 1),
-                            "kicker": "导览",
-                            "intro": "",
-                            "blocks": [{ "type": "text", "text": "" }]
-                        })
-                    })
+                    .map(|i| default_guide_page(&format!("第 {} 页", i + 1)))
                     .collect();
                 json!({ "pages": pages })
+            }
+            TemplateType::Mastery => {
+                // Mastery is canonically single-stage
+                let mut items = Vec::new();
+                for _ in 0..self.items_per_stage.max(3) {
+                    items.push(self.primary_interaction.default_item_json());
+                }
+                json!({
+                    "stages": [{
+                        "id": CourseBundle::next_short_id("st"),
+                        "name": "精通测评",
+                        "items": items
+                    }]
+                })
             }
             TemplateType::Dialogue => {
                 json!({

@@ -1,9 +1,10 @@
-//! Pure-Rust overview statistics and Markdown export.
+//! Pure-Rust overview statistics and hierarchical Markdown export.
 //!
 //! Mirrors `tool/gui/src/backend/overview_stats.py`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::health::compute_section_quality_mean;
 use crate::model::CourseBundle;
 use crate::schema::{InteractionType, TemplateType};
 use crate::validator::{Problem, ProblemLevel};
@@ -17,6 +18,9 @@ pub struct SectionSummary {
     pub lesson_count: usize,
     pub empty_lesson_count: usize,
     pub item_count: usize,
+    pub quality_mean: f32,
+    pub quality_badge: String, // "ok" | "warning" | "error"
+    pub template_counts: BTreeMap<String, usize>,
     pub interaction_counts: BTreeMap<String, usize>,
 }
 
@@ -36,6 +40,7 @@ pub struct OverviewStats {
     pub grammar_total: usize,
     pub grammar_referenced: usize,
     pub template_counts: BTreeMap<String, usize>,
+    pub interaction_counts: BTreeMap<String, usize>,
     pub sections: Vec<SectionSummary>,
 }
 
@@ -75,17 +80,25 @@ impl OverviewStats {
                 .iter()
                 .find(|s| s.id == section.id)
                 .and_then(|s| s.level.clone());
-            let level = section
-                .level
-                .clone()
-                .or(shell_level)
-                .unwrap_or_default();
+            let level = section.level.clone().or(shell_level).unwrap_or_default();
+
+            let quality_mean = compute_section_quality_mean(section, &bundle.vocab);
+            let quality_badge = if quality_mean >= 0.80 {
+                "ok"
+            } else if quality_mean >= 0.65 {
+                "warning"
+            } else {
+                "error"
+            }
+            .to_string();
 
             let mut sec_summary = SectionSummary {
                 id: section.id.clone(),
                 name: section.name.clone(),
                 level,
                 unit_count: section.units.len(),
+                quality_mean,
+                quality_badge,
                 ..Default::default()
             };
 
@@ -97,18 +110,20 @@ impl OverviewStats {
 
                 for lesson in &unit.lessons {
                     let tpl = lesson.template_type().as_str().to_string();
-                    *stats.template_counts.entry(tpl).or_insert(0) += 1;
+                    *stats.template_counts.entry(tpl.clone()).or_insert(0) += 1;
+                    *sec_summary.template_counts.entry(tpl).or_insert(0) += 1;
 
                     let items = lesson.item_count();
                     sec_summary.item_count += items;
                     stats.total_items += items;
-                    if items == 0 {
+                    if lesson.is_empty() {
                         sec_summary.empty_lesson_count += 1;
                         stats.empty_lesson_count += 1;
                     }
 
                     for rt in lesson.collect_interaction_types() {
-                        *sec_summary.interaction_counts.entry(rt).or_insert(0) += 1;
+                        *sec_summary.interaction_counts.entry(rt.clone()).or_insert(0) += 1;
+                        *stats.interaction_counts.entry(rt).or_insert(0) += 1;
                     }
 
                     let refs = lesson.collect_resource_refs();
@@ -192,8 +207,8 @@ impl OverviewStats {
                 format!(" [{}]", sec.level)
             };
             out.push_str(&format!(
-                "### {} (`{}`){}\n\n",
-                sec.name, sec.id, level_tag
+                "### {} (`{}`){} · 质量 {:.2} ({})\n\n",
+                sec.name, sec.id, level_tag, sec.quality_mean, sec.quality_badge
             ));
             out.push_str(&format!(
                 "- {} Units · {} Lessons（空 {}）· {} 题/页\n",
@@ -213,6 +228,65 @@ impl OverviewStats {
                 out.push_str(&format!("- 题型构成: {}\n", parts.join(" · ")));
             }
             out.push('\n');
+        }
+        out
+    }
+
+    /// Export full hierarchical Markdown including Unit / Lesson rows with optional search & template filters
+    /// (mirrors `overview_stats.py:export_markdown`).
+    pub fn to_markdown_with_hierarchy(
+        &self,
+        bundle: &CourseBundle,
+        search_filter: &str,
+        template_filter: Option<&str>,
+    ) -> String {
+        let mut out = self.to_markdown(&bundle.index.language);
+        let q = search_filter.trim().to_lowercase();
+        out.push_str("## 课时清单\n\n");
+        for sec in &bundle.sections {
+            let mut sec_lines = Vec::new();
+            for u in &sec.units {
+                let mut u_lines = Vec::new();
+                for l in &u.lessons {
+                    let tpl = l.template_type().as_str();
+                    if let Some(tf) = template_filter {
+                        if tpl != tf {
+                            continue;
+                        }
+                    }
+                    if !q.is_empty()
+                        && !sec.name.to_lowercase().contains(&q)
+                        && !sec.id.to_lowercase().contains(&q)
+                        && !u.name.to_lowercase().contains(&q)
+                        && !u.id.to_lowercase().contains(&q)
+                        && !l.name.to_lowercase().contains(&q)
+                        && !l.id.to_lowercase().contains(&q)
+                    {
+                        continue;
+                    }
+                    let empty_tag = if l.is_empty() { "（空）" } else { "" };
+                    u_lines.push(format!(
+                        "  - `{}` {} [{}] — {} 题/页{}",
+                        l.id,
+                        l.name,
+                        l.template_type().label(),
+                        l.item_count(),
+                        empty_tag
+                    ));
+                }
+                if !u_lines.is_empty() {
+                    sec_lines.push(format!("- **{}** (`{}`)", u.name, u.id));
+                    sec_lines.extend(u_lines);
+                }
+            }
+            if !sec_lines.is_empty() {
+                out.push_str(&format!("### {} (`{}`)\n\n", sec.name, sec.id));
+                for line in sec_lines {
+                    out.push_str(&line);
+                    out.push('\n');
+                }
+                out.push('\n');
+            }
         }
         out
     }

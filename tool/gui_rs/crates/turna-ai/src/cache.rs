@@ -83,6 +83,24 @@ impl ResponseCache {
         }
     }
 
+    /// Fetch a cached value and verify it with `validator`. If validation fails, evict the entry
+    /// and count it as a miss so corrupted/stale responses are never replayed.
+    pub fn get_validated<F>(&self, key: &str, validator: F) -> Option<String>
+    where
+        F: FnOnce(&str) -> bool,
+    {
+        let mut guard = self.inner.lock().ok()?;
+        if let Some(val) = guard.lru.get(key).cloned() {
+            if validator(&val) {
+                guard.hits += 1;
+                return Some(val);
+            }
+            guard.lru.pop(key);
+        }
+        guard.misses += 1;
+        None
+    }
+
     pub fn put(&self, key: String, value: String) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.lru.put(key, value);

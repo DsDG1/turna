@@ -296,3 +296,102 @@ pub fn extract_str_list(item: &Value, key: &str) -> Vec<String> {
         })
         .unwrap_or_default()
 }
+
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_add(0x9E37_79B9_7F4A_7C15))
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn next_f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)
+    }
+
+    fn next_range(&mut self, lo: usize, hi_inclusive: usize) -> usize {
+        if hi_inclusive <= lo {
+            return lo;
+        }
+        let span = (hi_inclusive - lo + 1) as u64;
+        lo + (self.next_u64() % span) as usize
+    }
+}
+
+/// Sample a subset of review-pool items according to `review_policy` using weighted sampling
+/// without replacement keyed by `typeWeights` (ADR 0071, mirrors `answer_grading.py:sample_review_pool`).
+pub fn sample_review_pool(
+    items: &[Value],
+    review_policy: Option<&Value>,
+    seed: Option<u64>,
+) -> Vec<Value> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let Some(policy) = review_policy.and_then(Value::as_object) else {
+        return items.to_vec();
+    };
+
+    let seed_val = seed.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(42)
+    });
+    let mut rng = SplitMix64::new(seed_val);
+
+    let min_items = policy
+        .get("minItems")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .max(1) as usize;
+    let max_items = policy
+        .get("maxItems")
+        .and_then(Value::as_u64)
+        .unwrap_or(items.len() as u64)
+        .max(min_items as u64) as usize;
+    let target = items.len().min(rng.next_range(min_items, max_items));
+    let raw_weights = policy.get("typeWeights").and_then(Value::as_object);
+
+    let mut remaining = items.to_vec();
+    let mut selected = Vec::with_capacity(target);
+
+    for _ in 0..target {
+        let mut weights = Vec::with_capacity(remaining.len());
+        for item in &remaining {
+            let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+            let w = raw_weights
+                .and_then(|m| m.get(rt))
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(1.0);
+            weights.push(w);
+        }
+        let total: f64 = weights.iter().sum();
+        let idx = if total <= 0.0 {
+            rng.next_range(0, remaining.len().saturating_sub(1))
+        } else {
+            let pick = rng.next_f64() * total;
+            let mut acc = 0.0;
+            let mut chosen = remaining.len() - 1;
+            for (cand_idx, w) in weights.iter().enumerate() {
+                acc += *w;
+                if pick <= acc {
+                    chosen = cand_idx;
+                    break;
+                }
+            }
+            chosen
+        };
+        selected.push(remaining.remove(idx));
+    }
+
+    selected
+}

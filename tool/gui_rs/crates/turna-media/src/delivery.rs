@@ -1,34 +1,106 @@
-//! Finalization delivery check: same-ID content diff, media manifest hard gate,
-//! and Markdown release report export.
+//! Finalization delivery check, lossless media/audio manifest R/W, built-in course
+//! registration (`assets/courses/manifest.json` + `pubspec.yaml`), and `.turnapack` v1/v2 export.
 //!
 //! Mirrors `tool/gui/src/backend/course_delivery.py` & `manifest_service.py`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use chrono::Local;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use turna_course_core::CourseBundle;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{json, Map, Value};
+use turna_course_core::{
+    find_workspace_or_repo_root, is_internal_media_uri, language_sound_dir,
+    resolve_course_asset_path, write_json_atomic, CourseBundle, ALLOWED_AUDIO_EXTENSIONS,
+    ALLOWED_IMAGE_EXTENSIONS,
+};
 
 const IMAGE_STR_KEYS: &[&str] = &["imageAsset"];
 const IMAGE_LIST_KEYS: &[&str] = &["imageAssets", "frontImageAssets", "backImageAssets"];
 const AUDIO_STR_KEYS: &[&str] = &["audioAsset"];
 const AUDIO_LIST_KEYS: &[&str] = &["audioAssets", "frontAudioAssets", "backAudioAssets"];
 
+const REFERENCE_STRING_KEYS: &[&str] = &[
+    "wordId",
+    "expressionId",
+    "grammarPointId",
+    "introducedInLessonId",
+    "nextLessonId",
+    "nextSubLessonId",
+    "interactionId",
+    "speakerId",
+    "categoryId",
+];
+
+const REFERENCE_LIST_KEYS: &[&str] = &[
+    "prerequisiteSectionIds",
+    "prerequisiteUnitIds",
+    "prerequisiteLessonIds",
+    "linkedGrammarPointIds",
+    "linkedWordIds",
+    "linkedExpressionIds",
+    "exampleExpressionIds",
+    "exampleSentenceIds",
+    "targetExpressionIds",
+    "targetGrammarPointIds",
+];
+
+const MEDIA_STRING_KEYS: &[&str] = &["audioAsset", "imageAsset"];
+const MEDIA_LIST_KEYS: &[&str] = &[
+    "audioAssets",
+    "imageAssets",
+    "frontAudioAssets",
+    "frontImageAssets",
+    "backAudioAssets",
+    "backImageAssets",
+];
+
+const ALWAYS_RESERVED_CODES: &[&str] = &["tr", "fr", "anki"];
+const DEFAULT_LICENSE_NAME: &str = "All rights reserved";
+const MAX_TURNAPACK_V1_BYTES: usize = 20 * 1024 * 1024;
+const MAX_TURNAPACK_V2_BYTES: u64 = 80 * 1024 * 1024;
+
 pub const FINAL_MEDIA_STATUSES: &[&str] = &["approved", "existing-asset"];
 pub const FINAL_AUDIO_STATUSES: &[&str] = &["approved"];
+
+pub const MEDIA_REVIEW_STATUSES: &[&str] = &[
+    "pending",
+    "generated",
+    "rendered-locally",
+    "approved",
+    "existing-asset",
+    "needs-revision",
+];
+
+pub const AUDIO_REVIEW_STATUSES: &[&str] = &["pending", "generated", "approved", "needs-revision"];
 
 #[derive(Debug, Clone, Default)]
 pub struct CourseMediaRefs {
     pub images: BTreeSet<String>,
     pub audios: BTreeSet<String>,
+    /// Bare vocab/expression IDs handled by word-level TTS (excluded from listening audio gate).
+    pub tts_ids: BTreeSet<String>,
 }
 
-/// Scan `sections`, `vocab`, and `expressions` for all referenced image & audio assets.
+/// Scan `sections`, `vocab`, `expressions`, and `grammar_points` for referenced image & audio assets.
+/// Word/expression IDs used as TTS references are recorded in `tts_ids` and excluded from `audios`.
 pub fn collect_course_media_references(bundle: &CourseBundle) -> CourseMediaRefs {
     let mut refs = CourseMediaRefs::default();
+    for w in &bundle.vocab {
+        let id = w.id.trim();
+        if !id.is_empty() {
+            refs.tts_ids.insert(id.to_string());
+        }
+    }
+    for e in &bundle.expressions {
+        let id = e.id.trim();
+        if !id.is_empty() {
+            refs.tts_ids.insert(id.to_string());
+        }
+    }
+
     if let Ok(v) = serde_json::to_value(&bundle.sections) {
         walk_media(&v, &mut refs);
     }
@@ -38,14 +110,27 @@ pub fn collect_course_media_references(bundle: &CourseBundle) -> CourseMediaRefs
     if let Ok(v) = serde_json::to_value(&bundle.expressions) {
         walk_media(&v, &mut refs);
     }
+    if let Ok(v) = serde_json::to_value(&bundle.grammar_points) {
+        walk_media(&v, &mut refs);
+    }
+
+    // Filter out bare word/expression TTS IDs from audited audio references
+    let tts_ids = refs.tts_ids.clone();
+    refs.audios.retain(|aud| {
+        if aud.contains('/') {
+            return true;
+        }
+        let stem = aud.strip_suffix(".mp3").unwrap_or(aud);
+        !tts_ids.contains(aud) && !tts_ids.contains(stem)
+    });
+
     refs
 }
 
 fn record_ref(raw: &str, target: &mut BTreeSet<String>) {
     let s = raw.trim().replace('\\', "/");
     if s.is_empty()
-        || s.starts_with("anki://")
-        || s.starts_with("turnapack://")
+        || is_internal_media_uri(&s)
         || s.starts_with("http://")
         || s.starts_with("https://")
     {
@@ -94,43 +179,17 @@ fn walk_media(val: &Value, refs: &mut CourseMediaRefs) {
 
 /// Map language code to `assets/sounds/<lang_dir>` folder name (`tr` -> `turkish`).
 pub fn sounds_lang_dir(language_code: &str) -> String {
-    match language_code.trim().to_lowercase().as_str() {
-        "tr" | "turkish" => "turkish".to_string(),
-        other if !other.is_empty() => other.to_string(),
-        _ => "turkish".to_string(),
-    }
+    language_sound_dir(language_code)
 }
 
-/// Resolve an image or audio asset path on disk relative to course_dir / workspace / repo root.
+/// Resolve an image or audio asset path on disk via the unified core resolver.
 pub fn resolve_asset_on_disk(
     course_dir: &Path,
     language_code: &str,
     asset_ref: &str,
-    is_audio: bool,
+    _is_audio: bool,
 ) -> Option<PathBuf> {
-    let ref_norm = asset_ref.trim().replace('\\', "/");
-    if ref_norm.is_empty() || ref_norm.contains("://") {
-        return None;
-    }
-
-    let rel_path = if is_audio && !ref_norm.contains('/') {
-        let stem = ref_norm.strip_suffix(".mp3").unwrap_or(&ref_norm);
-        format!("assets/sounds/{}/listening/{stem}.mp3", sounds_lang_dir(language_code))
-    } else {
-        ref_norm
-    };
-
-    let mut candidates = vec![course_dir.join(&rel_path)];
-    if let Some(parent) = course_dir.parent() {
-        candidates.push(parent.join(&rel_path));
-    }
-    for anc in course_dir.ancestors() {
-        if anc.join("pubspec.yaml").is_file() || anc.join("assets").is_dir() {
-            candidates.push(anc.join(&rel_path));
-            break;
-        }
-    }
-    candidates.into_iter().find(|p| p.is_file())
+    resolve_course_asset_path(course_dir, language_code, asset_ref)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,8 +215,8 @@ impl MediaGateReport {
     }
 }
 
-fn load_manifest_statuses(path: &Path) -> HashMap<String, String> {
-    let mut map = HashMap::new();
+fn load_manifest_statuses(path: &Path) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
     let Ok(raw) = fs::read_to_string(path) else {
         return map;
     };
@@ -165,9 +224,9 @@ fn load_manifest_statuses(path: &Path) -> HashMap<String, String> {
         return map;
     };
     let entries = val
-        .get("entries")
-        .or_else(|| val.get("items"))
-        .or_else(|| val.get("assets"));
+        .get("assets")
+        .or_else(|| val.get("entries"))
+        .or_else(|| val.get("items"));
     if let Some(arr) = entries.and_then(Value::as_array) {
         for item in arr {
             let asset = item
@@ -189,22 +248,29 @@ fn load_manifest_statuses(path: &Path) -> HashMap<String, String> {
                 map.insert(asset, status);
             }
         }
-    } else if let Some(obj) = entries.and_then(Value::as_object) {
+    } else if let Some(obj) = entries
+        .and_then(Value::as_object)
+        .or_else(|| val.as_object())
+    {
         for (k, v) in obj {
-            let status = v
+            let Some(item) = v.as_object() else {
+                continue;
+            };
+            let status = item
                 .get("reviewStatus")
-                .or_else(|| v.get("status"))
+                .or_else(|| item.get("status"))
                 .and_then(Value::as_str)
                 .unwrap_or("pending")
                 .trim()
                 .to_lowercase();
-            map.insert(k.replace('\\', "/"), status);
+            map.insert(k.trim().replace('\\', "/"), status);
         }
     }
     map
 }
 
 /// Enforce the finalization media hard gate against `media_manifest.json` & `audio_manifest.json`.
+/// Reports `missing_file` and manifest registration/approval issues independently (never masking one with another).
 pub fn audit_delivery_media_gate(bundle: &CourseBundle, course_dir: &Path) -> MediaGateReport {
     let refs = collect_course_media_references(bundle);
     let media_statuses = load_manifest_statuses(&course_dir.join("media_manifest.json"));
@@ -226,7 +292,6 @@ pub fn audit_delivery_media_gate(bundle: &CourseBundle, course_dir: &Path) -> Me
                 status: String::new(),
                 detail: "图片文件不存在于课程目录或仓库 assets 中".to_string(),
             });
-            continue;
         }
         match media_statuses.get(img) {
             None => report.blocking_issues.push(MediaGateIssue {
@@ -258,7 +323,6 @@ pub fn audit_delivery_media_gate(bundle: &CourseBundle, course_dir: &Path) -> Me
                 status: String::new(),
                 detail: "音频文件不存在于课程目录或 assets/sounds 中".to_string(),
             });
-            continue;
         }
         match audio_statuses.get(aud) {
             None => report.blocking_issues.push(MediaGateIssue {
@@ -295,10 +359,20 @@ pub fn audit_delivery_media_gate(bundle: &CourseBundle, course_dir: &Path) -> Me
     report
 }
 
+// ---------------------------------------------------------------------------
+// Full 6-Scope Content Diff
+// ---------------------------------------------------------------------------
+
 #[derive(Debug, Clone, Default)]
 pub struct ContentDiffSummary {
+    pub sections_added: usize,
+    pub sections_removed: usize,
     pub sections_changed: usize,
+    pub sections_unchanged: usize,
+    pub units_added: usize,
+    pub units_removed: usize,
     pub units_changed: usize,
+    pub units_unchanged: usize,
     pub added_lessons: Vec<String>,
     pub removed_lessons: Vec<String>,
     pub changed_lessons: Vec<String>,
@@ -306,15 +380,49 @@ pub struct ContentDiffSummary {
     pub vocab_added: usize,
     pub vocab_removed: usize,
     pub vocab_changed: usize,
+    pub vocab_unchanged: usize,
     pub expressions_added: usize,
     pub expressions_removed: usize,
     pub expressions_changed: usize,
+    pub expressions_unchanged: usize,
     pub grammar_added: usize,
     pub grammar_removed: usize,
     pub grammar_changed: usize,
+    pub grammar_unchanged: usize,
 }
 
-/// Compare two course bundles by immutable ID across all 6 scopes:
+impl ContentDiffSummary {
+    pub fn vocab_or_expressions_changed(&self) -> bool {
+        self.vocab_added > 0
+            || self.vocab_removed > 0
+            || self.vocab_changed > 0
+            || self.expressions_added > 0
+            || self.expressions_removed > 0
+            || self.expressions_changed > 0
+    }
+}
+
+fn count_map_diff(
+    base: &HashMap<&str, Value>,
+    cur: &HashMap<&str, Value>,
+) -> (usize, usize, usize, usize) {
+    let (mut add, mut rem, mut chg, mut unchg) = (0, 0, 0, 0);
+    for (id, v) in cur {
+        match base.get(id) {
+            None => add += 1,
+            Some(bv) if bv != v => chg += 1,
+            Some(_) => unchg += 1,
+        }
+    }
+    for id in base.keys() {
+        if !cur.contains_key(id) {
+            rem += 1;
+        }
+    }
+    (add, rem, chg, unchg)
+}
+
+/// Compare two course bundles by immutable ID across all 6 scopes symmetrically:
 /// sections, units, lessons, vocab, expressions, grammar_points.
 pub fn compute_content_diff(baseline: &CourseBundle, current: &CourseBundle) -> ContentDiffSummary {
     let mut diff = ContentDiffSummary::default();
@@ -324,13 +432,17 @@ pub fn compute_content_diff(baseline: &CourseBundle, current: &CourseBundle) -> 
         .iter()
         .filter_map(|s| serde_json::to_value(s).ok().map(|v| (s.id.as_str(), v)))
         .collect();
-    for s in &current.sections {
-        if let Ok(v) = serde_json::to_value(s) {
-            if base_secs.get(s.id.as_str()) != Some(&v) {
-                diff.sections_changed += 1;
-            }
-        }
-    }
+    let cur_secs: HashMap<&str, Value> = current
+        .sections
+        .iter()
+        .filter_map(|s| serde_json::to_value(s).ok().map(|v| (s.id.as_str(), v)))
+        .collect();
+    (
+        diff.sections_added,
+        diff.sections_removed,
+        diff.sections_changed,
+        diff.sections_unchanged,
+    ) = count_map_diff(&base_secs, &cur_secs);
 
     let base_units: HashMap<&str, Value> = baseline
         .sections
@@ -338,15 +450,18 @@ pub fn compute_content_diff(baseline: &CourseBundle, current: &CourseBundle) -> 
         .flat_map(|s| s.units.iter())
         .filter_map(|u| serde_json::to_value(u).ok().map(|v| (u.id.as_str(), v)))
         .collect();
-    for s in &current.sections {
-        for u in &s.units {
-            if let Ok(v) = serde_json::to_value(u) {
-                if base_units.get(u.id.as_str()) != Some(&v) {
-                    diff.units_changed += 1;
-                }
-            }
-        }
-    }
+    let cur_units: HashMap<&str, Value> = current
+        .sections
+        .iter()
+        .flat_map(|s| s.units.iter())
+        .filter_map(|u| serde_json::to_value(u).ok().map(|v| (u.id.as_str(), v)))
+        .collect();
+    (
+        diff.units_added,
+        diff.units_removed,
+        diff.units_changed,
+        diff.units_unchanged,
+    ) = count_map_diff(&base_units, &cur_units);
 
     let mut base_lessons: BTreeMap<String, Value> = BTreeMap::new();
     for s in &baseline.sections {
@@ -382,23 +497,6 @@ pub fn compute_content_diff(baseline: &CourseBundle, current: &CourseBundle) -> 
         }
     }
 
-    let count_map_diff = |base: &HashMap<&str, Value>, cur: &HashMap<&str, Value>| -> (usize, usize, usize) {
-        let (mut add, mut rem, mut chg) = (0, 0, 0);
-        for (id, v) in cur {
-            match base.get(id) {
-                None => add += 1,
-                Some(bv) if bv != v => chg += 1,
-                _ => {}
-            }
-        }
-        for id in base.keys() {
-            if !cur.contains_key(id) {
-                rem += 1;
-            }
-        }
-        (add, rem, chg)
-    };
-
     let base_v: HashMap<&str, Value> = baseline
         .vocab
         .iter()
@@ -409,7 +507,12 @@ pub fn compute_content_diff(baseline: &CourseBundle, current: &CourseBundle) -> 
         .iter()
         .filter_map(|w| serde_json::to_value(w).ok().map(|v| (w.id.as_str(), v)))
         .collect();
-    (diff.vocab_added, diff.vocab_removed, diff.vocab_changed) = count_map_diff(&base_v, &cur_v);
+    (
+        diff.vocab_added,
+        diff.vocab_removed,
+        diff.vocab_changed,
+        diff.vocab_unchanged,
+    ) = count_map_diff(&base_v, &cur_v);
 
     let base_e: HashMap<&str, Value> = baseline
         .expressions
@@ -421,8 +524,12 @@ pub fn compute_content_diff(baseline: &CourseBundle, current: &CourseBundle) -> 
         .iter()
         .filter_map(|e| serde_json::to_value(e).ok().map(|v| (e.id.as_str(), v)))
         .collect();
-    (diff.expressions_added, diff.expressions_removed, diff.expressions_changed) =
-        count_map_diff(&base_e, &cur_e);
+    (
+        diff.expressions_added,
+        diff.expressions_removed,
+        diff.expressions_changed,
+        diff.expressions_unchanged,
+    ) = count_map_diff(&base_e, &cur_e);
 
     let base_g: HashMap<&str, Value> = baseline
         .grammar_points
@@ -434,20 +541,63 @@ pub fn compute_content_diff(baseline: &CourseBundle, current: &CourseBundle) -> 
         .iter()
         .filter_map(|g| serde_json::to_value(g).ok().map(|v| (g.id.as_str(), v)))
         .collect();
-    (diff.grammar_added, diff.grammar_removed, diff.grammar_changed) =
-        count_map_diff(&base_g, &cur_g);
+    (
+        diff.grammar_added,
+        diff.grammar_removed,
+        diff.grammar_changed,
+        diff.grammar_unchanged,
+    ) = count_map_diff(&base_g, &cur_g);
 
     diff
 }
 
 // ---------------------------------------------------------------------------
-// Manifest Read / Write & Missing Asset Registration (mirrors manifest_service.py)
+// Lossless Manifest Read / Write & Missing Asset Registration
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+fn deserialize_speakers<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(arr)) => Ok(arr
+            .into_iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .collect()),
+        Some(Value::String(s)) => Ok(s
+            .split([',', '，', ';', '、'])
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect()),
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn default_pending_status() -> String {
+    "pending".to_string()
+}
+
+fn default_image_kind() -> String {
+    "image".to_string()
+}
+
+fn default_speed() -> f32 {
+    0.9
+}
+
+fn default_manifest_version() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaManifestEntry {
     pub asset: String,
+    #[serde(default = "default_image_kind")]
+    pub kind: String,
     #[serde(default)]
     pub alt: String,
     #[serde(default)]
@@ -456,176 +606,269 @@ pub struct MediaManifestEntry {
     pub generated_by: String,
     #[serde(default = "default_pending_status")]
     pub review_status: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+impl MediaManifestEntry {
+    pub fn new(asset: impl Into<String>) -> Self {
+        Self {
+            asset: asset.into(),
+            kind: "image".to_string(),
+            alt: String::new(),
+            source: "course-author".to_string(),
+            generated_by: String::new(),
+            review_status: "pending".to_string(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaManifestDoc {
+    #[serde(default = "default_manifest_version")]
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ota: Option<String>,
+    #[serde(default)]
+    pub assets: Vec<MediaManifestEntry>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for MediaManifestDoc {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            ota: Some("json-only; media requires an app release".to_string()),
+            assets: Vec::new(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioManifestEntry {
     pub asset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lesson_id: Option<String>,
     #[serde(default)]
     pub text: String,
+    #[serde(default, deserialize_with = "deserialize_speakers")]
+    pub speakers: Vec<String>,
     #[serde(default)]
-    pub speakers: String,
+    pub voice_id: Option<String>,
     #[serde(default = "default_speed")]
     pub speed: f32,
     #[serde(default = "default_pending_status")]
     pub review_status: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
-fn default_pending_status() -> String {
-    "pending".to_string()
+impl AudioManifestEntry {
+    pub fn new(asset: impl Into<String>) -> Self {
+        Self {
+            asset: asset.into(),
+            lesson_id: None,
+            text: String::new(),
+            speakers: Vec::new(),
+            voice_id: None,
+            speed: 0.9,
+            review_status: "pending".to_string(),
+            extra: BTreeMap::new(),
+        }
+    }
+
+    pub fn speakers_display(&self) -> String {
+        self.speakers.join(", ")
+    }
+
+    pub fn set_speakers_from_str(&mut self, raw: &str) {
+        self.speakers = raw
+            .split([',', '，', ';', '、'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
 }
 
-fn default_speed() -> f32 {
-    0.9
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioManifestDoc {
+    #[serde(default = "default_manifest_version")]
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub assets: Vec<AudioManifestEntry>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for AudioManifestDoc {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            status: Some("pending-generation-and-human-review".to_string()),
+            provider: Some("MiniMax".to_string()),
+            model: Some("configured-by-tool/generate_audio.py".to_string()),
+            assets: Vec::new(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+pub fn load_media_manifest_doc(course_dir: &Path) -> MediaManifestDoc {
+    let path = course_dir.join("media_manifest.json");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return MediaManifestDoc::default();
+    };
+    let Ok(mut val) = serde_json::from_str::<Value>(&raw) else {
+        return MediaManifestDoc::default();
+    };
+    if let Some(obj) = val.as_object_mut() {
+        // Normalize legacy "entries" or "items" array into canonical "assets"
+        if !obj.contains_key("assets") {
+            if let Some(legacy) = obj.remove("entries").or_else(|| obj.remove("items")) {
+                obj.insert("assets".to_string(), legacy);
+            } else if obj.values().all(Value::is_object) && !obj.is_empty() {
+                // Legacy dict keyed by asset path
+                let mut assets = Vec::new();
+                for (k, v) in obj.iter() {
+                    if let Some(mut item) = v.as_object().cloned() {
+                        item.entry("asset".to_string())
+                            .or_insert_with(|| Value::String(k.clone()));
+                        if let Ok(entry) =
+                            serde_json::from_value::<MediaManifestEntry>(Value::Object(item))
+                        {
+                            assets.push(entry);
+                        }
+                    }
+                }
+                return MediaManifestDoc {
+                    assets,
+                    ..Default::default()
+                };
+            }
+        }
+    }
+    serde_json::from_value::<MediaManifestDoc>(val).unwrap_or_default()
+}
+
+pub fn save_media_manifest_doc(course_dir: &Path, doc: &MediaManifestDoc) -> Result<(), String> {
+    let path = course_dir.join("media_manifest.json");
+    write_json_atomic(&path, doc).map_err(|e| format!("写入 media_manifest.json 失败: {e}"))
 }
 
 pub fn load_media_manifest_entries(course_dir: &Path) -> Vec<MediaManifestEntry> {
-    let path = course_dir.join("media_manifest.json");
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-        return Vec::new();
-    };
-    if let Some(entries) = val.get("entries").and_then(Value::as_array) {
-        entries
-            .iter()
-            .filter_map(|e| serde_json::from_value::<MediaManifestEntry>(e.clone()).ok())
-            .collect()
-    } else if let Some(obj) = val.as_object() {
-        obj.iter()
-            .filter_map(|(k, v)| {
-                let o = v.as_object()?;
-                Some(MediaManifestEntry {
-                    asset: k.clone(),
-                    alt: o.get("alt").and_then(Value::as_str).unwrap_or("").to_string(),
-                    source: o.get("source").and_then(Value::as_str).unwrap_or("").to_string(),
-                    generated_by: o
-                        .get("generatedBy")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    review_status: o
-                        .get("reviewStatus")
-                        .and_then(Value::as_str)
-                        .unwrap_or("pending")
-                        .to_string(),
-                })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    }
+    load_media_manifest_doc(course_dir).assets
 }
 
 pub fn save_media_manifest_entries(
     course_dir: &Path,
     entries: &[MediaManifestEntry],
 ) -> Result<(), String> {
-    let path = course_dir.join("media_manifest.json");
-    let doc = serde_json::json!({ "entries": entries });
-    let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-    fs::write(&path, text).map_err(|e| format!("写入 media_manifest.json 失败: {e}"))
+    let mut doc = load_media_manifest_doc(course_dir);
+    doc.assets = entries.to_vec();
+    save_media_manifest_doc(course_dir, &doc)
+}
+
+pub fn load_audio_manifest_doc(course_dir: &Path) -> AudioManifestDoc {
+    let path = course_dir.join("audio_manifest.json");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return AudioManifestDoc::default();
+    };
+    let Ok(mut val) = serde_json::from_str::<Value>(&raw) else {
+        return AudioManifestDoc::default();
+    };
+    if let Some(obj) = val.as_object_mut() {
+        if !obj.contains_key("assets") {
+            if let Some(legacy) = obj.remove("entries").or_else(|| obj.remove("items")) {
+                obj.insert("assets".to_string(), legacy);
+            } else if obj.values().all(Value::is_object) && !obj.is_empty() {
+                let mut assets = Vec::new();
+                for (k, v) in obj.iter() {
+                    if let Some(mut item) = v.as_object().cloned() {
+                        item.entry("asset".to_string())
+                            .or_insert_with(|| Value::String(k.clone()));
+                        if let Ok(entry) =
+                            serde_json::from_value::<AudioManifestEntry>(Value::Object(item))
+                        {
+                            assets.push(entry);
+                        }
+                    }
+                }
+                return AudioManifestDoc {
+                    assets,
+                    ..Default::default()
+                };
+            }
+        }
+    }
+    serde_json::from_value::<AudioManifestDoc>(val).unwrap_or_default()
+}
+
+pub fn save_audio_manifest_doc(course_dir: &Path, doc: &AudioManifestDoc) -> Result<(), String> {
+    let path = course_dir.join("audio_manifest.json");
+    write_json_atomic(&path, doc).map_err(|e| format!("写入 audio_manifest.json 失败: {e}"))
 }
 
 pub fn load_audio_manifest_entries(course_dir: &Path) -> Vec<AudioManifestEntry> {
-    let path = course_dir.join("audio_manifest.json");
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-        return Vec::new();
-    };
-    if let Some(entries) = val.get("entries").and_then(Value::as_array) {
-        entries
-            .iter()
-            .filter_map(|e| serde_json::from_value::<AudioManifestEntry>(e.clone()).ok())
-            .collect()
-    } else if let Some(obj) = val.as_object() {
-        obj.iter()
-            .filter_map(|(k, v)| {
-                let o = v.as_object()?;
-                Some(AudioManifestEntry {
-                    asset: k.clone(),
-                    text: o.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
-                    speakers: o
-                        .get("speakers")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    speed: o.get("speed").and_then(Value::as_f64).unwrap_or(0.9) as f32,
-                    review_status: o
-                        .get("reviewStatus")
-                        .and_then(Value::as_str)
-                        .unwrap_or("pending")
-                        .to_string(),
-                })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    }
+    load_audio_manifest_doc(course_dir).assets
 }
 
 pub fn save_audio_manifest_entries(
     course_dir: &Path,
     entries: &[AudioManifestEntry],
 ) -> Result<(), String> {
-    let path = course_dir.join("audio_manifest.json");
-    let doc = serde_json::json!({ "entries": entries });
-    let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-    fs::write(&path, text).map_err(|e| format!("写入 audio_manifest.json 失败: {e}"))
+    let mut doc = load_audio_manifest_doc(course_dir);
+    doc.assets = entries.to_vec();
+    save_audio_manifest_doc(course_dir, &doc)
 }
 
-/// Register any referenced images/audios not yet listed in media_manifest.json / audio_manifest.json.
+/// Register any referenced images/audios not yet listed in `media_manifest.json` / `audio_manifest.json`.
 /// Returns `(added_images, added_audios)`.
 pub fn register_missing_media_entries(
     bundle: &CourseBundle,
     course_dir: &Path,
 ) -> Result<(usize, usize), String> {
     let refs = collect_course_media_references(bundle);
-    let mut media_entries = load_media_manifest_entries(course_dir);
-    let mut audio_entries = load_audio_manifest_entries(course_dir);
+    let mut media_doc = load_media_manifest_doc(course_dir);
+    let mut audio_doc = load_audio_manifest_doc(course_dir);
 
     let mut added_img = 0usize;
     for img in &refs.images {
-        if !media_entries.iter().any(|e| e.asset == *img) {
-            media_entries.push(MediaManifestEntry {
-                asset: img.clone(),
-                alt: String::new(),
-                source: "course-author".to_string(),
-                generated_by: String::new(),
-                review_status: "pending".to_string(),
-            });
+        if !media_doc.assets.iter().any(|e| e.asset == *img) {
+            media_doc.assets.push(MediaManifestEntry::new(img.clone()));
             added_img += 1;
         }
     }
     let mut added_aud = 0usize;
     for aud in &refs.audios {
-        if !audio_entries.iter().any(|e| e.asset == *aud) {
-            audio_entries.push(AudioManifestEntry {
-                asset: aud.clone(),
-                text: String::new(),
-                speakers: String::new(),
-                speed: 0.9,
-                review_status: "pending".to_string(),
-            });
+        if !audio_doc.assets.iter().any(|e| e.asset == *aud) {
+            audio_doc.assets.push(AudioManifestEntry::new(aud.clone()));
             added_aud += 1;
         }
     }
 
     if added_img > 0 {
-        save_media_manifest_entries(course_dir, &media_entries)?;
+        save_media_manifest_doc(course_dir, &media_doc)?;
     }
     if added_aud > 0 {
-        save_audio_manifest_entries(course_dir, &audio_entries)?;
+        save_audio_manifest_doc(course_dir, &audio_doc)?;
     }
     Ok((added_img, added_aud))
 }
 
 // ---------------------------------------------------------------------------
-// Finalization Version Bump & App Handoff (Builtin registration + .turnapack)
+// Finalization Version Bump
 // ---------------------------------------------------------------------------
 
 pub fn bump_semver_patch(ver: &str) -> String {
@@ -650,179 +893,1008 @@ pub fn bump_semver_patch(ver: &str) -> String {
         .join(".")
 }
 
-/// Confirm finalization: optionally bump `index.version` (and expressions version when vocab/expressions changed),
-/// validate + save atomically, and roll back version bump on validation failure.
+/// Confirm finalization: optionally bump `index.version` (and `expressions_version` when vocab
+/// or expressions changed relative to disk), validate + save atomically, and roll back on failure.
 pub fn finalize_course_with_bump(
     store: &mut turna_course_core::CourseStore,
     validator: &dyn turna_course_core::CourseValidator,
     bump_index_version: bool,
 ) -> turna_course_core::SaveResult {
     let prev_index_ver = store.bundle.index.version;
+    let prev_expr_ver = store.bundle.expressions_version;
+    let prev_index_expr_ver = store.bundle.index.extra.get("expressionsVersion").cloned();
+
+    let mut bumped_expr = false;
     if bump_index_version {
         store.bundle.index.version = store.bundle.index.version.saturating_add(1);
+        if let Some(dir) = &store.course_dir {
+            if let Ok(baseline) = turna_course_core::load_course(dir) {
+                let diff = compute_content_diff(&baseline, &store.bundle);
+                if diff.vocab_or_expressions_changed() {
+                    store.bundle.expressions_version =
+                        store.bundle.expressions_version.saturating_add(1);
+                    if let Some(ev) = store.bundle.index.extra.get("expressionsVersion").cloned() {
+                        let next_val = match ev {
+                            Value::String(s) => Value::String(bump_semver_patch(&s)),
+                            Value::Number(n) => {
+                                Value::from(n.as_u64().unwrap_or(1).saturating_add(1))
+                            }
+                            other => other,
+                        };
+                        store
+                            .bundle
+                            .index
+                            .extra
+                            .insert("expressionsVersion".to_string(), next_val);
+                    }
+                    bumped_expr = true;
+                }
+            }
+        }
     }
+
     let res = store.save_with_validator(validator);
     if !res.ok && bump_index_version {
         store.bundle.index.version = prev_index_ver;
+        if bumped_expr {
+            store.bundle.expressions_version = prev_expr_ver;
+            match prev_index_expr_ver {
+                Some(v) => {
+                    store
+                        .bundle
+                        .index
+                        .extra
+                        .insert("expressionsVersion".to_string(), v);
+                }
+                None => {
+                    store.bundle.index.extra.remove("expressionsVersion");
+                }
+            }
+        }
     }
     res
 }
 
-/// Register a repository-local course as a builtin course in `assets/courses/manifest.json`.
+// ---------------------------------------------------------------------------
+// Language Profile, Builtin Registration (`manifest.json` + `pubspec.yaml`),
+// and `.turnapack` v1 / v2 Export (mirrors `course_delivery.py`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanguageProfile {
+    pub code: String,
+    pub display_name: String,
+    pub tts_locale: String,
+    pub native_label: String,
+    pub signature_chars: String,
+    pub license_name: String,
+    pub license_attribution: String,
+    pub license_link: String,
+}
+
+pub fn is_valid_language_code(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    (2..=3).contains(&bytes.len()) && bytes.iter().all(|b| b.is_ascii_lowercase())
+}
+
+fn first_nonempty(vals: &[Option<&str>]) -> String {
+    for s in vals.iter().flatten() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    String::new()
+}
+
+fn default_tts_locale(code: &str) -> String {
+    if code.len() == 2 {
+        format!("{code}-{}", code.to_ascii_uppercase())
+    } else {
+        code.to_string()
+    }
+}
+
+pub fn resolve_language_profile(
+    index: &Map<String, Value>,
+    manifest_entry: Option<&Map<String, Value>>,
+    display_name_override: Option<&str>,
+    license_name_override: Option<&str>,
+) -> Result<LanguageProfile, String> {
+    let code = index
+        .get("language")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !is_valid_language_code(&code) {
+        return Err(format!("语言代码必须匹配 ^[a-z]{{2,3}}$（当前：{code:?}）"));
+    }
+    let m = |k: &str| manifest_entry.and_then(|e| e.get(k)).and_then(Value::as_str);
+    let idx = |k: &str| index.get(k).and_then(Value::as_str);
+
+    let display_name = first_nonempty(&[
+        display_name_override,
+        idx("displayName"),
+        m("displayName"),
+        Some(code.as_str()),
+    ]);
+    let default_tts = default_tts_locale(&code);
+    let tts_locale = first_nonempty(&[idx("ttsLocale"), m("ttsLocale"), Some(default_tts.as_str())]);
+    let native_label = first_nonempty(&[
+        idx("nativeLabel"),
+        m("nativeLabel"),
+        Some(display_name.as_str()),
+    ]);
+    let signature_chars = first_nonempty(&[idx("signatureChars"), m("signatureChars")]);
+
+    let license_obj = index.get("license").and_then(Value::as_object);
+    let license_name = first_nonempty(&[
+        license_name_override,
+        license_obj.and_then(|l| l.get("name")).and_then(Value::as_str),
+        Some(DEFAULT_LICENSE_NAME),
+    ]);
+    let license_attribution = license_obj
+        .and_then(|l| l.get("attribution"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let license_link = license_obj
+        .and_then(|l| l.get("link"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    Ok(LanguageProfile {
+        code,
+        display_name,
+        tts_locale,
+        native_label,
+        signature_chars,
+        license_name,
+        license_attribution,
+        license_link,
+    })
+}
+
+pub fn apply_language_profile(index: &mut Map<String, Value>, profile: &LanguageProfile) {
+    index.insert(
+        "displayName".to_string(),
+        Value::String(profile.display_name.clone()),
+    );
+    index.insert(
+        "ttsLocale".to_string(),
+        Value::String(profile.tts_locale.clone()),
+    );
+    index.insert(
+        "nativeLabel".to_string(),
+        Value::String(profile.native_label.clone()),
+    );
+    if !profile.signature_chars.is_empty() {
+        index.insert(
+            "signatureChars".to_string(),
+            Value::String(profile.signature_chars.clone()),
+        );
+    }
+    index.insert(
+        "license".to_string(),
+        json!({
+            "name": profile.license_name,
+            "attribution": profile.license_attribution,
+            "link": profile.license_link,
+        }),
+    );
+}
+
+/// Directory name when `course_dir` is strictly `<repo_root>/assets/courses/<dir>`.
+pub fn repo_course_dir_name(course_dir: &Path, repo_root: &Path) -> Option<String> {
+    let courses = repo_root.join("assets").join("courses");
+    let courses_canon = courses.canonicalize().unwrap_or(courses);
+    let course_canon = course_dir.canonicalize().unwrap_or_else(|_| course_dir.to_path_buf());
+    let rel = course_canon.strip_prefix(&courses_canon).ok()?;
+    let mut comps = rel.components();
+    let first = comps.next()?;
+    if comps.next().is_some() {
+        return None;
+    }
+    let name = first.as_os_str().to_str()?;
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+/// Reserved built-in language codes (`tr`, `fr`, `anki` + `assets/courses/manifest.json` codes).
+pub fn builtin_codes(repo_root: Option<&Path>) -> Result<BTreeSet<String>, String> {
+    let mut codes: BTreeSet<String> = ALWAYS_RESERVED_CODES.iter().map(|s| (*s).to_string()).collect();
+    let Some(root) = repo_root else {
+        return Ok(codes);
+    };
+    let manifest = root.join("assets").join("courses").join("manifest.json");
+    if !manifest.is_file() {
+        return Ok(codes);
+    }
+    let raw = fs::read_to_string(&manifest)
+        .map_err(|e| format!("无法读取 manifest.json：{e}"))?;
+    let val: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("无法解析 manifest.json：{e}"))?;
+    if let Some(arr) = val.get("languages").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(code) = item.get("code").and_then(Value::as_str) {
+                let c = code.trim();
+                if !c.is_empty() {
+                    codes.insert(c.to_string());
+                }
+            }
+        }
+    }
+    Ok(codes)
+}
+
+fn find_manifest_entry(repo_root: &Path, code: &str) -> Option<Map<String, Value>> {
+    let manifest = repo_root.join("assets").join("courses").join("manifest.json");
+    let raw = fs::read_to_string(&manifest).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    val.get("languages")?
+        .as_array()?
+        .iter()
+        .find_map(|item| {
+            let obj = item.as_object()?;
+            if obj.get("code").and_then(Value::as_str) == Some(code) {
+                Some(obj.clone())
+            } else {
+                None
+            }
+        })
+}
+
+/// Upsert a language descriptor row in `manifest.json`'s canonical `"languages"` array.
+/// Never overwrites `dir` for an existing code.
+pub fn upsert_manifest_language(
+    doc: &mut Value,
+    profile: &LanguageProfile,
+    dir_name: &str,
+) -> Result<(), String> {
+    let obj = doc
+        .as_object_mut()
+        .ok_or_else(|| "manifest.json 必须是对象".to_string())?;
+    let languages = obj
+        .entry("languages".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let arr = languages
+        .as_array_mut()
+        .ok_or_else(|| "manifest.json 的 languages 必须是数组".to_string())?;
+
+    for item in arr.iter_mut() {
+        if let Some(row) = item.as_object_mut() {
+            if row.get("code").and_then(Value::as_str) == Some(profile.code.as_str()) {
+                row.insert(
+                    "displayName".to_string(),
+                    Value::String(profile.display_name.clone()),
+                );
+                row.insert(
+                    "ttsLocale".to_string(),
+                    Value::String(profile.tts_locale.clone()),
+                );
+                if !profile.native_label.is_empty() {
+                    row.insert(
+                        "nativeLabel".to_string(),
+                        Value::String(profile.native_label.clone()),
+                    );
+                }
+                if !profile.signature_chars.is_empty() {
+                    row.insert(
+                        "signatureChars".to_string(),
+                        Value::String(profile.signature_chars.clone()),
+                    );
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    let mut entry = Map::new();
+    entry.insert("code".to_string(), Value::String(profile.code.clone()));
+    entry.insert(
+        "displayName".to_string(),
+        Value::String(profile.display_name.clone()),
+    );
+    entry.insert(
+        "ttsLocale".to_string(),
+        Value::String(profile.tts_locale.clone()),
+    );
+    entry.insert("dir".to_string(), Value::String(dir_name.to_string()));
+    entry.insert(
+        "nativeLabel".to_string(),
+        Value::String(profile.native_label.clone()),
+    );
+    if !profile.signature_chars.is_empty() {
+        entry.insert(
+            "signatureChars".to_string(),
+            Value::String(profile.signature_chars.clone()),
+        );
+    }
+    arr.push(Value::Object(entry));
+    Ok(())
+}
+
+/// Idempotently ensure the three Flutter asset directory lines exist in `pubspec.yaml`.
+pub fn insert_course_asset_lines(text: &str, dir_name: &str) -> Result<String, String> {
+    if dir_name.is_empty()
+        || dir_name.contains('/')
+        || dir_name.contains('\\')
+        || dir_name.starts_with('.')
+    {
+        return Err(format!("课程目录名无效：{dir_name:?}"));
+    }
+    let wanted = [
+        format!("assets/courses/{dir_name}/"),
+        format!("assets/courses/{dir_name}/sections/"),
+        format!("assets/courses/{dir_name}/media/"),
+    ];
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(ToString::to_string).collect();
+    let stripped: Vec<String> = lines.iter().map(|l| l.trim().to_string()).collect();
+    let wanted_stripped: BTreeSet<String> = wanted.iter().map(|w| format!("- {w}")).collect();
+    let existing_set: BTreeSet<&str> = stripped.iter().map(String::as_str).collect();
+
+    if wanted_stripped
+        .iter()
+        .all(|w| existing_set.contains(w.as_str()))
+    {
+        if text.ends_with('\n') || text.is_empty() {
+            return Ok(text.to_string());
+        }
+        return Ok(format!("{text}{newline}"));
+    }
+
+    let mut indent = "    ".to_string();
+    for line in &lines {
+        if line.trim().starts_with("- assets/") {
+            let trimmed_start = line.trim_start_matches([' ', '\t']);
+            indent = line[..line.len() - trimmed_start.len()].to_string();
+            break;
+        }
+    }
+
+    let existing_at: Vec<usize> = stripped
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| wanted_stripped.contains(s).then_some(i))
+        .collect();
+
+    let anchor = if !existing_at.is_empty() {
+        let mut a = existing_at[0];
+        for &idx in existing_at.iter().rev() {
+            lines.remove(idx);
+            if idx < a {
+                a -= 1;
+            }
+        }
+        a
+    } else {
+        let mut found = None;
+        for (i, s) in stripped.iter().enumerate() {
+            if s.starts_with("- assets/courses/") {
+                found = Some(i + 1);
+            }
+        }
+        if found.is_none() {
+            for (i, s) in stripped.iter().enumerate() {
+                if s == "assets:" {
+                    found = Some(i + 1);
+                    break;
+                }
+            }
+        }
+        found.ok_or_else(|| "pubspec.yaml 里找不到 flutter assets 列表".to_string())?
+    };
+
+    let block: Vec<String> = wanted.iter().map(|w| format!("{indent}- {w}")).collect();
+    lines.splice(anchor..anchor, block);
+    let mut body = lines.join(newline);
+    if text.ends_with('\n') || text.is_empty() {
+        body.push_str(newline);
+    }
+    Ok(body)
+}
+
+fn ensure_media_dir(course_dir: &Path) -> Result<(), String> {
+    let media = course_dir.join("media");
+    if media.is_dir() {
+        if let Ok(mut rd) = fs::read_dir(&media) {
+            if rd.next().is_some() {
+                return Ok(());
+            }
+        }
+    }
+    fs::create_dir_all(&media).map_err(|e| format!("创建 media/ 失败: {e}"))?;
+    let keep = media.join(".gitkeep");
+    if !keep.exists() {
+        fs::write(&keep, "").map_err(|e| format!("创建 media/.gitkeep 失败: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Register a repository-local course (`assets/courses/<dir>/`) as a built-in course:
+/// applies `LanguageProfile` to `index.json`, upserts `assets/courses/manifest.json` (`"languages"`),
+/// and idempotently updates `pubspec.yaml` + `media/.gitkeep`.
 pub fn deliver_builtin_course(
     course_dir: &Path,
     language_code: &str,
     display_name: &str,
 ) -> Result<String, String> {
-    let repo_root = course_dir
-        .ancestors()
-        .find(|a| a.join("pubspec.yaml").is_file() || a.join("assets").is_dir())
-        .ok_or_else(|| "未检测到 Flutter 仓库根目录（缺少 pubspec.yaml / assets/）".to_string())?;
+    let repo_root = find_workspace_or_repo_root(course_dir)
+        .filter(|r| r.join("pubspec.yaml").is_file())
+        .or_else(|| {
+            course_dir
+                .ancestors()
+                .find(|a| a.join("pubspec.yaml").is_file())
+                .map(Path::to_path_buf)
+        })
+        .ok_or_else(|| "未检测到 Flutter 仓库根目录（缺少 pubspec.yaml）".to_string())?;
 
-    let rel_dir = course_dir
-        .strip_prefix(repo_root)
-        .map_err(|_| "课程目录不在当前仓库内，请改用「导出 .turnapack」".to_string())?
-        .to_string_lossy()
-        .replace('\\', "/");
+    let dir_name = repo_course_dir_name(course_dir, &repo_root)
+        .ok_or_else(|| "这门课不在仓库的 assets/courses/<目录>/ 里，不能登记为内置课，请改用「导出 .turnapack」".to_string())?;
 
-    let manifest_path = repo_root.join("assets/courses/manifest.json");
-    let mut doc: Value = if manifest_path.is_file() {
-        let raw = fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
-        serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({ "courses": [] }))
-    } else {
-        serde_json::json!({ "courses": [] })
-    };
-
-    let courses = doc
+    let index_path = course_dir.join("index.json");
+    let raw_index = fs::read_to_string(&index_path)
+        .map_err(|e| format!("无法读取 index.json：{e}"))?;
+    let mut index_val: Value = serde_json::from_str(&raw_index)
+        .map_err(|e| format!("无法解析 index.json：{e}"))?;
+    let index_obj = index_val
         .as_object_mut()
-        .ok_or("manifest.json 格式无效")?
-        .entry("courses".to_string())
-        .or_insert_with(|| serde_json::json!([]));
-    let arr = courses.as_array_mut().ok_or("manifest.json courses 须为数组")?;
+        .ok_or_else(|| "index.json 必须是对象".to_string())?;
 
-    let course_id = course_dir
-        .file_name()
-        .and_then(|s| s.to_str())
+    if !language_code.trim().is_empty() && !is_valid_language_code(language_code.trim()) {
+        return Err(format!(
+            "语言代码必须匹配 ^[a-z]{{2,3}}$（当前：{:?}）",
+            language_code.trim()
+        ));
+    }
+
+    let code = index_obj
+        .get("language")
+        .and_then(Value::as_str)
         .unwrap_or(language_code)
+        .trim()
         .to_string();
-    let entry = serde_json::json!({
-        "id": course_id,
-        "language": language_code,
-        "name": display_name,
-        "path": rel_dir,
-        "updatedAt": Local::now().to_rfc3339()
-    });
-    if let Some(existing) = arr
-        .iter_mut()
-        .find(|c| c.get("id").and_then(Value::as_str) == Some(course_id.as_str()))
-    {
-        *existing = entry;
+    let existing_entry = find_manifest_entry(&repo_root, &code);
+    let display_override = (!display_name.trim().is_empty()).then_some(display_name.trim());
+    let profile = resolve_language_profile(
+        index_obj,
+        existing_entry.as_ref(),
+        display_override,
+        None,
+    )?;
+
+    let before_index = index_obj.clone();
+    apply_language_profile(index_obj, &profile);
+    if *index_obj != before_index {
+        write_json_atomic(&index_path, &index_val)
+            .map_err(|e| format!("更新 index.json 失败：{e}"))?;
+    }
+
+    let manifest_path = repo_root.join("assets").join("courses").join("manifest.json");
+    let mut doc: Value = if manifest_path.is_file() {
+        let raw = fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("无法读取 manifest.json：{e}"))?;
+        serde_json::from_str(&raw).map_err(|e| format!("无法解析 manifest.json：{e}"))?
     } else {
-        arr.push(entry);
+        json!({ "languages": [] })
+    };
+    let before_manifest = doc.clone();
+    upsert_manifest_language(&mut doc, &profile, &dir_name)?;
+    if doc != before_manifest {
+        write_json_atomic(&manifest_path, &doc)
+            .map_err(|e| format!("写入 assets/courses/manifest.json 失败: {e}"))?;
     }
 
-    if let Some(parent) = manifest_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let pubspec_path = repo_root.join("pubspec.yaml");
+    let original_pubspec = fs::read_to_string(&pubspec_path)
+        .map_err(|e| format!("无法读取 pubspec.yaml：{e}"))?;
+    let updated_pubspec = insert_course_asset_lines(&original_pubspec, &dir_name)?;
+    if updated_pubspec != original_pubspec {
+        ensure_media_dir(course_dir)?;
+        let tmp = pubspec_path.with_extension("yaml.tmp");
+        fs::write(&tmp, &updated_pubspec)
+            .map_err(|e| format!("写入 pubspec.yaml 失败：{e}"))?;
+        fs::rename(&tmp, &pubspec_path)
+            .map_err(|e| format!("替换 pubspec.yaml 失败：{e}"))?;
     }
-    fs::write(
-        &manifest_path,
-        serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("写入 assets/courses/manifest.json 失败: {e}"))?;
 
-    Ok(format!("已登记内置课 `{course_id}` 至 {}", manifest_path.display()))
+    Ok(format!(
+        "已登记内置课 `{}`（目录 `{dir_name}`），并已更新 manifest.json 与 pubspec.yaml。请重新构建 App 生效。",
+        profile.code
+    ))
 }
 
-/// Export a standalone `.turnapack` zip package with course JSONs, media files, and pack manifest.
-pub fn deliver_turnapack(
-    bundle: &CourseBundle,
-    course_dir: &Path,
-    out_zip_path: &Path,
-    license: &str,
-) -> Result<String, String> {
-    use std::io::Write;
-    use zip::write::SimpleFileOptions;
+// ---------------------------------------------------------------------------
+// `.turnapack` v1 (JSON) / v2 (ZIP) Export with `ll-<code>-` ID Rewriting
+// ---------------------------------------------------------------------------
 
-    if let Some(parent) = out_zip_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let file = fs::File::create(out_zip_path)
-        .map_err(|e| format!("创建 .turnapack 文件失败: {e}"))?;
-    let mut zip = zip::ZipWriter::new(file);
-    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+struct IdRewriter {
+    prefix: String,
+    forward: HashMap<String, String>,
+    owners: HashMap<String, String>,
+}
 
-    // Pack manifest
-    let lang = bundle.index.language.trim();
-    let pack_manifest = serde_json::json!({
-        "format": "turnapack/v1",
-        "language": lang,
-        "idPrefix": format!("ll-{lang}-"),
-        "version": bundle.index.version,
-        "license": if license.trim().is_empty() { "CC-BY-SA-4.0" } else { license.trim() },
-        "exportedAt": Local::now().to_rfc3339()
-    });
-    zip.start_file("pack_manifest.json", opts)
-        .map_err(|e| e.to_string())?;
-    zip.write_all(
-        serde_json::to_string_pretty(&pack_manifest)
-            .unwrap_or_default()
-            .as_bytes(),
-    )
-    .map_err(|e| e.to_string())?;
-
-    // Write course JSONs into temp dir and pack
-    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-    turna_course_core::write_files_to_dir(bundle, tmp.path()).map_err(|e| e.to_string())?;
-
-    fn add_dir_recursive(
-        zip: &mut zip::ZipWriter<fs::File>,
-        base: &Path,
-        dir: &Path,
-        prefix: &str,
-        opts: SimpleFileOptions,
-    ) -> Result<usize, String> {
-        let mut count = 0usize;
-        if !dir.is_dir() {
-            return Ok(0);
+impl IdRewriter {
+    fn new(code: &str) -> Self {
+        Self {
+            prefix: format!("ll-{code}-"),
+            forward: HashMap::new(),
+            owners: HashMap::new(),
         }
+    }
+
+    fn assign(&mut self, original: &str) -> Result<(), String> {
+        if original.is_empty() {
+            return Ok(());
+        }
+        if self.forward.contains_key(original) {
+            return Ok(());
+        }
+        let rewritten = if original.starts_with(&self.prefix) {
+            original.to_string()
+        } else {
+            format!("{}{}", self.prefix, original)
+        };
+        if let Some(owner) = self.owners.get(&rewritten) {
+            if owner != original {
+                return Err(format!(
+                    "id 冲突：{owner:?} 与 {original:?} 都会变成 {rewritten:?}"
+                ));
+            }
+        }
+        self.forward.insert(original.to_string(), rewritten.clone());
+        self.owners.insert(rewritten, original.to_string());
+        Ok(())
+    }
+}
+
+fn collect_ids_for_rewrite(node: &Value, rewriter: &mut IdRewriter) -> Result<(), String> {
+    match node {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if (key == "id" || REFERENCE_STRING_KEYS.contains(&key.as_str()))
+                    && value.is_string()
+                {
+                    if let Some(s) = value.as_str() {
+                        if !s.is_empty() {
+                            rewriter.assign(s)?;
+                        }
+                    }
+                } else if REFERENCE_LIST_KEYS.contains(&key.as_str()) {
+                    if let Some(arr) = value.as_array() {
+                        for item in arr {
+                            if let Some(s) = item.as_str() {
+                                if !s.is_empty() {
+                                    rewriter.assign(s)?;
+                                }
+                            }
+                        }
+                    }
+                } else if key == "wordFormMap" {
+                    if let Some(obj) = value.as_object() {
+                        for target_id in obj.values() {
+                            if let Some(s) = target_id.as_str() {
+                                if !s.is_empty() {
+                                    rewriter.assign(s)?;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    collect_ids_for_rewrite(value, rewriter)?;
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_ids_for_rewrite(item, rewriter)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn apply_rewritten_ids(node: &mut Value, forward: &HashMap<String, String>) {
+    match node {
+        Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                if key == "id" || REFERENCE_STRING_KEYS.contains(&key.as_str()) {
+                    if let Some(s) = value.as_str() {
+                        if let Some(mapped) = forward.get(s) {
+                            *value = Value::String(mapped.clone());
+                        }
+                    }
+                } else if REFERENCE_LIST_KEYS.contains(&key.as_str()) {
+                    if let Some(arr) = value.as_array_mut() {
+                        for item in arr.iter_mut() {
+                            if let Some(s) = item.as_str() {
+                                if let Some(mapped) = forward.get(s) {
+                                    *item = Value::String(mapped.clone());
+                                }
+                            }
+                        }
+                    }
+                } else if key == "wordFormMap" {
+                    if let Some(obj) = value.as_object_mut() {
+                        for target in obj.values_mut() {
+                            if let Some(s) = target.as_str() {
+                                if let Some(mapped) = forward.get(s) {
+                                    *target = Value::String(mapped.clone());
+                                }
+                            }
+                        }
+                    }
+                } else if MEDIA_STRING_KEYS.contains(&key.as_str()) {
+                    if let Some(s) = value.as_str() {
+                        if let Some(mapped) = forward.get(s) {
+                            *value = Value::String(mapped.clone());
+                        }
+                    }
+                } else if MEDIA_LIST_KEYS.contains(&key.as_str()) {
+                    if let Some(arr) = value.as_array_mut() {
+                        for item in arr.iter_mut() {
+                            if let Some(s) = item.as_str() {
+                                if let Some(mapped) = forward.get(s) {
+                                    *item = Value::String(mapped.clone());
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    apply_rewritten_ids(value, forward);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                apply_rewritten_ids(item, forward);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Deep-clone a JSON value and prefix every course ID and reference with `ll-<code>-`.
+/// Already-prefixed IDs stay intact; ID collisions return an error.
+pub fn rewrite_turnapack_ids(node: &Value, code: &str) -> Result<Value, String> {
+    if !is_valid_language_code(code) {
+        return Err(format!("语言代码必须匹配 ^[a-z]{{2,3}}$（当前：{code:?}）"));
+    }
+    let mut copied = node.clone();
+    let mut rewriter = IdRewriter::new(code);
+    collect_ids_for_rewrite(&copied, &mut rewriter)?;
+    apply_rewritten_ids(&mut copied, &rewriter.forward);
+    Ok(copied)
+}
+
+fn is_allowed_media_ext(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    ALLOWED_IMAGE_EXTENSIONS.contains(&ext.as_str())
+        || ALLOWED_AUDIO_EXTENSIONS.contains(&ext.as_str())
+}
+
+fn is_unsafe_media_relative(relative: &str) -> bool {
+    relative.is_empty()
+        || relative.starts_with('/')
+        || relative.contains(':')
+        || relative.starts_with("media/")
+        || relative
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == "..")
+}
+
+fn record_turnapack_media_ref(raw: &str, out: &mut BTreeSet<String>) -> Result<(), String> {
+    let text = raw.replace('\\', "/").trim().to_string();
+    if let Some(relative) = text.strip_prefix("media/") {
+        if is_unsafe_media_relative(relative) {
+            return Err(format!("媒体路径无效：{text}"));
+        }
+        if !is_allowed_media_ext(Path::new(relative)) {
+            return Err(format!("媒体扩展名不支持：{text}"));
+        }
+        out.insert(format!("media/{relative}"));
+    }
+    Ok(())
+}
+
+fn collect_turnapack_media_refs(node: &Value, out: &mut BTreeSet<String>) -> Result<(), String> {
+    match node {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if MEDIA_STRING_KEYS.contains(&k.as_str()) {
+                    if let Some(s) = v.as_str() {
+                        record_turnapack_media_ref(s, out)?;
+                    }
+                } else if MEDIA_LIST_KEYS.contains(&k.as_str()) {
+                    if let Some(arr) = v.as_array() {
+                        for item in arr.iter().filter_map(Value::as_str) {
+                            record_turnapack_media_ref(item, out)?;
+                        }
+                    }
+                } else {
+                    collect_turnapack_media_refs(v, out)?;
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_turnapack_media_refs(item, out)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn collect_disk_media_files(course_dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let media_dir = course_dir.join("media");
+    if !media_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
         for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
             if path.is_dir() {
-                count += add_dir_recursive(zip, base, &path, prefix, opts)?;
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if !name.starts_with('.') {
+                    walk(base, &path, out)?;
+                }
             } else if path.is_file() {
                 let rel = path
                     .strip_prefix(base)
                     .map_err(|e| e.to_string())?
                     .to_string_lossy()
                     .replace('\\', "/");
-                let zip_name = if prefix.is_empty() {
-                    rel
-                } else {
-                    format!("{prefix}/{rel}")
-                };
-                zip.start_file(zip_name, opts).map_err(|e| e.to_string())?;
-                let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-                zip.write_all(&bytes).map_err(|e| e.to_string())?;
-                count += 1;
+                if rel.split('/').any(|p| p.starts_with('.')) {
+                    continue;
+                }
+                if is_allowed_media_ext(&path) {
+                    out.push((format!("media/{rel}"), path));
+                }
             }
         }
-        Ok(count)
+        Ok(())
+    }
+    walk(&media_dir, &media_dir, &mut files)?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+fn load_documents_from_bundle(bundle: &CourseBundle) -> Result<Map<String, Value>, String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    turna_course_core::write_files_to_dir(bundle, tmp.path()).map_err(|e| e.to_string())?;
+    let mut docs = Map::new();
+    for name in ["index.json", "vocab.json", "expressions.json", "grammar_points.json"] {
+        let p = tmp.path().join(name);
+        if p.is_file() {
+            let raw = fs::read_to_string(&p).map_err(|e| format!("读取 {name} 失败：{e}"))?;
+            let v: Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("解析 {name} 失败：{e}"))?;
+            docs.insert(name.to_string(), v);
+        }
+    }
+    let index = docs
+        .get("index.json")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "课程缺少 index.json".to_string())?;
+    if !docs.contains_key("vocab.json") {
+        return Err("课程缺少 vocab.json".to_string());
+    }
+    let section_files: Vec<String> = index
+        .get("sections")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| e.get("file").and_then(Value::as_str).map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    for rel in section_files {
+        let norm = rel.replace('\\', "/");
+        if norm.is_empty() || norm.starts_with('/') || norm.split('/').any(|p| p == "..") {
+            return Err(format!("章节文件路径无效：{norm:?}"));
+        }
+        let p = tmp.path().join(&norm);
+        if !p.is_file() {
+            return Err(format!("缺少章节文件 {norm}"));
+        }
+        let raw = fs::read_to_string(&p).map_err(|e| format!("读取 {norm} 失败：{e}"))?;
+        let v: Value =
+            serde_json::from_str(&raw).map_err(|e| format!("解析 {norm} 失败：{e}"))?;
+        docs.insert(norm, v);
+    }
+    Ok(docs)
+}
+
+/// Export a Flutter-compatible `.turnapack` (`turnapack/1` JSON when no media, or `turnapack/2` ZIP
+/// with `pack.json` + `media/...` when media exists), rewriting all course IDs to `ll-<code>-`.
+pub fn deliver_turnapack(
+    bundle: &CourseBundle,
+    course_dir: &Path,
+    out_path: &Path,
+    license: &str,
+) -> Result<String, String> {
+    let repo_root = find_workspace_or_repo_root(course_dir);
+    deliver_turnapack_with_repo(bundle, course_dir, out_path, license, repo_root.as_deref())
+}
+
+pub fn deliver_turnapack_with_repo(
+    bundle: &CourseBundle,
+    course_dir: &Path,
+    out_path: &Path,
+    license: &str,
+    repo_root: Option<&Path>,
+) -> Result<String, String> {
+    let docs = load_documents_from_bundle(bundle)?;
+    let index_obj = docs
+        .get("index.json")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "index.json 必须是对象".to_string())?;
+    let license_override = (!license.trim().is_empty()).then_some(license.trim());
+    let profile = resolve_language_profile(index_obj, None, None, license_override)?;
+
+    let reserved = builtin_codes(repo_root)?;
+    if reserved.contains(&profile.code) {
+        return Err(format!(
+            "语言代码 {} 是内置课，不能导出为外部包",
+            profile.code
+        ));
     }
 
-    let mut total_files = add_dir_recursive(&mut zip, tmp.path(), tmp.path(), "", opts)?;
-    let media_dir = course_dir.join("media");
-    if media_dir.is_dir() {
-        total_files += add_dir_recursive(&mut zip, course_dir, &media_dir, "", opts)?;
+    let rewritten = rewrite_turnapack_ids(&Value::Object(docs), &profile.code)?;
+    let mut media_refs = BTreeSet::new();
+    collect_turnapack_media_refs(&rewritten, &mut media_refs)?;
+    let disk_media = collect_disk_media_files(course_dir)?;
+    let use_zip = !media_refs.is_empty() || !disk_media.is_empty();
+
+    let mut media_map: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for ref_path in &media_refs {
+        let rel = ref_path.strip_prefix("media/").unwrap_or(ref_path);
+        let disk = course_dir.join("media").join(rel);
+        if !disk.is_file() {
+            return Err(format!("缺少媒体文件 {ref_path}"));
+        }
+        media_map.insert(ref_path.clone(), disk);
     }
-    zip.finish().map_err(|e| e.to_string())?;
+    for (arc, disk) in disk_media {
+        media_map.entry(arc).or_insert(disk);
+    }
+
+    let substituted = profile.license_attribution.is_empty();
+    let attribution = if substituted {
+        profile.display_name.clone()
+    } else {
+        profile.license_attribution.clone()
+    };
+    if profile.display_name.is_empty() {
+        return Err("导入要求 language.displayName 非空".to_string());
+    }
+    if profile.license_name.is_empty() || attribution.is_empty() {
+        return Err("导入要求 license 的名称和署名都非空".to_string());
+    }
+
+    let mut lang_obj = Map::new();
+    lang_obj.insert("code".to_string(), Value::String(profile.code.clone()));
+    lang_obj.insert(
+        "displayName".to_string(),
+        Value::String(profile.display_name.clone()),
+    );
+    lang_obj.insert(
+        "ttsLocale".to_string(),
+        Value::String(profile.tts_locale.clone()),
+    );
+    lang_obj.insert(
+        "nativeLabel".to_string(),
+        Value::String(profile.native_label.clone()),
+    );
+    if !profile.signature_chars.is_empty() {
+        lang_obj.insert(
+            "signatureChars".to_string(),
+            Value::String(profile.signature_chars.clone()),
+        );
+    }
+
+    let format = if use_zip {
+        "turnapack/2"
+    } else {
+        "turnapack/1"
+    };
+    let pack = json!({
+        "format": format,
+        "packVersion": 1,
+        "language": Value::Object(lang_obj),
+        "license": {
+            "name": profile.license_name,
+            "attribution": attribution,
+            "link": profile.license_link,
+        },
+        "files": rewritten,
+    });
+
+    let mut destination = out_path.to_path_buf();
+    if destination
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+        != Some("turnapack")
+    {
+        destination.set_extension("turnapack");
+    }
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    if !use_zip {
+        let mut text = serde_json::to_string_pretty(&pack).map_err(|e| e.to_string())?;
+        text.push('\n');
+        let encoded = text.as_bytes();
+        if encoded.len() > MAX_TURNAPACK_V1_BYTES {
+            return Err("v1 包超过 20 MB，请改用带媒体的 v2 或缩小课程".to_string());
+        }
+        let tmp = destination.with_extension("turnapack.tmp");
+        fs::write(&tmp, encoded).map_err(|e| format!("写出 .turnapack 失败：{e}"))?;
+        fs::rename(&tmp, &destination).map_err(|e| format!("替换 .turnapack 失败：{e}"))?;
+    } else {
+        use zip::write::SimpleFileOptions;
+        let tmp = destination.with_extension("turnapack.tmp");
+        let file = fs::File::create(&tmp).map_err(|e| format!("创建 .turnapack 失败: {e}"))?;
+        let mut zip = zip::ZipWriter::new(file);
+        let opts =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+        let mut pack_text = serde_json::to_string_pretty(&pack).map_err(|e| e.to_string())?;
+        pack_text.push('\n');
+        zip.start_file("pack.json", opts)
+            .map_err(|e| e.to_string())?;
+        zip.write_all(pack_text.as_bytes())
+            .map_err(|e| e.to_string())?;
+
+        for (arc, src) in &media_map {
+            if !arc.starts_with("media/") || arc.split('/').any(|p| p == "..") {
+                return Err(format!("媒体路径无效：{arc}"));
+            }
+            zip.start_file(arc, opts).map_err(|e| e.to_string())?;
+            let bytes = fs::read(src).map_err(|e| format!("读取媒体 {arc} 失败：{e}"))?;
+            zip.write_all(&bytes).map_err(|e| e.to_string())?;
+        }
+        zip.finish().map_err(|e| e.to_string())?;
+
+        let size = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+        if size > MAX_TURNAPACK_V2_BYTES {
+            let _ = fs::remove_file(&tmp);
+            return Err("v2 包超过 80 MB".to_string());
+        }
+        fs::rename(&tmp, &destination).map_err(|e| format!("替换 .turnapack 失败：{e}"))?;
+    }
+
+    let note = if substituted {
+        "许可署名为空，包内已用课程显示名占位（App 导入要求署名非空）。"
+    } else {
+        ""
+    };
     Ok(format!(
-        "已导出 .turnapack（含 {total_files} 个文件）：{}",
-        out_zip_path.display()
+        "已写出 {}（{format}，含 {} 个媒体文件）。在 App 里导入该文件即可。{note}",
+        destination.display(),
+        media_map.len()
     ))
 }
 
-/// Render a Markdown finalization & delivery report.
+/// Render a full 6-scope Markdown finalization & delivery report.
 pub fn render_delivery_report_md(
     language: &str,
     diff: &ContentDiffSummary,
@@ -839,15 +1911,26 @@ pub fn render_delivery_report_md(
          - 生成时间：{ts}\n\
          - 媒体硬门状态：**{gate_str}**\n\
          - 引用媒体：图片 {} 个，音频 {} 个\n\n\
-         ## 1. 同 ID 内容 Diff\n\n\
-         - 新增课时：{}\n\
-         - 删除课时：{}\n\
-         - 正文变更课时：{}\n\
-         - 未变化课时：{}\n\
-         - 词汇变更：+{} / -{} / ~{}\n\n\
+         ## 1. 全域同 ID 内容 Diff（6 个域）\n\n\
+         | 域 | 新增 | 删除 | 变更 | 未变化 |\n\
+         | --- | ---: | ---: | ---: | ---: |\n\
+         | 章节 (sections) | +{} | -{} | ~{} | {} |\n\
+         | 单元 (units) | +{} | -{} | ~{} | {} |\n\
+         | 课时 (lessons) | +{} | -{} | ~{} | {} |\n\
+         | 词汇 (vocab) | +{} | -{} | ~{} | {} |\n\
+         | 表达 (expressions) | +{} | -{} | ~{} | {} |\n\
+         | 语法 (grammar_points) | +{} | -{} | ~{} | {} |\n\n\
          ## 2. 媒体硬门明细\n\n",
         media.total_images,
         media.total_audios,
+        diff.sections_added,
+        diff.sections_removed,
+        diff.sections_changed,
+        diff.sections_unchanged,
+        diff.units_added,
+        diff.units_removed,
+        diff.units_changed,
+        diff.units_unchanged,
         diff.added_lessons.len(),
         diff.removed_lessons.len(),
         diff.changed_lessons.len(),
@@ -855,6 +1938,15 @@ pub fn render_delivery_report_md(
         diff.vocab_added,
         diff.vocab_removed,
         diff.vocab_changed,
+        diff.vocab_unchanged,
+        diff.expressions_added,
+        diff.expressions_removed,
+        diff.expressions_changed,
+        diff.expressions_unchanged,
+        diff.grammar_added,
+        diff.grammar_removed,
+        diff.grammar_changed,
+        diff.grammar_unchanged,
     );
     if media.blocking_issues.is_empty() {
         md.push_str("- 所有当前引用媒体均存在且已审校通过。\n");
@@ -871,7 +1963,7 @@ pub fn render_delivery_report_md(
             "\n### 未使用的旧清单条目 ({} 条，仅提醒不阻断)\n\n",
             media.unused_manifest_entries.len()
         ));
-        for u in media.unused_manifest_entries.iter().take(20) {
+        for u in media.unused_manifest_entries.iter().take(50) {
             md.push_str(&format!("- `{u}`\n"));
         }
     }

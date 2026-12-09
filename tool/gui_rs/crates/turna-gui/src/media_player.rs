@@ -126,8 +126,13 @@ pub fn is_playing(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Resolve a course-relative media asset path (e.g. `media/audio/a.mp3` or `assets/...`).
-pub fn resolve_course_asset(course_dir: Option<&Path>, rel: &str) -> Option<PathBuf> {
+/// Resolve a course media asset path using the unified `turna-course-core` resolver
+/// (supports `media/...`, `assets/...`, workspace/repo roots, and bare listening audio IDs).
+pub fn resolve_course_asset_for_lang(
+    course_dir: Option<&Path>,
+    language: &str,
+    rel: &str,
+) -> Option<PathBuf> {
     let trimmed = rel.trim();
     if trimmed.is_empty() {
         return None;
@@ -136,21 +141,41 @@ pub fn resolve_course_asset(course_dir: Option<&Path>, rel: &str) -> Option<Path
     if p.is_absolute() {
         return Some(p.to_path_buf());
     }
-    course_dir.map(|dir| dir.join(trimmed))
+    let dir = course_dir?;
+    turna_course_core::resolve_course_asset_path(dir, language, trimmed)
+        .or_else(|| Some(dir.join(trimmed)))
+}
+
+/// Resolve a course-relative media asset path (defaults to `"tr"` language fallback).
+#[allow(dead_code)]
+pub fn resolve_course_asset(course_dir: Option<&Path>, rel: &str) -> Option<PathBuf> {
+    resolve_course_asset_for_lang(course_dir, "tr", rel)
 }
 
 /// Reusable audio preview bar widget (Play / Stop + existence badge).
+#[allow(dead_code)]
 pub fn show_audio_preview_bar(ui: &mut Ui, course_dir: Option<&Path>, rel_path: &str) {
+    show_audio_preview_bar_for_lang(ui, course_dir, "tr", rel_path);
+}
+
+pub fn show_audio_preview_bar_for_lang(
+    ui: &mut Ui,
+    course_dir: Option<&Path>,
+    language: &str,
+    rel_path: &str,
+) {
     let trimmed = rel_path.trim();
     if trimmed.is_empty() {
         return;
     }
-    let resolved = resolve_course_asset(course_dir, trimmed);
+    let resolved = resolve_course_asset_for_lang(course_dir, language, trimmed);
     ui.horizontal(|ui| {
         if let Some(ref abs) = resolved {
             if abs.is_file() {
                 let playing = is_playing(abs);
                 if playing {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(250));
                     if ui.small_button("⏹ 停止").clicked() {
                         stop_audio();
                     }
@@ -171,12 +196,23 @@ pub fn show_audio_preview_bar(ui: &mut Ui, course_dir: Option<&Path>, rel_path: 
 }
 
 /// Reusable raster/SVG image preview widget (using egui_extras file/image/svg loaders).
+#[allow(dead_code)]
 pub fn show_image_preview(ui: &mut Ui, course_dir: Option<&Path>, rel_path: &str, max_size: Vec2) {
+    show_image_preview_for_lang(ui, course_dir, "tr", rel_path, max_size);
+}
+
+pub fn show_image_preview_for_lang(
+    ui: &mut Ui,
+    course_dir: Option<&Path>,
+    language: &str,
+    rel_path: &str,
+    max_size: Vec2,
+) {
     let trimmed = rel_path.trim();
     if trimmed.is_empty() {
         return;
     }
-    if let Some(abs) = resolve_course_asset(course_dir, trimmed) {
+    if let Some(abs) = resolve_course_asset_for_lang(course_dir, language, trimmed) {
         if abs.is_file() {
             let norm = abs.to_string_lossy().replace('\\', "/");
             let uri = if norm.starts_with('/') {
@@ -190,7 +226,10 @@ pub fn show_image_preview(ui: &mut Ui, course_dir: Option<&Path>, rel_path: &str
                     .corner_radius(6.0),
             );
         } else {
-            ui.colored_label(WARN_AMBER, RichText::new(format!("⚠ 图片文件不存在：{trimmed}")).small());
+            ui.colored_label(
+                WARN_AMBER,
+                RichText::new(format!("⚠ 图片文件不存在：{trimmed}")).small(),
+            );
         }
     }
 }

@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use egui::{ComboBox, RichText, ScrollArea, TextEdit, Ui};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::runtime::Runtime;
 use turna_course_core::{
     detect_duplicates, detect_term_conflicts, export_expressions_csv, export_grammar_csv,
@@ -17,10 +17,11 @@ use turna_course_core::{
 
 use crate::dialogs::pick_course_media_file;
 use crate::icons::Icon;
-use crate::media_player::show_audio_preview_bar;
+use crate::media_player::show_audio_preview_bar_for_lang;
+use crate::settings::AppSettings;
 use crate::theme::{palette, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
 use crate::ui_kit::{primary_button, segmented_tabs};
-use crate::views::git_library::{show_git_library_view, GitLibraryState};
+use crate::views::git_library::{show_git_library_view, GitLibraryAction, GitLibraryState};
 
 const POS_CHOICES: &[(&str, &str)] = &[
     ("", "（无）"),
@@ -31,9 +32,9 @@ const POS_CHOICES: &[(&str, &str)] = &[
     ("pronoun", "代词 (pronoun)"),
     ("preposition", "介词/后置词 (preposition)"),
     ("conjunction", "连词 (conjunction)"),
-    ("interjection", "感叹词 (interjection)"),
+    ("interjection", "叹词 (interjection)"),
     ("numeral", "数词 (numeral)"),
-    ("particle", "助词 (particle)"),
+    ("determiner", "限定词 (determiner)"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,14 @@ pub enum ResourceTab {
     Expressions,
     Grammar,
     GitLibrary,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingReplaceDelete {
+    pub kind: ResourceKind,
+    pub target_id: String,
+    pub references: Vec<String>,
+    pub replacement_id: String,
 }
 
 pub struct ResourcesState {
@@ -54,6 +63,8 @@ pub struct ResourcesState {
     pub last_duplicates: Vec<DuplicateTerm>,
     pub last_conflicts: Vec<TermConflict>,
     pub practice_editor_grammar_id: Option<String>,
+    pub practice_add_type: InteractionType,
+    pub pending_replace_delete: Option<PendingReplaceDelete>,
     pub git_state: GitLibraryState,
 }
 
@@ -69,6 +80,8 @@ impl Default for ResourcesState {
             last_duplicates: Vec::new(),
             last_conflicts: Vec::new(),
             practice_editor_grammar_id: None,
+            practice_add_type: InteractionType::MultipleChoice,
+            pending_replace_delete: None,
             git_state: GitLibraryState::default(),
         }
     }
@@ -78,8 +91,9 @@ pub fn show_resources_view(
     ui: &mut Ui,
     store: &mut CourseStore,
     state: &mut ResourcesState,
+    settings: &AppSettings,
     rt: &Runtime,
-) {
+) -> GitLibraryAction {
     let prev_tab = state.tab;
     let p = palette(ui.ctx());
     let v_lbl = format!("词汇 ({})", store.bundle.vocab.len());
@@ -106,8 +120,7 @@ pub fn show_resources_view(
     ui.separator();
 
     if state.tab == ResourceTab::GitLibrary {
-        show_git_library_view(ui, store, &mut state.git_state, rt);
-        return;
+        return show_git_library_view(ui, store, &mut state.git_state, settings, rt);
     }
 
     let before = store.bundle.clone();
@@ -233,21 +246,14 @@ pub fn show_resources_view(
                             Ok(rows) => {
                                 undo_pushed = true;
                                 store.push_undo();
-                                let mut added = 0usize;
-                                let mut updated = 0usize;
-                                for row in rows {
-                                    if let Some(ex) =
-                                        store.bundle.vocab.iter_mut().find(|v| v.id == row.id)
-                                    {
-                                        *ex = row;
-                                        updated += 1;
-                                    } else {
-                                        store.bundle.vocab.push(row);
-                                        added += 1;
-                                    }
-                                }
+                                let (merged, touched) = turna_course_core::merge_vocab_csv_rows(
+                                    &store.bundle.vocab,
+                                    rows,
+                                    false,
+                                );
+                                store.bundle.vocab = merged;
                                 state.notice = Some((
-                                    format!("导入词汇 CSV 成功：新增 {added}，更新 {updated}"),
+                                    format!("导入词汇 CSV 成功：合并 {touched} 条（保留扩展字段）"),
                                     false,
                                 ));
                             }
@@ -405,7 +411,7 @@ pub fn show_resources_view(
             show_vocab_table(ui, store, &query, state, course_dir.as_deref(), &mut undo_pushed);
         }
         ResourceTab::Expressions => {
-            show_expressions_table(ui, store, &query, state, &mut undo_pushed);
+            show_expressions_table(ui, store, &query, state, course_dir.as_deref(), &mut undo_pushed);
         }
         ResourceTab::Grammar => {
             show_grammar_table(ui, store, &query, state, &mut undo_pushed);
@@ -413,12 +419,15 @@ pub fn show_resources_view(
         ResourceTab::GitLibrary => {}
     }
 
-    // Grammar PracticeItems modal dialog
+    // Grammar Point PracticeItems full 17-type editor modal (Esc closes)
     if let Some(gp_id) = state.practice_editor_grammar_id.clone() {
         let mut open = true;
-        egui::Window::new(format!("✏ 语法配套练习编辑 ({gp_id})"))
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            open = false;
+        }
+        egui::Window::new(format!("语法点配套练习 ({gp_id} · 支持全 17 题型)"))
             .open(&mut open)
-            .default_size([640.0, 440.0])
+            .default_size([660.0, 440.0])
             .resizable(true)
             .show(ui.ctx(), |ui| {
                 if let Some(gp) = store
@@ -427,34 +436,37 @@ pub fn show_resources_view(
                     .iter_mut()
                     .find(|g| g.id == gp_id)
                 {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.strong(format!("语法点：{}", gp.title));
-                        for it in [
-                            InteractionType::MultipleChoice,
-                            InteractionType::FillBlank,
-                            InteractionType::TranslateSentence,
-                        ] {
-                            if ui.small_button(format!("+ {}", it.label())).clicked() {
-                                let arr = gp
-                                    .extra
-                                    .entry("practiceItems".to_string())
-                                    .or_insert_with(|| json!([]));
-                                if let Some(list) = arr.as_array_mut() {
-                                    list.push(it.default_item_json());
+                        ComboBox::from_id_salt("gp_practice_add_type")
+                            .selected_text(format!(
+                                "{} ({})",
+                                state.practice_add_type.label(),
+                                state.practice_add_type.as_str()
+                            ))
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                for it in InteractionType::ALL {
+                                    ui.selectable_value(
+                                        &mut state.practice_add_type,
+                                        *it,
+                                        format!("{} ({})", it.label(), it.as_str()),
+                                    );
                                 }
-                            }
+                            });
+                        if ui.small_button("+ 新增题项").clicked() {
+                            gp.practice_items.push(state.practice_add_type.default_item_json());
                         }
                     });
                     ui.separator();
                     ScrollArea::vertical()
                         .id_salt("gp_practice_scroll")
                         .show(ui, |ui| {
-                            if let Some(list) = gp
-                                .extra
-                                .get_mut("practiceItems")
-                                .and_then(Value::as_array_mut)
-                            {
+                            let list = &mut gp.practice_items;
+                            let len = list.len();
+                            if !list.is_empty() {
                                 let mut rm = None;
+                                let mut swap_pair = None;
                                 for (idx, item) in list.iter_mut().enumerate() {
                                     if let Some(obj) = item.as_object_mut() {
                                         let rt = obj
@@ -468,50 +480,74 @@ pub fn show_resources_view(
                                                     BRAND_TEAL,
                                                     format!("#{} [{rt}]", idx + 1),
                                                 );
-                                                if ui.small_button("🗑").clicked() {
+                                                if idx > 0 && ui.small_button("↑").clicked() {
+                                                    swap_pair = Some((idx - 1, idx));
+                                                }
+                                                if idx + 1 < len && ui.small_button("↓").clicked() {
+                                                    swap_pair = Some((idx, idx + 1));
+                                                }
+                                                if ui.small_button("删").clicked() {
                                                     rm = Some(idx);
                                                 }
                                             });
-                                            let pk = if obj.contains_key("prompt") {
-                                                "prompt"
-                                            } else if obj.contains_key("sentence") {
-                                                "sentence"
-                                            } else {
-                                                "prompt"
-                                            };
-                                            let mut pval = obj
-                                                .get(pk)
-                                                .and_then(Value::as_str)
-                                                .unwrap_or("")
-                                                .to_string();
-                                            ui.horizontal(|ui| {
-                                                ui.label(format!("{pk}:"));
-                                                if ui
-                                                    .add(
-                                                        TextEdit::singleline(&mut pval)
-                                                            .desired_width(380.0),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    obj.insert(pk.to_string(), Value::String(pval));
+                                            for (field, hint) in [
+                                                ("prompt", "题干 (prompt)"),
+                                                ("sentence", "句子 (sentence)"),
+                                                ("statement", "陈述 (statement)"),
+                                                ("targetText", "朗读文本 (targetText)"),
+                                                ("wordId", "词条 ID (wordId)"),
+                                                ("answer", "标准答案 (answer)"),
+                                                ("expected", "期望译文 (expected)"),
+                                            ] {
+                                                if obj.contains_key(field) {
+                                                    let mut val = obj
+                                                        .get(field)
+                                                        .and_then(Value::as_str)
+                                                        .unwrap_or("")
+                                                        .to_string();
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(format!("{hint}:"));
+                                                        if ui
+                                                            .add(
+                                                                TextEdit::singleline(&mut val)
+                                                                    .desired_width(360.0),
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            obj.insert(
+                                                                field.to_string(),
+                                                                Value::String(val),
+                                                            );
+                                                        }
+                                                    });
                                                 }
-                                            });
-                                            if let Some(ans) =
-                                                obj.get("answer").and_then(Value::as_str)
+                                            }
+                                            if let Some(opts) =
+                                                obj.get("options").and_then(Value::as_array)
                                             {
-                                                let mut aval = ans.to_string();
+                                                let mut joined = opts
+                                                    .iter()
+                                                    .filter_map(Value::as_str)
+                                                    .collect::<Vec<_>>()
+                                                    .join(" | ");
                                                 ui.horizontal(|ui| {
-                                                    ui.label("answer:");
+                                                    ui.label("选项 (| 分隔):");
                                                     if ui
                                                         .add(
-                                                            TextEdit::singleline(&mut aval)
-                                                                .desired_width(240.0),
+                                                            TextEdit::singleline(&mut joined)
+                                                                .desired_width(360.0),
                                                         )
                                                         .changed()
                                                     {
+                                                        let arr: Vec<Value> = joined
+                                                            .split('|')
+                                                            .map(str::trim)
+                                                            .filter(|s| !s.is_empty())
+                                                            .map(|s| Value::String(s.to_string()))
+                                                            .collect();
                                                         obj.insert(
-                                                            "answer".to_string(),
-                                                            Value::String(aval),
+                                                            "options".to_string(),
+                                                            Value::Array(arr),
                                                         );
                                                     }
                                                 });
@@ -520,11 +556,13 @@ pub fn show_resources_view(
                                         ui.add_space(4.0);
                                     }
                                 }
-                                if let Some(i) = rm {
+                                if let Some((a, b)) = swap_pair {
+                                    list.swap(a, b);
+                                } else if let Some(i) = rm {
                                     list.remove(i);
                                 }
                             } else {
-                                ui.weak("暂无配套练习题，点击上方按钮添加。");
+                                ui.weak("暂无配套练习题，点击上方选择 17 种题型新增。");
                             }
                         });
                 }
@@ -534,12 +572,134 @@ pub fn show_resources_view(
         }
     }
 
-    // Full Duplicates & Conflicts Modal
+    // Reference-Replacement Delete Wizard Modal
+    if let Some(mut wiz) = state.pending_replace_delete.clone() {
+        let mut open = true;
+        let mut close_now = false;
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            open = false;
+        }
+        let candidates: Vec<(String, String)> = match wiz.kind {
+            ResourceKind::Vocab => store
+                .bundle
+                .vocab
+                .iter()
+                .filter(|v| v.id != wiz.target_id)
+                .map(|v| (v.id.clone(), format!("{} — {} ({})", v.term, v.translation, v.id)))
+                .collect(),
+            ResourceKind::Expression => store
+                .bundle
+                .expressions
+                .iter()
+                .filter(|e| e.id != wiz.target_id)
+                .map(|e| (e.id.clone(), format!("{} — {} ({})", e.term, e.translation, e.id)))
+                .collect(),
+            ResourceKind::GrammarPoint => store
+                .bundle
+                .grammar_points
+                .iter()
+                .filter(|g| g.id != wiz.target_id)
+                .map(|g| (g.id.clone(), format!("{} ({})", g.title, g.id)))
+                .collect(),
+        };
+        if wiz.replacement_id.is_empty() {
+            if let Some((first_id, _)) = candidates.first() {
+                wiz.replacement_id = first_id.clone();
+            }
+        }
+        egui::Window::new("替换引用并删除资源")
+            .open(&mut open)
+            .default_size([520.0, 320.0])
+            .resizable(true)
+            .show(ui.ctx(), |ui| {
+                ui.colored_label(
+                    WARN_AMBER,
+                    format!(
+                        "资源 `{}` 仍被 {} 处引用，无法直接删除：",
+                        wiz.target_id,
+                        wiz.references.len()
+                    ),
+                );
+                ScrollArea::vertical()
+                    .id_salt("ref_del_list")
+                    .max_height(110.0)
+                    .show(ui, |ui| {
+                        for r in wiz.references.iter().take(20) {
+                            ui.monospace(r);
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("替换为:");
+                    let cur_lbl = candidates
+                        .iter()
+                        .find(|(id, _)| id == &wiz.replacement_id)
+                        .map(|(_, l)| l.as_str())
+                        .unwrap_or("(无可用替换项)");
+                    ComboBox::from_id_salt("replace_res_combo")
+                        .selected_text(cur_lbl)
+                        .width(300.0)
+                        .show_ui(ui, |ui| {
+                            for (id, lbl) in &candidates {
+                                ui.selectable_value(&mut wiz.replacement_id, id.clone(), lbl);
+                            }
+                        });
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !wiz.replacement_id.is_empty(),
+                            egui::Button::new("替换全部引用并删除 (支持 Undo)"),
+                        )
+                        .clicked()
+                    {
+                        undo_pushed = true;
+                        store.push_undo();
+                        let replaced = rewrite_resource_id_across_bundle(
+                            &mut store.bundle,
+                            wiz.kind,
+                            &wiz.target_id,
+                            &wiz.replacement_id,
+                        );
+                        match wiz.kind {
+                            ResourceKind::Vocab => {
+                                store.bundle.vocab.retain(|v| v.id != wiz.target_id);
+                            }
+                            ResourceKind::Expression => {
+                                store.bundle.expressions.retain(|e| e.id != wiz.target_id);
+                            }
+                            ResourceKind::GrammarPoint => {
+                                store.bundle.grammar_points.retain(|g| g.id != wiz.target_id);
+                            }
+                        }
+                        state.notice = Some((
+                            format!(
+                                "已将 {} 处引用由 `{}` 替换为 `{}` 并删除原资源",
+                                replaced, wiz.target_id, wiz.replacement_id
+                            ),
+                            false,
+                        ));
+                        close_now = true;
+                    }
+                    if ui.button("取消").clicked() {
+                        close_now = true;
+                    }
+                });
+            });
+        state.pending_replace_delete = if close_now || !open { None } else { Some(wiz) };
+    }
+
+    // Interactive Duplicate & Term Conflict Audit Modal
     if state.audit_modal_open {
         let mut open = true;
-        egui::Window::new("🔍 资源查重与释义冲突报告")
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            open = false;
+        }
+        let mut refresh_audit = false;
+        egui::Window::new("重复词条与同词异译交互式处理")
             .open(&mut open)
-            .default_size([640.0, 440.0])
+            .default_size([660.0, 440.0])
             .resizable(true)
             .show(ui.ctx(), |ui| {
                 ui.label(
@@ -556,34 +716,91 @@ pub fn show_resources_view(
                     .id_salt("resource_audit_modal_scroll")
                     .show(ui, |ui| {
                         if state.last_duplicates.is_empty() && state.last_conflicts.is_empty() {
-                            ui.colored_label(SUCCESS_GREEN, "✅ 未检测到重复词条或释义冲突！");
+                            ui.colored_label(SUCCESS_GREEN, "✓ 未检测到重复词条或释义冲突！");
                         }
                         if !state.last_duplicates.is_empty() {
                             ui.strong("重复词条:");
-                            for d in &state.last_duplicates {
-                                ui.horizontal(|ui| {
-                                    ui.colored_label(WARN_AMBER, format!("[{}]", d.table));
-                                    ui.strong(&d.term);
+                            let dupes = state.last_duplicates.clone();
+                            for d in &dupes {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.colored_label(WARN_AMBER, format!("[{}] {}", d.table, d.term));
                                     ui.monospace(&d.id);
                                     ui.weak(format!("与 {} 重复", d.duplicate_in));
+                                    if let Some(keep_id) = d.duplicate_in.split(':').nth(1) {
+                                        if ui
+                                            .small_button(format!("合并至 {keep_id} 并删除"))
+                                            .clicked()
+                                        {
+                                            undo_pushed = true;
+                                            store.push_undo();
+                                            let kind = if d.table == "vocab" {
+                                                ResourceKind::Vocab
+                                            } else {
+                                                ResourceKind::Expression
+                                            };
+                                            rewrite_resource_id_across_bundle(
+                                                &mut store.bundle,
+                                                kind,
+                                                &d.id,
+                                                keep_id,
+                                            );
+                                            if d.table == "vocab" {
+                                                store.bundle.vocab.retain(|v| v.id != d.id);
+                                            } else {
+                                                store.bundle.expressions.retain(|e| e.id != d.id);
+                                            }
+                                            refresh_audit = true;
+                                        }
+                                    }
                                 });
                             }
                             ui.add_space(8.0);
                         }
                         if !state.last_conflicts.is_empty() {
                             ui.strong("同词异译冲突:");
-                            for c in &state.last_conflicts {
-                                ui.horizontal(|ui| {
+                            let conflicts = state.last_conflicts.clone();
+                            for c in &conflicts {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.colored_label(DANGER_RED, &c.term);
                                     ui.label(format!(
                                         "词汇({})={} vs 表达({})={}",
                                         c.vocab_id, c.vocab_translation, c.expr_id, c.expr_translation
                                     ));
+                                    if ui.small_button("以词汇释义为准").clicked() {
+                                        undo_pushed = true;
+                                        store.push_undo();
+                                        if let Some(e) = store
+                                            .bundle
+                                            .expressions
+                                            .iter_mut()
+                                            .find(|e| e.id == c.expr_id)
+                                        {
+                                            e.translation = c.vocab_translation.clone();
+                                        }
+                                        refresh_audit = true;
+                                    }
+                                    if ui.small_button("以表达释义为准").clicked() {
+                                        undo_pushed = true;
+                                        store.push_undo();
+                                        if let Some(v) = store
+                                            .bundle
+                                            .vocab
+                                            .iter_mut()
+                                            .find(|v| v.id == c.vocab_id)
+                                        {
+                                            v.translation = c.expr_translation.clone();
+                                        }
+                                        refresh_audit = true;
+                                    }
                                 });
                             }
                         }
                     });
             });
+        if refresh_audit {
+            state.last_duplicates = detect_duplicates(&store.bundle);
+            state.last_conflicts = detect_term_conflicts(&store.bundle);
+        }
         if !open {
             state.audit_modal_open = false;
         }
@@ -592,6 +809,7 @@ pub fn show_resources_view(
     if !undo_pushed {
         store.push_undo_if_changed(before);
     }
+    GitLibraryAction::None
 }
 
 fn show_vocab_table(
@@ -602,19 +820,21 @@ fn show_vocab_table(
     course_dir: Option<&std::path::Path>,
     undo_pushed: &mut bool,
 ) {
+    let lang = store.bundle.index.language.clone();
     let mut delete_idx: Option<usize> = None;
     ScrollArea::both()
         .id_salt("vocab_table_scroll")
         .show(ui, |ui| {
             egui::Grid::new("vocab_grid")
                 .striped(true)
-                .num_columns(10)
+                .num_columns(11)
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
                     ui.strong("选");
                     ui.strong("ID");
                     ui.strong("词条");
                     ui.strong("释义");
+                    ui.strong("读音");
                     ui.strong("词性 (pos)");
                     ui.strong("等级");
                     ui.strong("标签 (tags)");
@@ -642,8 +862,20 @@ fn show_vocab_table(
                             }
                         }
                         ui.monospace(&v.id);
-                        ui.add(TextEdit::singleline(&mut v.term).desired_width(120.0));
-                        ui.add(TextEdit::singleline(&mut v.translation).desired_width(130.0));
+                        ui.add(TextEdit::singleline(&mut v.term).desired_width(115.0));
+                        ui.add(TextEdit::singleline(&mut v.translation).desired_width(125.0));
+
+                        let mut pron = v.pronunciation.clone().unwrap_or_default();
+                        if ui
+                            .add(TextEdit::singleline(&mut pron).hint_text("音标/读音").desired_width(90.0))
+                            .changed()
+                        {
+                            v.pronunciation = if pron.trim().is_empty() {
+                                None
+                            } else {
+                                Some(pron)
+                            };
+                        }
 
                         // POS dropdown
                         let mut cur_pos = v
@@ -716,7 +948,7 @@ fn show_vocab_table(
                             }
                             if let Some(a) = v.extra.get("audioAsset").and_then(Value::as_str) {
                                 if !a.is_empty() {
-                                    show_audio_preview_bar(ui, course_dir, a);
+                                    show_audio_preview_bar_for_lang(ui, course_dir, &lang, a);
                                 }
                             }
                         });
@@ -781,14 +1013,12 @@ fn show_vocab_table(
         let id = store.bundle.vocab[idx].id.clone();
         let refs = store.bundle.find_resource_references(ResourceKind::Vocab, &id);
         if !refs.is_empty() {
-            state.notice = Some((
-                format!(
-                    "无法删除词汇 `{id}`：仍被 {} 处引用（例如 {}）",
-                    refs.len(),
-                    refs.first().cloned().unwrap_or_default()
-                ),
-                true,
-            ));
+            state.pending_replace_delete = Some(PendingReplaceDelete {
+                kind: ResourceKind::Vocab,
+                target_id: id,
+                references: refs,
+                replacement_id: String::new(),
+            });
         } else {
             *undo_pushed = true;
             store.push_undo();
@@ -803,30 +1033,38 @@ fn show_expressions_table(
     store: &mut CourseStore,
     query: &str,
     state: &mut ResourcesState,
+    course_dir: Option<&std::path::Path>,
     undo_pushed: &mut bool,
 ) {
+    let lang = store.bundle.index.language.clone();
     let mut delete_idx: Option<usize> = None;
     ScrollArea::both()
         .id_salt("expr_table_scroll")
         .show(ui, |ui| {
             egui::Grid::new("expr_grid")
                 .striped(true)
-                .num_columns(6)
+                .num_columns(10)
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
                     ui.strong("选");
                     ui.strong("ID");
                     ui.strong("表达");
                     ui.strong("释义");
+                    ui.strong("读音");
                     ui.strong("等级");
+                    ui.strong("标签 (tags)");
+                    ui.strong("音频 (audioAsset)");
+                    ui.strong("引入课 ID");
                     ui.strong("操作");
                     ui.end_row();
 
                     for (idx, e) in store.bundle.expressions.iter_mut().enumerate() {
+                        let tags_str = e.tags.join(", ");
                         if !query.is_empty()
                             && !e.id.to_lowercase().contains(query)
                             && !e.term.to_lowercase().contains(query)
                             && !e.translation.to_lowercase().contains(query)
+                            && !tags_str.to_lowercase().contains(query)
                         {
                             continue;
                         }
@@ -839,13 +1077,84 @@ fn show_expressions_table(
                             }
                         }
                         ui.monospace(&e.id);
-                        ui.add(TextEdit::singleline(&mut e.term).desired_width(220.0));
-                        ui.add(TextEdit::singleline(&mut e.translation).desired_width(220.0));
+                        ui.add(TextEdit::singleline(&mut e.term).desired_width(160.0));
+                        ui.add(TextEdit::singleline(&mut e.translation).desired_width(160.0));
+                        let mut pron = e.pronunciation.clone().unwrap_or_default();
+                        if ui
+                            .add(TextEdit::singleline(&mut pron).hint_text("读音").desired_width(90.0))
+                            .changed()
+                        {
+                            e.pronunciation = if pron.trim().is_empty() {
+                                None
+                            } else {
+                                Some(pron)
+                            };
+                        }
                         let mut lvl = e.level.clone().unwrap_or_default();
-                        if ui.add(TextEdit::singleline(&mut lvl).desired_width(60.0)).changed() {
+                        if ui.add(TextEdit::singleline(&mut lvl).desired_width(48.0)).changed() {
                             e.level = if lvl.trim().is_empty() { None } else { Some(lvl) };
                         }
-                        if ui.small_button("🗑").clicked() {
+                        let mut tags_edit = tags_str;
+                        if ui.add(TextEdit::singleline(&mut tags_edit).desired_width(100.0)).changed() {
+                            e.tags = tags_edit
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                                .collect();
+                        }
+                        ui.horizontal(|ui| {
+                            let mut audio = e
+                                .extra
+                                .get("audioAsset")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if ui.add(TextEdit::singleline(&mut audio).desired_width(95.0)).changed() {
+                                if audio.trim().is_empty() {
+                                    e.extra.remove("audioAsset");
+                                } else {
+                                    e.extra
+                                        .insert("audioAsset".to_string(), Value::String(audio));
+                                }
+                            }
+                            if ui.small_button("选音频").clicked() {
+                                if let Ok(Some(rel)) =
+                                    pick_course_media_file(course_dir, MediaKind::Audio, Some("audio"))
+                                {
+                                    e.extra.insert("audioAsset".to_string(), Value::String(rel));
+                                }
+                            }
+                            if let Some(a) = e.extra.get("audioAsset").and_then(Value::as_str) {
+                                if !a.is_empty() {
+                                    show_audio_preview_bar_for_lang(ui, course_dir, &lang, a);
+                                }
+                            }
+                        });
+                        let mut intro = e
+                            .extra
+                            .get("introducedInLessonId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut intro)
+                                    .hint_text("引入课 ID")
+                                    .desired_width(90.0),
+                            )
+                            .changed()
+                        {
+                            if intro.trim().is_empty() {
+                                e.extra.remove("introducedInLessonId");
+                            } else {
+                                e.extra.insert(
+                                    "introducedInLessonId".to_string(),
+                                    Value::String(intro),
+                                );
+                            }
+                        }
+                        if ui.small_button("删").clicked() {
                             delete_idx = Some(idx);
                         }
                         ui.end_row();
@@ -859,10 +1168,12 @@ fn show_expressions_table(
             .bundle
             .find_resource_references(ResourceKind::Expression, &id);
         if !refs.is_empty() {
-            state.notice = Some((
-                format!("无法删除表达 `{id}`：仍被 {} 处引用", refs.len()),
-                true,
-            ));
+            state.pending_replace_delete = Some(PendingReplaceDelete {
+                kind: ResourceKind::Expression,
+                target_id: id,
+                references: refs,
+                replacement_id: String::new(),
+            });
         } else {
             *undo_pushed = true;
             store.push_undo();
@@ -885,14 +1196,16 @@ fn show_grammar_table(
         .show(ui, |ui| {
             egui::Grid::new("grammar_grid")
                 .striped(true)
-                .num_columns(7)
+                .num_columns(9)
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
                     ui.strong("选");
                     ui.strong("ID");
                     ui.strong("标题");
-                    ui.strong("简介");
+                    ui.strong("语法说明 (explanation)");
                     ui.strong("等级");
+                    ui.strong("关联表达 ID");
+                    ui.strong("例句 ID");
                     ui.strong("配套练习");
                     ui.strong("操作");
                     ui.end_row();
@@ -901,7 +1214,7 @@ fn show_grammar_table(
                         if !query.is_empty()
                             && !g.id.to_lowercase().contains(query)
                             && !g.title.to_lowercase().contains(query)
-                            && !g.summary.to_lowercase().contains(query)
+                            && !g.explanation.to_lowercase().contains(query)
                         {
                             continue;
                         }
@@ -914,25 +1227,44 @@ fn show_grammar_table(
                             }
                         }
                         ui.monospace(&g.id);
-                        ui.add(TextEdit::singleline(&mut g.title).desired_width(180.0));
-                        ui.add(TextEdit::singleline(&mut g.summary).desired_width(240.0));
+                        ui.add(TextEdit::singleline(&mut g.title).desired_width(150.0));
+                        ui.add(TextEdit::singleline(&mut g.explanation).desired_width(210.0));
                         let mut lvl = g.level.clone().unwrap_or_default();
-                        if ui.add(TextEdit::singleline(&mut lvl).desired_width(56.0)).changed() {
+                        if ui.add(TextEdit::singleline(&mut lvl).desired_width(50.0)).changed() {
                             g.level = if lvl.trim().is_empty() { None } else { Some(lvl) };
                         }
-                        let pcount = g
-                            .extra
-                            .get("practiceItems")
-                            .and_then(Value::as_array)
-                            .map(Vec::len)
-                            .unwrap_or(0);
+                        let mut ex_expr = g.example_expression_ids.join(", ");
                         if ui
-                            .small_button(format!("✏ 编辑练习 ({pcount})"))
+                            .add(TextEdit::singleline(&mut ex_expr).hint_text("逗号分隔").desired_width(110.0))
+                            .changed()
+                        {
+                            g.example_expression_ids = ex_expr
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                                .collect();
+                        }
+                        let mut ex_sent = g.example_sentence_ids.join(", ");
+                        if ui
+                            .add(TextEdit::singleline(&mut ex_sent).hint_text("逗号分隔").desired_width(110.0))
+                            .changed()
+                        {
+                            g.example_sentence_ids = ex_sent
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                                .collect();
+                        }
+                        let pcount = g.practice_items.len();
+                        if ui
+                            .small_button(format!("编辑练习 ({pcount})"))
                             .clicked()
                         {
                             state.practice_editor_grammar_id = Some(g.id.clone());
                         }
-                        if ui.small_button("🗑").clicked() {
+                        if ui.small_button("删").clicked() {
                             delete_idx = Some(idx);
                         }
                         ui.end_row();
@@ -946,10 +1278,12 @@ fn show_grammar_table(
             .bundle
             .find_resource_references(ResourceKind::GrammarPoint, &id);
         if !refs.is_empty() {
-            state.notice = Some((
-                format!("无法删除语法点 `{id}`：仍被 {} 处引用", refs.len()),
-                true,
-            ));
+            state.pending_replace_delete = Some(PendingReplaceDelete {
+                kind: ResourceKind::GrammarPoint,
+                target_id: id,
+                references: refs,
+                replacement_id: String::new(),
+            });
         } else {
             *undo_pushed = true;
             store.push_undo();
@@ -957,4 +1291,76 @@ fn show_grammar_table(
             state.notice = Some((format!("已删除语法点 `{id}`"), false));
         }
     }
+}
+
+fn rewrite_resource_id_across_bundle(
+    bundle: &mut CourseBundle,
+    kind: ResourceKind,
+    old_id: &str,
+    new_id: &str,
+) -> usize {
+    let mut count = 0usize;
+    let keys: &[&str] = match kind {
+        ResourceKind::Vocab => &["wordId", "linkedWordIds", "targetWordIds"],
+        ResourceKind::Expression => &["expressionId", "linkedExpressionIds", "targetExpressionIds"],
+        ResourceKind::GrammarPoint => {
+            &["grammarPointId", "linkedGrammarPointIds", "targetGrammarPointIds"]
+        }
+    };
+    fn rewrite_val(val: &mut Value, keys: &[&str], old_id: &str, new_id: &str, count: &mut usize) {
+        match val {
+            Value::Object(map) => {
+                for (k, v) in map.iter_mut() {
+                    if keys.contains(&k.as_str()) {
+                        match v {
+                            Value::String(s) if s == old_id => {
+                                *s = new_id.to_string();
+                                *count += 1;
+                            }
+                            Value::Array(arr) => {
+                                for el in arr.iter_mut() {
+                                    if let Value::String(s) = el {
+                                        if s == old_id {
+                                            *s = new_id.to_string();
+                                            *count += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else if k == "wordFormMap" {
+                        if let Value::Object(wfm) = v {
+                            for target in wfm.values_mut() {
+                                if let Value::String(s) = target {
+                                    if s == old_id {
+                                        *s = new_id.to_string();
+                                        *count += 1;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        rewrite_val(v, keys, old_id, new_id, count);
+                    }
+                }
+            }
+            Value::Array(arr) => {
+                for el in arr.iter_mut() {
+                    rewrite_val(el, keys, old_id, new_id, count);
+                }
+            }
+            _ => {}
+        }
+    }
+    for sec in &mut bundle.sections {
+        for u in &mut sec.units {
+            for l in &mut u.lessons {
+                for v in l.content.values_mut() {
+                    rewrite_val(v, keys, old_id, new_id, &mut count);
+                }
+            }
+        }
+    }
+    count
 }

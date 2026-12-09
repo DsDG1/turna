@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use crate::model::{CourseBundle, Lesson};
-use crate::schema::TemplateType;
+use crate::schema::{default_guide_block, TemplateType};
 
 #[derive(Debug, Clone, Copy)]
 pub struct LessonPresetInfo {
@@ -58,7 +58,7 @@ pub const LESSON_PRESETS: &[LessonPresetInfo] = &[
         id: "guide-pages",
         label: "分页导览·双页",
         template: TemplateType::Guide,
-        description: "文化与语法导览分页骨架",
+        description: "文化与语法导览分页骨架（规范 GuideBlock）",
     },
 ];
 
@@ -69,14 +69,19 @@ fn json_map(v: Value) -> Map<String, Value> {
     }
 }
 
-fn with_type(t: &str) -> BTreeMap<String, Value> {
-    let mut m = BTreeMap::new();
-    m.insert("type".to_string(), Value::String(t.to_string()));
-    m
+/// Build a brand-new `Lesson` from a preset id (without course vocab context).
+pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson> {
+    build_preset_lesson_with_vocab(preset_id, name, None)
 }
 
-/// Build a brand-new `Lesson` from a preset id.
-pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson> {
+/// Build a brand-new `Lesson` from a preset id, optionally grounding `showWord` against an
+/// existing `(word_id, term, translation)` from the current course so validation never fails
+/// with dangling `w-merhaba` references.
+pub fn build_preset_lesson_with_vocab(
+    preset_id: &str,
+    name: Option<&str>,
+    first_word: Option<(&str, &str, &str)>,
+) -> Option<Lesson> {
     let custom_name = name.map(str::trim).filter(|s| !s.is_empty());
     let lid = CourseBundle::next_short_id("l");
     let lesson = match preset_id {
@@ -84,6 +89,7 @@ pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson
             id: lid,
             name: custom_name.unwrap_or("听力训练").to_string(),
             description: "三阶段听力课：听音选词 -> 对话理解 -> 摘要回顾。".to_string(),
+            lesson_type: Some("listening".to_string()),
             template: Some("listening".to_string()),
             prerequisite_lesson_ids: Vec::new(),
             content: json_map(json!({
@@ -128,12 +134,13 @@ pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson
                     }
                 ]
             })),
-            extra: with_type("listening"),
+            extra: BTreeMap::new(),
         },
         "reading-3q" => Lesson {
             id: lid,
             name: custom_name.unwrap_or("阅读理解").to_string(),
             description: "阅读篇章 + 选择/判断/简答三类理解题。".to_string(),
+            lesson_type: Some("reading".to_string()),
             template: Some("reading".to_string()),
             prerequisite_lesson_ids: Vec::new(),
             content: json_map(json!({
@@ -145,7 +152,8 @@ pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson
                     ],
                     "difficulty": 1,
                     "linkedWordIds": [],
-                    "linkedExpressionIds": []
+                    "linkedExpressionIds": [],
+                    "wordFormMap": {}
                 },
                 "stages": [
                     {
@@ -175,12 +183,13 @@ pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson
                     }
                 ]
             })),
-            extra: with_type("reading"),
+            extra: BTreeMap::new(),
         },
         "mastery-mix" => Lesson {
             id: lid,
             name: custom_name.unwrap_or("综合测验").to_string(),
             description: "选择 + 填空 + 翻译的综合测验。".to_string(),
+            lesson_type: Some("challenge".to_string()),
             template: Some("mastery".to_string()),
             prerequisite_lesson_ids: Vec::new(),
             content: json_map(json!({
@@ -199,9 +208,10 @@ pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson
                             {
                                 "id": CourseBundle::next_short_id("fb"),
                                 "runtimeType": "fillBlank",
-                                "sentence": "接过饮品时说：_____",
+                                "sentence": "接过饮品时说：___!",
                                 "answer": "Teşekkürler",
-                                "hint": "表示感谢"
+                                "hint": "表示感谢",
+                                "choices": ["Teşekkürler", "Merhaba", "Su"]
                             },
                             {
                                 "id": CourseBundle::next_short_id("ts"),
@@ -214,58 +224,79 @@ pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson
                     }
                 ]
             })),
-            extra: with_type("challenge"),
+            extra: BTreeMap::new(),
         },
-        "intro-3step" => Lesson {
-            id: lid,
-            name: custom_name.unwrap_or("认识新词").to_string(),
-            description: "展示、识别和产出交错的新词课。".to_string(),
-            template: Some("intro".to_string()),
-            prerequisite_lesson_ids: Vec::new(),
-            content: json_map(json!({
-                "subLessons": [
-                    {
-                        "id": CourseBundle::next_short_id("sl"),
-                        "name": "新词展示与识别",
-                        "stages": [
-                            {
-                                "id": CourseBundle::next_short_id("st"),
-                                "name": "核心练习",
-                                "items": [
-                                    {
-                                        "id": CourseBundle::next_short_id("sw"),
-                                        "runtimeType": "showWord",
-                                        "wordId": "w-merhaba",
-                                        "term": "Merhaba",
-                                        "translation": "你好"
-                                    },
-                                    {
-                                        "id": CourseBundle::next_short_id("mc"),
-                                        "runtimeType": "multipleChoice",
-                                        "prompt": "“你好”怎么说？",
-                                        "options": ["Merhaba", "Teşekkürler"],
-                                        "correctIndex": 0
-                                    },
-                                    {
-                                        "id": CourseBundle::next_short_id("tw"),
-                                        "runtimeType": "typeTheWord",
-                                        "audioAsset": "media/merhaba.mp3",
-                                        "prompt": "输入“你好”的土耳其语",
-                                        "expected": "Merhaba"
-                                    }
-                                ]
-                            }
-                        ]
-                    }
-                ],
-                "linkedGrammarPointIds": []
-            })),
-            extra: with_type("normal"),
-        },
+        "intro-3step" => {
+            let (wid, term, translation) = first_word.unwrap_or(("", "Merhaba", "你好"));
+            let mut intro_items = Vec::new();
+            if !wid.is_empty() {
+                intro_items.push(json!({
+                    "id": CourseBundle::next_short_id("sw"),
+                    "runtimeType": "showWord",
+                    "wordId": wid,
+                    "term": term,
+                    "translation": translation
+                }));
+            }
+            intro_items.push(json!({
+                "id": CourseBundle::next_short_id("mc"),
+                "runtimeType": "multipleChoice",
+                "prompt": format!("在对话中表示“{translation}”应该说？"),
+                "options": [term, "Teşekkürler", "Hoşça kal"],
+                "correctIndex": 0
+            }));
+            intro_items.push(json!({
+                "id": CourseBundle::next_short_id("fb"),
+                "runtimeType": "fillBlank",
+                "sentence": format!("___! Nasılsınız?（{translation}）"),
+                "answer": term,
+                "choices": [term, "Teşekkürler", "Evet"]
+            }));
+            intro_items.push(json!({
+                "id": CourseBundle::next_short_id("ts"),
+                "runtimeType": "translateSentence",
+                "source": format!("{translation}！"),
+                "expected": term,
+                "hints": []
+            }));
+            intro_items.push(json!({
+                "id": CourseBundle::next_short_id("ra"),
+                "runtimeType": "readAloud",
+                "targetText": format!("{term}!"),
+                "prompt": "Read the sentence aloud"
+            }));
+
+            Lesson {
+                id: lid,
+                name: custom_name.unwrap_or("认识新词").to_string(),
+                description: "展示、识别和产出交错的新词课。".to_string(),
+                lesson_type: Some("normal".to_string()),
+                template: Some("intro".to_string()),
+                prerequisite_lesson_ids: Vec::new(),
+                content: json_map(json!({
+                    "subLessons": [
+                        {
+                            "id": CourseBundle::next_short_id("sl"),
+                            "name": "新词展示与识别",
+                            "stages": [
+                                {
+                                    "id": CourseBundle::next_short_id("st"),
+                                    "name": "核心练习",
+                                    "items": intro_items
+                                }
+                            ]
+                        }
+                    ],
+                    "linkedGrammarPointIds": []
+                })),
+                extra: BTreeMap::new(),
+            }
+        }
         "practice-mix" => Lesson {
             id: lid,
             name: custom_name.unwrap_or("巩固练习").to_string(),
             description: "选择、填空、翻译和拼句的混合练习。".to_string(),
+            lesson_type: Some("normal".to_string()),
             template: Some("practice".to_string()),
             prerequisite_lesson_ids: Vec::new(),
             content: json_map(json!({
@@ -281,15 +312,23 @@ pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson
                                     {
                                         "id": CourseBundle::next_short_id("mc"),
                                         "runtimeType": "multipleChoice",
-                                        "prompt": "“谢谢”怎么说？",
-                                        "options": ["Merhaba", "Teşekkürler"],
+                                        "prompt": "在咖啡馆道谢时应该说哪一句？",
+                                        "options": ["Merhaba", "Teşekkürler", "Hoşça kal"],
                                         "correctIndex": 1
                                     },
                                     {
                                         "id": CourseBundle::next_short_id("fb"),
                                         "runtimeType": "fillBlank",
-                                        "sentence": "_____! Nasılsınız?",
-                                        "answer": "Merhaba"
+                                        "sentence": "___! Nasılsınız?（你好）",
+                                        "answer": "Merhaba",
+                                        "choices": ["Merhaba", "Teşekkürler", "Hayır"]
+                                    },
+                                    {
+                                        "id": CourseBundle::next_short_id("ts"),
+                                        "runtimeType": "translateSentence",
+                                        "source": "谢谢！",
+                                        "expected": "Teşekkürler",
+                                        "hints": []
                                     },
                                     {
                                         "id": CourseBundle::next_short_id("rs"),
@@ -305,7 +344,7 @@ pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson
                 ],
                 "linkedGrammarPointIds": []
             })),
-            extra: with_type("normal"),
+            extra: BTreeMap::new(),
         },
         "dialogue-scene" => {
             let i0 = CourseBundle::next_short_id("fb");
@@ -315,6 +354,7 @@ pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson
                 id: lid,
                 name: custom_name.unwrap_or("情景对话").to_string(),
                 description: "问候、回应并道谢。".to_string(),
+                lesson_type: Some("dialogue".to_string()),
                 template: Some("dialogue".to_string()),
                 prerequisite_lesson_ids: Vec::new(),
                 content: json_map(json!({
@@ -341,7 +381,7 @@ pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson
                                 {
                                     "id": i0,
                                     "runtimeType": "fillBlank",
-                                    "sentence": "— Merhaba!\n— _____",
+                                    "sentence": "— Merhaba!\n— ___",
                                     "answer": "Merhaba",
                                     "choices": ["Merhaba", "Teşekkürler"]
                                 },
@@ -362,31 +402,48 @@ pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson
                         }
                     ]
                 })),
-                extra: with_type("dialogue"),
+                extra: BTreeMap::new(),
             }
         }
-        "guide-pages" => Lesson {
-            id: lid,
-            name: custom_name.unwrap_or("文化与语法导览").to_string(),
-            description: "双页导览骨架。".to_string(),
-            template: Some("guide".to_string()),
-            prerequisite_lesson_ids: Vec::new(),
-            content: json_map(json!({
-                "pages": [
-                    {
-                        "id": CourseBundle::next_short_id("pg"),
-                        "title": "概览",
-                        "body": "本课将介绍常见日常问候语及其使用场合。"
-                    },
-                    {
-                        "id": CourseBundle::next_short_id("pg"),
-                        "title": "要点提示",
-                        "body": "Merhaba 适用于大多数正式与非正式场合。"
-                    }
-                ]
-            })),
-            extra: with_type("guide"),
-        },
+        "guide-pages" => {
+            let mut b1 = default_guide_block("text");
+            if let Some(o) = b1.as_object_mut() {
+                o.insert("title".to_string(), json!("日常问候概览"));
+                o.insert(
+                    "body".to_string(),
+                    json!("本课将介绍常见日常问候语及其使用场合。"),
+                );
+            }
+            let b2 = default_guide_block("terms");
+            Lesson {
+                id: lid,
+                name: custom_name.unwrap_or("文化与语法导览").to_string(),
+                description: "双页导览骨架（符合 GuidePage / GuideBlock 规范）。".to_string(),
+                // Canonical LessonType for guide lessons is `normal` (lib/domain/course/lesson.dart).
+                lesson_type: Some("normal".to_string()),
+                template: Some("guide".to_string()),
+                prerequisite_lesson_ids: Vec::new(),
+                content: json_map(json!({
+                    "pages": [
+                        {
+                            "id": CourseBundle::next_short_id("gp"),
+                            "title": "概览",
+                            "kicker": "导览 1",
+                            "intro": "先浏览本单元的核心背景知识。",
+                            "blocks": [b1]
+                        },
+                        {
+                            "id": CourseBundle::next_short_id("gp"),
+                            "title": "要点术语",
+                            "kicker": "导览 2",
+                            "intro": "熟悉以下高频词句，随后进入正式练习。",
+                            "blocks": [b2]
+                        }
+                    ]
+                })),
+                extra: BTreeMap::new(),
+            }
+        }
         _ => return None,
     };
     Some(lesson)
@@ -394,13 +451,19 @@ pub fn build_preset_lesson(preset_id: &str, name: Option<&str>) -> Option<Lesson
 
 /// Apply a preset's template & content onto an existing lesson while preserving its immutable ID.
 pub fn apply_preset_to_lesson(lesson: &mut Lesson, preset_id: &str) -> bool {
-    let Some(sample) = build_preset_lesson(preset_id, Some(&lesson.name)) else {
+    apply_preset_to_lesson_with_vocab(lesson, preset_id, None)
+}
+
+pub fn apply_preset_to_lesson_with_vocab(
+    lesson: &mut Lesson,
+    preset_id: &str,
+    first_word: Option<(&str, &str, &str)>,
+) -> bool {
+    let Some(sample) = build_preset_lesson_with_vocab(preset_id, Some(&lesson.name), first_word) else {
         return false;
     };
     lesson.template = sample.template;
-    if let Some(t) = sample.extra.get("type") {
-        lesson.extra.insert("type".to_string(), t.clone());
-    }
+    lesson.lesson_type = sample.lesson_type;
     if lesson.description.trim().is_empty() {
         lesson.description = sample.description;
     }
@@ -408,23 +471,7 @@ pub fn apply_preset_to_lesson(lesson: &mut Lesson, preset_id: &str) -> bool {
     true
 }
 
-/// Return a shallow copy of the lesson content's default skeleton when switching templates.
+/// Return the canonical default content skeleton for a template.
 pub fn default_content_for_template(template: TemplateType) -> Map<String, Value> {
-    let v = match template {
-        TemplateType::Listening => json!({ "listeningPhases": [] }),
-        TemplateType::Reading => json!({
-            "readingPassage": { "title": "", "paragraphs": [] },
-            "stages": []
-        }),
-        TemplateType::Dialogue => json!({
-            "dialogueScene": { "id": CourseBundle::next_short_id("scene"), "title": "", "characters": [], "turns": [] },
-            "stages": []
-        }),
-        TemplateType::Guide => json!({ "pages": [] }),
-        TemplateType::Mastery => json!({ "stages": [] }),
-        TemplateType::Intro | TemplateType::Practice | TemplateType::Review | TemplateType::Legacy => {
-            json!({ "subLessons": [], "linkedGrammarPointIds": [] })
-        }
-    };
-    json_map(v)
+    template.default_content()
 }

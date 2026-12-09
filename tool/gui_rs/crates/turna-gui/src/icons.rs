@@ -1,21 +1,28 @@
 //! Embedded Lucide SVG icon kit (zero external runtime files, theme-tinted via white base SVG).
 //!
-//! Directly reuses the canonical SVG icon library from `tool/gui/src/icons/svg/`.
+//! All 53 canonical Lucide SVGs are self-contained inside `crates/turna-gui/assets/icons/`
+//! so `tool/gui_rs` builds with zero compile-time dependency on `tool/gui/`.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use egui::{Color32, Image, ImageSource, Vec2};
 
+type CachedIcon = (&'static str, &'static [u8]);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(dead_code)]
 pub enum Icon {
     AlertCircle,
     AlertTriangle,
+    Archive,
     BookOpen,
     Bot,
     Check,
     CheckCircle,
+    ChevronDown,
+    ChevronRight,
+    ChevronUp,
     ChevronsDownUp,
     ChevronsUpDown,
     Clock,
@@ -35,8 +42,12 @@ pub enum Icon {
     Layers,
     Library,
     Link,
+    Loader,
     Map,
+    Maximize2,
+    Menu,
     Mic,
+    MoreHorizontal,
     Package,
     PanelLeft,
     PanelRight,
@@ -60,58 +71,66 @@ pub enum Icon {
 impl Icon {
     fn raw_svg(self) -> (&'static str, &'static str) {
         match self {
-            Icon::AlertCircle => ("alert_circle", include_str!("../../../../gui/src/icons/svg/alert-circle.svg")),
-            Icon::AlertTriangle => ("alert_triangle", include_str!("../../../../gui/src/icons/svg/alert-triangle.svg")),
-            Icon::BookOpen => ("book_open", include_str!("../../../../gui/src/icons/svg/book-open.svg")),
-            Icon::Bot => ("bot", include_str!("../../../../gui/src/icons/svg/bot.svg")),
-            Icon::Check => ("check", include_str!("../../../../gui/src/icons/svg/check.svg")),
-            Icon::CheckCircle => ("check_circle", include_str!("../../../../gui/src/icons/svg/check-circle.svg")),
-            Icon::ChevronsDownUp => ("chevrons_down_up", include_str!("../../../../gui/src/icons/svg/chevrons-down-up.svg")),
-            Icon::ChevronsUpDown => ("chevrons_up_down", include_str!("../../../../gui/src/icons/svg/chevrons-up-down.svg")),
-            Icon::Clock => ("clock", include_str!("../../../../gui/src/icons/svg/clock.svg")),
-            Icon::Code => ("code", include_str!("../../../../gui/src/icons/svg/code.svg")),
-            Icon::Copy => ("copy", include_str!("../../../../gui/src/icons/svg/copy.svg")),
-            Icon::Download => ("download", include_str!("../../../../gui/src/icons/svg/download.svg")),
-            Icon::ExternalLink => ("external_link", include_str!("../../../../gui/src/icons/svg/external-link.svg")),
-            Icon::Eye => ("eye", include_str!("../../../../gui/src/icons/svg/eye.svg")),
-            Icon::FileText => ("file_text", include_str!("../../../../gui/src/icons/svg/file-text.svg")),
-            Icon::Filter => ("filter", include_str!("../../../../gui/src/icons/svg/filter.svg")),
-            Icon::Folder => ("folder", include_str!("../../../../gui/src/icons/svg/folder.svg")),
-            Icon::FolderOpen => ("folder_open", include_str!("../../../../gui/src/icons/svg/folder-open.svg")),
-            Icon::GitBranch => ("git_branch", include_str!("../../../../gui/src/icons/svg/git-branch.svg")),
-            Icon::GraduationCap => ("graduation_cap", include_str!("../../../../gui/src/icons/svg/graduation-cap.svg")),
-            Icon::Image => ("image", include_str!("../../../../gui/src/icons/svg/image.svg")),
-            Icon::Info => ("info", include_str!("../../../../gui/src/icons/svg/info.svg")),
-            Icon::Layers => ("layers", include_str!("../../../../gui/src/icons/svg/layers.svg")),
-            Icon::Library => ("library", include_str!("../../../../gui/src/icons/svg/library.svg")),
-            Icon::Link => ("link", include_str!("../../../../gui/src/icons/svg/link.svg")),
-            Icon::Map => ("map", include_str!("../../../../gui/src/icons/svg/map.svg")),
-            Icon::Mic => ("mic", include_str!("../../../../gui/src/icons/svg/mic.svg")),
-            Icon::Package => ("package", include_str!("../../../../gui/src/icons/svg/package.svg")),
-            Icon::PanelLeft => ("panel_left", include_str!("../../../../gui/src/icons/svg/panel-left.svg")),
-            Icon::PanelRight => ("panel_right", include_str!("../../../../gui/src/icons/svg/panel-right.svg")),
-            Icon::Pause => ("pause", include_str!("../../../../gui/src/icons/svg/pause.svg")),
-            Icon::Pencil => ("pencil", include_str!("../../../../gui/src/icons/svg/pencil.svg")),
-            Icon::Play => ("play", include_str!("../../../../gui/src/icons/svg/play.svg")),
-            Icon::Plus => ("plus", include_str!("../../../../gui/src/icons/svg/plus.svg")),
-            Icon::RefreshCw => ("refresh_cw", include_str!("../../../../gui/src/icons/svg/refresh-cw.svg")),
-            Icon::Rocket => ("rocket", include_str!("../../../../gui/src/icons/svg/rocket.svg")),
-            Icon::Save => ("save", include_str!("../../../../gui/src/icons/svg/save.svg")),
-            Icon::Search => ("search", include_str!("../../../../gui/src/icons/svg/search.svg")),
-            Icon::Settings => ("settings", include_str!("../../../../gui/src/icons/svg/settings.svg")),
-            Icon::Sparkles => ("sparkles", include_str!("../../../../gui/src/icons/svg/sparkles.svg")),
-            Icon::Tag => ("tag", include_str!("../../../../gui/src/icons/svg/tag.svg")),
-            Icon::Trash => ("trash", include_str!("../../../../gui/src/icons/svg/trash-2.svg")),
-            Icon::Upload => ("upload", include_str!("../../../../gui/src/icons/svg/upload.svg")),
-            Icon::X => ("x", include_str!("../../../../gui/src/icons/svg/x.svg")),
-            Icon::Zap => ("zap", include_str!("../../../../gui/src/icons/svg/zap.svg")),
+            Icon::AlertCircle => ("alert_circle", include_str!("../assets/icons/alert-circle.svg")),
+            Icon::AlertTriangle => ("alert_triangle", include_str!("../assets/icons/alert-triangle.svg")),
+            Icon::Archive => ("archive", include_str!("../assets/icons/archive.svg")),
+            Icon::BookOpen => ("book_open", include_str!("../assets/icons/book-open.svg")),
+            Icon::Bot => ("bot", include_str!("../assets/icons/bot.svg")),
+            Icon::Check => ("check", include_str!("../assets/icons/check.svg")),
+            Icon::CheckCircle => ("check_circle", include_str!("../assets/icons/check-circle.svg")),
+            Icon::ChevronDown => ("chevron_down", include_str!("../assets/icons/chevron-down.svg")),
+            Icon::ChevronRight => ("chevron_right", include_str!("../assets/icons/chevron-right.svg")),
+            Icon::ChevronUp => ("chevron_up", include_str!("../assets/icons/chevron-up.svg")),
+            Icon::ChevronsDownUp => ("chevrons_down_up", include_str!("../assets/icons/chevrons-down-up.svg")),
+            Icon::ChevronsUpDown => ("chevrons_up_down", include_str!("../assets/icons/chevrons-up-down.svg")),
+            Icon::Clock => ("clock", include_str!("../assets/icons/clock.svg")),
+            Icon::Code => ("code", include_str!("../assets/icons/code.svg")),
+            Icon::Copy => ("copy", include_str!("../assets/icons/copy.svg")),
+            Icon::Download => ("download", include_str!("../assets/icons/download.svg")),
+            Icon::ExternalLink => ("external_link", include_str!("../assets/icons/external-link.svg")),
+            Icon::Eye => ("eye", include_str!("../assets/icons/eye.svg")),
+            Icon::FileText => ("file_text", include_str!("../assets/icons/file-text.svg")),
+            Icon::Filter => ("filter", include_str!("../assets/icons/filter.svg")),
+            Icon::Folder => ("folder", include_str!("../assets/icons/folder.svg")),
+            Icon::FolderOpen => ("folder_open", include_str!("../assets/icons/folder-open.svg")),
+            Icon::GitBranch => ("git_branch", include_str!("../assets/icons/git-branch.svg")),
+            Icon::GraduationCap => ("graduation_cap", include_str!("../assets/icons/graduation-cap.svg")),
+            Icon::Image => ("image", include_str!("../assets/icons/image.svg")),
+            Icon::Info => ("info", include_str!("../assets/icons/info.svg")),
+            Icon::Layers => ("layers", include_str!("../assets/icons/layers.svg")),
+            Icon::Library => ("library", include_str!("../assets/icons/library.svg")),
+            Icon::Link => ("link", include_str!("../assets/icons/link.svg")),
+            Icon::Loader => ("loader", include_str!("../assets/icons/loader.svg")),
+            Icon::Map => ("map", include_str!("../assets/icons/map.svg")),
+            Icon::Maximize2 => ("maximize_2", include_str!("../assets/icons/maximize-2.svg")),
+            Icon::Menu => ("menu", include_str!("../assets/icons/menu.svg")),
+            Icon::Mic => ("mic", include_str!("../assets/icons/mic.svg")),
+            Icon::MoreHorizontal => ("more_horizontal", include_str!("../assets/icons/more-horizontal.svg")),
+            Icon::Package => ("package", include_str!("../assets/icons/package.svg")),
+            Icon::PanelLeft => ("panel_left", include_str!("../assets/icons/panel-left.svg")),
+            Icon::PanelRight => ("panel_right", include_str!("../assets/icons/panel-right.svg")),
+            Icon::Pause => ("pause", include_str!("../assets/icons/pause.svg")),
+            Icon::Pencil => ("pencil", include_str!("../assets/icons/pencil.svg")),
+            Icon::Play => ("play", include_str!("../assets/icons/play.svg")),
+            Icon::Plus => ("plus", include_str!("../assets/icons/plus.svg")),
+            Icon::RefreshCw => ("refresh_cw", include_str!("../assets/icons/refresh-cw.svg")),
+            Icon::Rocket => ("rocket", include_str!("../assets/icons/rocket.svg")),
+            Icon::Save => ("save", include_str!("../assets/icons/save.svg")),
+            Icon::Search => ("search", include_str!("../assets/icons/search.svg")),
+            Icon::Settings => ("settings", include_str!("../assets/icons/settings.svg")),
+            Icon::Sparkles => ("sparkles", include_str!("../assets/icons/sparkles.svg")),
+            Icon::Tag => ("tag", include_str!("../assets/icons/tag.svg")),
+            Icon::Trash => ("trash", include_str!("../assets/icons/trash-2.svg")),
+            Icon::Upload => ("upload", include_str!("../assets/icons/upload.svg")),
+            Icon::X => ("x", include_str!("../assets/icons/x.svg")),
+            Icon::Zap => ("zap", include_str!("../assets/icons/zap.svg")),
         }
     }
 
     /// Return a white-stroke SVG byte slice cached for lifetime `'static` so `Image::tint()`
     /// renders cleanly in any theme color.
-    fn white_svg_bytes(self) -> (&'static str, &'static [u8]) {
-        static CACHE: OnceLock<Mutex<HashMap<Icon, (&'static str, &'static [u8])>>> = OnceLock::new();
+    fn white_svg_bytes(self) -> CachedIcon {
+        static CACHE: OnceLock<Mutex<HashMap<Icon, CachedIcon>>> = OnceLock::new();
         let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
         let mut guard = map.lock().expect("icon cache lock");
         if let Some(&entry) = guard.get(&self) {

@@ -1,3 +1,4 @@
+pub mod anki_import;
 pub mod diff;
 pub mod exchange;
 pub mod grading;
@@ -7,6 +8,7 @@ pub mod media_service;
 pub mod merge;
 pub mod model;
 pub mod native_validator;
+pub mod pedagogy;
 pub mod presets;
 pub mod scaffold;
 pub mod schema;
@@ -14,6 +16,10 @@ pub mod stats;
 pub mod store;
 pub mod validator;
 
+pub use anki_import::{
+    convert_apkg_to_sections, parse_apkg, strip_html, AnkiCard, AnkiCollection, AnkiDeck,
+    AnkiNote, AnkiNotetype,
+};
 pub use diff::{diff_bundles, diff_sections, DiffKind, StructuralDiffEntry, StructuralDiffReport};
 pub use exchange::{
     detect_duplicates, detect_term_conflicts, export_expressions_csv, export_grammar_csv,
@@ -22,37 +28,50 @@ pub use exchange::{
 };
 pub use grading::{
     fold_turkish, matches_course_answer, matches_read_aloud_word, normalize_course_answer,
-    score_read_aloud, ReadAloudScore, ReadAloudWordOutcome, K_READ_ALOUD_PASS_RATIO,
+    sample_review_pool, score_read_aloud, ReadAloudScore, ReadAloudWordOutcome,
+    K_READ_ALOUD_PASS_RATIO,
 };
 pub use health::{
-    audit_course, build_repair_plan, iter_lesson_interactions, HealthFinding, HealthSeverity,
-    RepairStep,
+    audit_course, build_repair_plan, compute_section_quality_mean, iter_lesson_interactions,
+    HealthFinding, HealthSeverity, RepairStep,
 };
 pub use io::{
     decode_utf8_or_gbk, export_vocab_csv, import_vocab_csv, is_course_dir, load_course,
-    project_section_shells, write_files_to_dir, CourseError,
+    merge_vocab_csv_rows, parse_csv_tags, project_section_shells, write_files_to_dir,
+    write_json_atomic, CourseError,
 };
 pub use media_service::{
-    copy_into_course_media, reject_unsafe_media_value, safe_filename, MediaKind,
+    copy_into_course_media, find_workspace_or_repo_root, is_internal_media_uri, language_sound_dir,
+    reject_unsafe_media_value, resolve_course_asset_path, safe_filename, MediaKind,
     ALLOWED_AUDIO_EXTENSIONS, ALLOWED_IMAGE_EXTENSIONS,
 };
 pub use merge::{
-    apply_section_merge, parse_section_draft, preview_section_merge, ImportStrategy,
-    MergePreviewSummary,
+    apply_lessons_into_unit, apply_section_merge, build_section_merge_plan,
+    extract_section_resources, merge_section_resources_into_bundle, parse_section_draft,
+    preview_section_merge, unique_suffixed_id, validate_section_for_merge, ImportStrategy,
+    LessonMergePlan, MergeItemAction, MergePreviewSummary, SectionMergePlan, UnitMergePlan,
 };
 pub use model::{
     CourseBundle, CourseIndex, ExpressionEntry, GrammarPoint, Lesson, ResourceKind, ResourceRefs,
     Section, SectionShell, Unit, VocabEntry,
 };
 pub use native_validator::NativeCourseValidator;
+pub use pedagogy::{
+    arrange_choice, evaluate_lesson_pedagogy, is_valid_cefr_level, level_rule,
+    phase_two_prompt_block, LevelRule, PedagogyFinding,
+};
 pub use presets::{
-    apply_preset_to_lesson, build_preset_lesson, default_content_for_template, LessonPresetInfo,
-    LESSON_PRESETS,
+    apply_preset_to_lesson, apply_preset_to_lesson_with_vocab, build_preset_lesson,
+    build_preset_lesson_with_vocab, default_content_for_template, LessonPresetInfo, LESSON_PRESETS,
 };
 pub use scaffold::{init_new_course, NewCourseConfig};
-pub use schema::{FieldKind, FieldSpec, InteractionType, TemplateType};
+pub use schema::{
+    default_guide_block, default_guide_page, empty_dialogue_scene, empty_reading_passage,
+    switch_runtime_type, switch_template, FieldKind, FieldSpec, InteractionType,
+    ListeningPhaseType, TemplateType, ALLOWED_TAGS, GUIDE_BLOCK_TYPES, LESSON_TYPES, POS_TAGS,
+};
 pub use stats::{OverviewStats, SectionSummary};
-pub use store::{CourseStore, SaveResult};
+pub use store::{humanize_problem, CourseStore, SaveResult};
 pub use validator::{
     CourseCliValidator, CourseValidator, NoopValidator, Problem, ProblemLevel, ValidationResult,
 };
@@ -368,7 +387,8 @@ mod tests {
         }
 
         // 3. Broken fixtures -> both Native and CLI must reject
-        let cases: Vec<(&str, Box<dyn Fn(&mut CourseBundle)>)> = vec![
+        type MutatorCase = (&'static str, Box<dyn Fn(&mut CourseBundle)>);
+        let cases: Vec<MutatorCase> = vec![
             (
                 "duplicate_lesson_id",
                 Box::new(|b| {
@@ -453,5 +473,324 @@ mod tests {
         assert!(!rep.is_empty());
         assert!(store.undo());
         assert_eq!(store.bundle, before_bundle);
+    }
+
+    #[test]
+    fn wave1_schema_image_recall_dictation_and_grammar_explanation_parity() {
+        let ir = InteractionType::ImageRecall.default_item_json();
+        assert!(ir.get("imageAssets").is_some());
+        assert!(ir.get("answerText").is_some());
+        assert!(ir.get("imageAsset").is_none());
+
+        let dc = InteractionType::Dictation.default_item_json();
+        assert!(dc.get("audioAssets").is_some());
+        assert!(dc.get("expected").is_some());
+        assert!(dc.get("audioAsset").is_none());
+
+        // GrammarPoint must serialize `explanation`, NOT inject `summary: ""`.
+        let gp = GrammarPoint {
+            id: "g-1".to_string(),
+            title: "Vowel Harmony".to_string(),
+            explanation: "Front vs back vowels".to_string(),
+            example_expression_ids: vec!["e-1".to_string()],
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&gp).unwrap();
+        assert_eq!(v["explanation"], "Front vs back vowels");
+        assert!(v.get("summary").is_none());
+        assert_eq!(v["exampleExpressionIds"][0], "e-1");
+
+        // Legacy `summary` still deserializes into `explanation`.
+        let legacy: GrammarPoint =
+            serde_json::from_value(serde_json::json!({"id":"g-2","title":"T","summary":"Old"}))
+                .unwrap();
+        assert_eq!(legacy.explanation, "Old");
+    }
+
+    #[test]
+    fn wave1_clone_lesson_regenerates_all_nested_ids_and_remaps_dialogue() {
+        let mut store = CourseStore::new();
+        let tmp = tempfile::tempdir().unwrap();
+        init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
+        store.load(tmp.path()).unwrap();
+
+        let s1 = store.bundle.sections[0].id.clone();
+        let u1 = store.bundle.sections[0].units[0].id.clone();
+        let dlg_id = store
+            .add_lesson_from_preset(&s1, &u1, "dialogue-scene", Some("对话课"))
+            .unwrap();
+        let cloned_id = store.clone_lesson(&s1, &u1, &dlg_id).unwrap();
+        assert_ne!(dlg_id, cloned_id);
+
+        let orig = store.bundle.sections[0].units[0]
+            .lessons
+            .iter()
+            .find(|l| l.id == dlg_id)
+            .unwrap();
+        let copy = store.bundle.sections[0].units[0]
+            .lessons
+            .iter()
+            .find(|l| l.id == cloned_id)
+            .unwrap();
+
+        assert_ne!(
+            orig.content["dialogueScene"]["id"],
+            copy.content["dialogueScene"]["id"]
+        );
+        assert_ne!(
+            orig.content["stages"][0]["id"],
+            copy.content["stages"][0]["id"]
+        );
+        assert_ne!(
+            orig.content["stages"][0]["items"][0]["id"],
+            copy.content["stages"][0]["items"][0]["id"]
+        );
+        // Remapped turn.interactionId must point to the cloned stage item ID and pass native validate!
+        let new_item0 = copy.content["stages"][0]["items"][0]["id"].as_str().unwrap();
+        let turn1_ref = copy.content["dialogueScene"]["turns"][1]["interactionId"]
+            .as_str()
+            .unwrap();
+        assert_eq!(new_item0, turn1_ref);
+
+        let val = NativeCourseValidator.validate_bundle(&store.bundle);
+        assert!(val.ok, "Cloned dialogue lesson failed validation: {:?}", val.problems);
+    }
+
+    #[test]
+    fn wave1_all_presets_pass_native_and_cli_validate() {
+        let tmp = tempfile::tempdir().unwrap();
+        init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
+        let mut store = CourseStore::new();
+        store.load(tmp.path()).unwrap();
+        let s1 = store.bundle.sections[0].id.clone();
+        let u1 = store.bundle.sections[0].units[0].id.clone();
+        for p in LESSON_PRESETS {
+            store.add_lesson_from_preset(&s1, &u1, p.id, None).unwrap();
+        }
+        let native = NativeCourseValidator;
+        let save_res = store.save_with_validator(&native);
+        assert!(
+            save_res.ok,
+            "Presets failed native validation: {:?}",
+            save_res.errors
+        );
+        if let Some(cli) = CourseCliValidator::discover(Some(&repo_root())) {
+            let cli_res = cli.validate(tmp.path());
+            assert!(
+                cli_res.ok,
+                "Presets failed course_cli validation: {:?}",
+                cli_res.problems
+            );
+        }
+    }
+
+    #[test]
+    fn wave1_anki_apkg_parse_and_convert_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("collection.anki2");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE col (decks TEXT, models TEXT);
+                 CREATE TABLE notes (id INTEGER PRIMARY KEY, mid INTEGER, flds TEXT, tags TEXT);
+                 CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER, did INTEGER, ord INTEGER, queue INTEGER, due INTEGER, ivl INTEGER, factor INTEGER, reps INTEGER, lapses INTEGER);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO col (decks, models) VALUES (?1, ?2)",
+                (
+                    r#"{"10":{"id":10,"name":"Turkish::Basics"}}"#,
+                    r#"{"100":{"id":100,"name":"Basic","type":0,"flds":[{"name":"Front"},{"name":"Back"}],"tmpls":[{"name":"Card 1"}]}}"#,
+                ),
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO notes VALUES (1, 100, ?1, 'tr')",
+                ("<b>Merhaba</b>\x1fHello<br/>你好",),
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO cards VALUES (1000, 1, 10, 0, 0, 0, 0, 2500, 0, 0)",
+                (),
+            )
+            .unwrap();
+        }
+        let apkg_path = tmp.path().join("sample.apkg");
+        {
+            use std::io::Write;
+            let f = std::fs::File::create(&apkg_path).unwrap();
+            let mut zip = zip::ZipWriter::new(f);
+            zip.start_file("collection.anki2", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&std::fs::read(&db_path).unwrap()).unwrap();
+            zip.finish().unwrap();
+        }
+        let col = parse_apkg(&apkg_path).unwrap();
+        assert_eq!(col.notes.len(), 1);
+        assert_eq!(col.cards.len(), 1);
+        let sections = convert_apkg_to_sections(&col, "test1", 20);
+        assert_eq!(sections.len(), 1);
+        let item = &sections[0].units[0].lessons[0].content["stages"][0]["items"][0];
+        assert_eq!(item["runtimeType"], "ankiCard");
+        assert_eq!(item["front"], "Merhaba");
+        assert_eq!(item["back"], "Hello\n你好");
+    }
+
+    #[test]
+    fn wave1_media_uri_and_sample_review_pool() {
+        assert!(reject_unsafe_media_value("anki://media/1.mp3").is_ok());
+        assert!(reject_unsafe_media_value("turnapack://media/2.png").is_ok());
+        let items: Vec<serde_json::Value> = (0..10)
+            .map(|i| {
+                serde_json::json!({
+                    "id": format!("i-{i}"),
+                    "runtimeType": if i % 2 == 0 { "multipleChoice" } else { "fillBlank" }
+                })
+            })
+            .collect();
+        let policy = serde_json::json!({
+            "minItems": 4,
+            "maxItems": 6,
+            "typeWeights": { "fillBlank": 3.0, "multipleChoice": 1.0 }
+        });
+        let sampled_a = sample_review_pool(&items, Some(&policy), Some(12345));
+        let sampled_b = sample_review_pool(&items, Some(&policy), Some(12345));
+        assert_eq!(sampled_a, sampled_b);
+        assert!((4..=6).contains(&sampled_a.len()));
+    }
+
+    #[test]
+    fn wave2_native_validator_parity_on_extended_broken_fixtures() {
+        let tmp_ok = tempfile::tempdir().unwrap();
+        let clean = init_new_course(tmp_ok.path(), &NewCourseConfig::default()).unwrap();
+        let native = NativeCourseValidator;
+        let cli_opt = CourseCliValidator::discover(Some(&repo_root()));
+
+        type MutatorCase = (&'static str, Box<dyn Fn(&mut CourseBundle)>);
+        let cases: Vec<MutatorCase> = vec![
+            (
+                "guide_block_missing_body",
+                Box::new(|b| {
+                    let mut g = build_preset_lesson("guide-pages", None).unwrap();
+                    g.content["pages"][0]["blocks"][0]["body"] = serde_json::json!("");
+                    b.sections[0].units[0].lessons.push(g);
+                }),
+            ),
+            (
+                "guide_block_unknown_runtime_type",
+                Box::new(|b| {
+                    let mut g = build_preset_lesson("guide-pages", None).unwrap();
+                    g.content["pages"][0]["blocks"][0]["runtimeType"] = serde_json::json!("bogus");
+                    b.sections[0].units[0].lessons.push(g);
+                }),
+            ),
+            (
+                "dialogue_turn_order_mismatch",
+                Box::new(|b| {
+                    let mut d = build_preset_lesson("dialogue-scene", None).unwrap();
+                    let t1 = d.content["dialogueScene"]["turns"][1]["interactionId"].clone();
+                    let t3 = d.content["dialogueScene"]["turns"][3]["interactionId"].clone();
+                    d.content["dialogueScene"]["turns"][1]["interactionId"] = t3;
+                    d.content["dialogueScene"]["turns"][3]["interactionId"] = t1;
+                    b.sections[0].units[0].lessons.push(d);
+                }),
+            ),
+            (
+                "review_policy_exceeds_pool",
+                Box::new(|b| {
+                    let mut r = build_preset_lesson("mastery-mix", None).unwrap();
+                    r.template = Some("review".to_string());
+                    r.content.insert(
+                        "reviewPolicy".to_string(),
+                        serde_json::json!({"minItems": 2, "maxItems": 99}),
+                    );
+                    b.sections[0].units[0].lessons.push(r);
+                }),
+            ),
+            (
+                "multiselect_fewer_than_min",
+                Box::new(|b| {
+                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]["items"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(serde_json::json!({
+                            "id": "ms-bad",
+                            "runtimeType": "multiSelect",
+                            "prompt": "Pick 2",
+                            "options": ["A", "B", "C"],
+                            "correctIndices": [0],
+                            "minSelections": 2,
+                            "maxSelections": 3
+                        }));
+                }),
+            ),
+            (
+                "reading_passage_missing_word_id",
+                Box::new(|b| {
+                    let mut rd = build_preset_lesson("reading-3q", None).unwrap();
+                    rd.content["readingPassage"]["linkedWordIds"] =
+                        serde_json::json!(["w-nonexistent-999"]);
+                    b.sections[0].units[0].lessons.push(rd);
+                }),
+            ),
+            (
+                "optional_field_wrong_type_allow_js",
+                Box::new(|b| {
+                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]["items"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(serde_json::json!({
+                            "id": "ah-bad",
+                            "runtimeType": "ankiHtmlCard",
+                            "frontHtml": "<p>F</p>",
+                            "backHtml": "<p>B</p>",
+                            "css": "",
+                            "mediaBasePath": "",
+                            "allowJs": "yes"
+                        }));
+                }),
+            ),
+            (
+                "legacy_correct_answer_rejected",
+                Box::new(|b| {
+                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]["items"]
+                        [1]["correctAnswer"] = serde_json::json!("Merhaba");
+                }),
+            ),
+            (
+                "reorder_accepted_answer_token_mismatch",
+                Box::new(|b| {
+                    let mut p = build_preset_lesson("practice-mix", None).unwrap();
+                    p.content["subLessons"][0]["stages"][0]["items"][3]["acceptedAnswers"] =
+                        serde_json::json!(["Merhaba wrongtoken"]);
+                    b.sections[0].units[0].lessons.push(p);
+                }),
+            ),
+        ];
+
+        for (name, mutate) in cases {
+            let mut broken = clean.clone();
+            mutate(&mut broken);
+            let tmp_bad = tempfile::tempdir().unwrap();
+            write_files_to_dir(&broken, tmp_bad.path()).unwrap();
+            let nat_res = native.validate(tmp_bad.path());
+            assert!(!nat_res.ok, "Native validator missed extended fixture: {name}");
+            if let Some(ref cli) = cli_opt {
+                let cli_res = cli.validate(tmp_bad.path());
+                assert!(!cli_res.ok, "CLI validator missed extended fixture: {name}");
+            }
+        }
+
+        // Verify lint detects non-listening audioAsset error + unknown pos warning + pedagogy
+        let mut lint_bundle = clean.clone();
+        lint_bundle.vocab[0]
+            .extra
+            .insert("pos".to_string(), serde_json::json!("bogus_pos"));
+        let lint_problems = native.lint_bundle(&lint_bundle);
+        assert!(
+            lint_problems.iter().any(|p| p.message.contains("unknown pos")),
+            "Expected unknown pos lint warning, got: {:?}",
+            lint_problems
+        );
     }
 }

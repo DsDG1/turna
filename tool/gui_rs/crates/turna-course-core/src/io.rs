@@ -1,12 +1,14 @@
-//! Course JSON IO, shell projection, atomic staging, backup, and CSV exchange.
+//! Course JSON IO, shell projection, crash-durable atomic staging, backup, and CSV exchange.
 //!
-//! Mirrors `tool/gui/src/backend/course_io.py` and resource CSV helpers.
+//! Mirrors `tool/gui/src/backend/course_io.py` and `tool/course_cli.py` CSV exchange.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 
 use crate::model::{
@@ -45,6 +47,8 @@ struct VocabFile {
     language: String,
     #[serde(default)]
     words: Vec<VocabEntry>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,14 +59,18 @@ struct ExpressionsFile {
     language: String,
     #[serde(default)]
     expressions: Vec<ExpressionEntry>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct GrammarPointsFile {
-    #[serde(default = "default_one")]
-    version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<u32>,
     #[serde(rename = "grammarPoints", default)]
     grammar_points: Vec<GrammarPoint>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
 }
 
 fn default_one() -> u32 {
@@ -78,7 +86,6 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, CourseError
         path: path.to_path_buf(),
         source,
     })?;
-    // Strip UTF-8 BOM if present.
     let trimmed = text.strip_prefix('\u{feff}').unwrap_or(&text);
     serde_json::from_str(trimmed).map_err(|source| CourseError::JsonParse {
         path: path.to_path_buf(),
@@ -86,7 +93,9 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, CourseError
     })
 }
 
-fn write_json_pretty<T: Serialize>(path: &Path, value: &T) -> Result<(), CourseError> {
+/// Crash-durable atomic JSON write: sibling `.tmp` → flush + `sync_all()` → `rename`.
+/// Mirrors `tool/course_cli.py:save_json`.
+pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), CourseError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| CourseError::Io {
             path: parent.to_path_buf(),
@@ -95,25 +104,61 @@ fn write_json_pretty<T: Serialize>(path: &Path, value: &T) -> Result<(), CourseE
     }
     let mut text = serde_json::to_string_pretty(value)?;
     text.push('\n');
-    fs::write(path, text).map_err(|source| CourseError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+
+    let tmp_name = format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
+        uuid::Uuid::new_v4().simple()
+    );
+    let tmp_path = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(tmp_name);
+
+    {
+        let mut f = fs::File::create(&tmp_path).map_err(|source| CourseError::Io {
+            path: tmp_path.clone(),
+            source,
+        })?;
+        f.write_all(text.as_bytes()).map_err(|source| CourseError::Io {
+            path: tmp_path.clone(),
+            source,
+        })?;
+        f.sync_all().map_err(|source| CourseError::Io {
+            path: tmp_path.clone(),
+            source,
+        })?;
+    }
+
+    if let Err(rename_err) = fs::rename(&tmp_path, path) {
+        // On Windows, `rename` may fail if antivirus holds a handle briefly or across volumes;
+        // fall back to copy + cleanup.
+        if fs::copy(&tmp_path, path).is_ok() {
+            let _ = fs::remove_file(&tmp_path);
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(CourseError::Io {
+                path: path.to_path_buf(),
+                source: rename_err,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Mirror `project_section_shells` in `course_io.py`:
-/// copy section body fields onto `index.sections` shells without wiping
-/// `level` when omitted on the body.
+/// copy section body fields onto `index.sections` shells. Clearing `level` to `Some("")` or
+/// `None` clears the shell's level when explicitly cleared; non-empty body values override shell.
 pub fn project_section_shells(index: &mut CourseIndex, sections: &[Section]) {
     for shell in &mut index.sections {
         if let Some(body) = sections.iter().find(|s| s.id == shell.id) {
             shell.name = body.name.clone();
             shell.description = body.description.clone();
-            if let Some(prereqs) = &body.prerequisite_section_ids {
-                shell.prerequisite_section_ids = Some(prereqs.clone());
-            }
-            if let Some(level) = &body.level {
-                shell.level = Some(level.clone());
+            shell.prerequisite_section_ids = body.prerequisite_section_ids.clone();
+            match &body.level {
+                Some(l) if !l.trim().is_empty() => shell.level = Some(l.clone()),
+                Some(_) => shell.level = None,
+                None => shell.level = None,
             }
         }
     }
@@ -131,32 +176,36 @@ pub fn load_course(course_dir: &Path) -> Result<CourseBundle, CourseError> {
     let mut sections = Vec::with_capacity(index.sections.len());
     for shell in &index.sections {
         let sec_path = course_dir.join(&shell.file);
-        let section: Section = read_json(&sec_path)?;
+        let mut section: Section = read_json(&sec_path)?;
+        // Preserve shell level if omitted in section body so projection doesn't strip it.
+        if section.level.is_none() && shell.level.is_some() {
+            section.level = shell.level.clone();
+        }
         sections.push(section);
     }
 
     let vocab_path = course_dir.join("vocab.json");
-    let vocab = if vocab_path.is_file() {
+    let (vocab, vocab_version, vocab_extra) = if vocab_path.is_file() {
         let vf: VocabFile = read_json(&vocab_path)?;
-        vf.words
+        (vf.words, vf.version, vf.extra)
     } else {
-        Vec::new()
+        (Vec::new(), 1, BTreeMap::new())
     };
 
     let expr_path = course_dir.join("expressions.json");
-    let (expressions, expressions_version) = if expr_path.is_file() {
+    let (expressions, expressions_version, expressions_extra) = if expr_path.is_file() {
         let ef: ExpressionsFile = read_json(&expr_path)?;
-        (ef.expressions, ef.version)
+        (ef.expressions, ef.version, ef.extra)
     } else {
-        (Vec::new(), 1)
+        (Vec::new(), 1, BTreeMap::new())
     };
 
     let gp_path = course_dir.join("grammar_points.json");
-    let grammar_points = if gp_path.is_file() {
+    let (grammar_points, grammar_version, grammar_extra) = if gp_path.is_file() {
         let gf: GrammarPointsFile = read_json(&gp_path)?;
-        gf.grammar_points
+        (gf.grammar_points, gf.version, gf.extra)
     } else {
-        Vec::new()
+        (Vec::new(), Some(1), BTreeMap::new())
     };
 
     Ok(CourseBundle {
@@ -165,7 +214,12 @@ pub fn load_course(course_dir: &Path) -> Result<CourseBundle, CourseError> {
         vocab,
         expressions,
         grammar_points,
+        vocab_version,
         expressions_version,
+        grammar_version,
+        vocab_extra,
+        expressions_extra,
+        grammar_extra,
     })
 }
 
@@ -178,38 +232,41 @@ pub fn write_files_to_dir(bundle: &CourseBundle, target_dir: &Path) -> Result<()
     let mut index_copy = bundle.index.clone();
     project_section_shells(&mut index_copy, &bundle.sections);
 
-    write_json_pretty(&target_dir.join("index.json"), &index_copy)?;
+    write_json_atomic(&target_dir.join("index.json"), &index_copy)?;
 
     for section in &bundle.sections {
         let rel = bundle
             .section_file_rel(&section.id)
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(format!("sections/{}.json", section.id)));
-        write_json_pretty(&target_dir.join(rel), section)?;
+        write_json_atomic(&target_dir.join(rel), section)?;
     }
 
     let language = index_copy.language.clone();
-    write_json_pretty(
+    write_json_atomic(
         &target_dir.join("vocab.json"),
         &VocabFile {
-            version: 1,
+            version: bundle.vocab_version.max(1),
             language: language.clone(),
             words: bundle.vocab.clone(),
+            extra: bundle.vocab_extra.clone(),
         },
     )?;
-    write_json_pretty(
+    write_json_atomic(
         &target_dir.join("expressions.json"),
         &ExpressionsFile {
-            version: bundle.expressions_version,
+            version: bundle.expressions_version.max(1),
             language,
             expressions: bundle.expressions.clone(),
+            extra: bundle.expressions_extra.clone(),
         },
     )?;
-    write_json_pretty(
+    write_json_atomic(
         &target_dir.join("grammar_points.json"),
         &GrammarPointsFile {
-            version: 1,
+            version: bundle.grammar_version,
             grammar_points: bundle.grammar_points.clone(),
+            extra: bundle.grammar_extra.clone(),
         },
     )?;
 
@@ -311,6 +368,20 @@ pub fn replace_course_files_with(tmp_dir: &Path, course_dir: &Path) -> Result<()
     Ok(())
 }
 
+/// Best-effort repair if swapping into `course_dir` fails mid-flight (mirrors `course_io.py:_repair_course_dir_after_failure`).
+pub fn repair_course_dir_from_snapshot(snapshot: &CourseBundle, course_dir: &Path) -> Result<(), CourseError> {
+    let repair_tmp = tempfile::Builder::new()
+        .prefix(".turna-repair-")
+        .tempdir_in(course_dir)
+        .or_else(|_| tempfile::Builder::new().prefix(".turna-repair-").tempdir())
+        .map_err(|source| CourseError::Io {
+            path: course_dir.to_path_buf(),
+            source,
+        })?;
+    write_files_to_dir(snapshot, repair_tmp.path())?;
+    replace_course_files_with(repair_tmp.path(), course_dir)
+}
+
 fn move_json_recursive(
     tmp_root: &Path,
     current: &Path,
@@ -338,8 +409,6 @@ fn move_json_recursive(
                     source,
                 })?;
             }
-            // On Windows fs::rename replaces existing files on the same volume,
-            // fallback to copy+remove if across volumes.
             if fs::rename(&path, &target).is_err() {
                 fs::copy(&path, &target).map_err(|source| CourseError::Io {
                     path: target.clone(),
@@ -366,24 +435,65 @@ pub fn decode_utf8_or_gbk(bytes: &[u8]) -> Result<String, CourseError> {
     Err(CourseError::UnknownEncoding)
 }
 
+/// Parse tags serialized with `, ` (canonical CLI/Python format) or `|` (legacy Rust format).
+pub fn parse_csv_tags(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let sep = if trimmed.contains('|') && !trimmed.contains(',') {
+        '|'
+    } else {
+        ','
+    };
+    trimmed
+        .split(sep)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Export vocab to UTF-8 CSV using the exact canonical columns of `tool/course_cli.py`:
+/// `id,term,translation,pronunciation,audioAsset,tags,pos` (plus `level` if present).
 pub fn export_vocab_csv(vocab: &[VocabEntry], path: &Path) -> Result<(), CourseError> {
     let mut wtr = csv::Writer::from_path(path).map_err(|e| CourseError::Csv(e.to_string()))?;
-    wtr.write_record(["id", "term", "translation", "pronunciation", "level", "tags"])
-        .map_err(|e| CourseError::Csv(e.to_string()))?;
+    wtr.write_record([
+        "id",
+        "term",
+        "translation",
+        "pronunciation",
+        "audioAsset",
+        "tags",
+        "pos",
+    ])
+    .map_err(|e| CourseError::Csv(e.to_string()))?;
     for v in vocab {
+        let audio = v
+            .extra
+            .get("audioAsset")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let pos = v.extra.get("pos").and_then(Value::as_str).unwrap_or("");
         wtr.write_record([
             v.id.as_str(),
             v.term.as_str(),
             v.translation.as_str(),
             v.pronunciation.as_deref().unwrap_or(""),
-            v.level.as_deref().unwrap_or(""),
-            &v.tags.join("|"),
+            audio,
+            &v.tags.join(", "),
+            pos,
         ])
         .map_err(|e| CourseError::Csv(e.to_string()))?;
     }
-    wtr.flush().map_err(|e| CourseError::Csv(e.to_string()))
+    wtr.flush().map_err(|e| CourseError::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })
 }
 
+/// Header-driven vocab CSV import (UTF-8 BOM / UTF-8 / GBK).
+/// Compatible with `tool/course_cli.py` exports (`id,term,translation,pronunciation,audioAsset,tags,pos`)
+/// as well as legacy exports containing `level` or `|`-delimited tags.
 pub fn import_vocab_csv(path: &Path) -> Result<Vec<VocabEntry>, CourseError> {
     let raw = fs::read(path).map_err(|source| CourseError::Io {
         path: path.to_path_buf(),
@@ -391,18 +501,58 @@ pub fn import_vocab_csv(path: &Path) -> Result<Vec<VocabEntry>, CourseError> {
     })?;
     let text = decode_utf8_or_gbk(&raw)?;
     let mut rdr = csv::Reader::from_reader(text.as_bytes());
+    let headers = rdr
+        .headers()
+        .map_err(|e| CourseError::Csv(e.to_string()))?
+        .clone();
+    let col = |names: &[&str]| -> Option<usize> {
+        headers
+            .iter()
+            .position(|h| names.iter().any(|n| h.trim().eq_ignore_ascii_case(n)))
+    };
+
+    let i_id = col(&["id"]);
+    let i_term = col(&["term", "word"]);
+    let i_trans = col(&["translation", "meaning"]);
+    let i_pron = col(&["pronunciation"]);
+    let i_audio = col(&["audioAsset", "audio_asset", "audio"]);
+    let i_tags = col(&["tags"]);
+    let i_pos = col(&["pos"]);
+    let i_level = col(&["level"]);
+
+    if i_term.is_none() && i_id.is_none() {
+        return Err(CourseError::Csv("CSV 缺少必需列 `id` 或 `term`".to_string()));
+    }
+
     let mut entries = Vec::new();
     for rec in rdr.records() {
         let rec = rec.map_err(|e| CourseError::Csv(e.to_string()))?;
-        let id = rec.get(0).unwrap_or("").trim().to_string();
-        let term = rec.get(1).unwrap_or("").trim().to_string();
-        let translation = rec.get(2).unwrap_or("").trim().to_string();
-        let pron = rec.get(3).unwrap_or("").trim();
-        let level = rec.get(4).unwrap_or("").trim();
-        let tags_raw = rec.get(5).unwrap_or("").trim();
+        let get = |idx: Option<usize>| -> String {
+            idx.and_then(|i| rec.get(i))
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        let id = get(i_id);
+        let term = get(i_term);
+        let translation = get(i_trans);
         if term.is_empty() && id.is_empty() {
             continue;
         }
+        let pron = get(i_pron);
+        let audio = get(i_audio);
+        let tags_raw = get(i_tags);
+        let pos = get(i_pos);
+        let level = get(i_level);
+
+        let mut extra = BTreeMap::new();
+        if !audio.is_empty() {
+            extra.insert("audioAsset".to_string(), Value::String(audio));
+        }
+        if !pos.is_empty() {
+            extra.insert("pos".to_string(), Value::String(pos));
+        }
+
         entries.push(VocabEntry {
             id: if id.is_empty() {
                 CourseBundle::next_short_id("w")
@@ -411,27 +561,59 @@ pub fn import_vocab_csv(path: &Path) -> Result<Vec<VocabEntry>, CourseError> {
             },
             term,
             translation,
-            pronunciation: if pron.is_empty() {
-                None
-            } else {
-                Some(pron.to_string())
-            },
-            level: if level.is_empty() {
-                None
-            } else {
-                Some(level.to_string())
-            },
-            tags: if tags_raw.is_empty() {
-                Vec::new()
-            } else {
-                tags_raw
-                    .split('|')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            },
-            extra: Default::default(),
+            pronunciation: if pron.is_empty() { None } else { Some(pron) },
+            level: if level.is_empty() { None } else { Some(level) },
+            tags: parse_csv_tags(&tags_raw),
+            extra,
         });
     }
     Ok(entries)
+}
+
+/// Merge imported vocab rows into `existing` while preserving untouched `extra` keys
+/// (such as `introducedInLessonId`, `learningGoal`).
+pub fn merge_vocab_csv_rows(
+    existing: &[VocabEntry],
+    incoming: Vec<VocabEntry>,
+    replace: bool,
+) -> (Vec<VocabEntry>, usize) {
+    if replace {
+        let count = incoming.len();
+        return (incoming, count);
+    }
+    let mut merged = existing.to_vec();
+    let mut idx_by_id: HashMap<String, usize> = merged
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (v.id.clone(), i))
+        .collect();
+    let mut touched = 0usize;
+    for row in incoming {
+        if let Some(&pos) = idx_by_id.get(&row.id) {
+            let ex = &mut merged[pos];
+            if !row.term.is_empty() {
+                ex.term = row.term;
+            }
+            if !row.translation.is_empty() {
+                ex.translation = row.translation;
+            }
+            if row.pronunciation.is_some() {
+                ex.pronunciation = row.pronunciation;
+            }
+            if row.level.is_some() {
+                ex.level = row.level;
+            }
+            if !row.tags.is_empty() {
+                ex.tags = row.tags;
+            }
+            for (k, v) in row.extra {
+                ex.extra.insert(k, v);
+            }
+        } else {
+            idx_by_id.insert(row.id.clone(), merged.len());
+            merged.push(row);
+        }
+        touched += 1;
+    }
+    (merged, touched)
 }

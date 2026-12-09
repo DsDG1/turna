@@ -4,7 +4,7 @@
 //! so loading and saving never strips fields authored by hand or by newer
 //! schema extensions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -76,6 +76,12 @@ pub struct Unit {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(
+        rename = "prerequisiteUnitIds",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub prerequisite_unit_ids: Option<Vec<String>>,
     #[serde(default)]
     pub lessons: Vec<Lesson>,
     #[serde(flatten)]
@@ -89,6 +95,8 @@ pub struct Lesson {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub lesson_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
     #[serde(
@@ -130,14 +138,242 @@ impl Lesson {
                 }
             }
         }
+        if let Some(questions) = self.content.get("questions").and_then(Value::as_array) {
+            count += questions.len();
+        }
         count
     }
 
+    /// Template-aware emptiness check matching `overview_stats.py:lesson_is_empty`.
+    /// Reading lessons with a populated passage, dialogue lessons with turns, guide lessons
+    /// with pages, and listening lessons with summary phases are NOT empty.
     pub fn is_empty(&self) -> bool {
-        self.item_count() == 0
+        if self.item_count() > 0 {
+            return false;
+        }
+        match self.template_type() {
+            TemplateType::Reading => {
+                if let Some(rp) = self.content.get("readingPassage").and_then(Value::as_object) {
+                    let has_paras = rp
+                        .get("paragraphs")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| a.iter().any(|p| p.as_str().is_some_and(|s| !s.trim().is_empty())));
+                    let has_links = rp
+                        .get("linkedWordIds")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
+                        || rp
+                            .get("linkedExpressionIds")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| !a.is_empty());
+                    if has_paras || has_links {
+                        return false;
+                    }
+                }
+                true
+            }
+            TemplateType::Listening => {
+                if let Some(phases) = self.content.get("listeningPhases").and_then(Value::as_array) {
+                    // Summary-only listening phases with audio or transcript count as non-empty.
+                    if phases.iter().any(|ph| {
+                        ph.get("type").and_then(Value::as_str) == Some("summary")
+                            && (ph
+                                .get("audioAsset")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.trim().is_empty())
+                                || ph
+                                    .get("transcript")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| !s.trim().is_empty()))
+                    }) {
+                        return false;
+                    }
+                }
+                true
+            }
+            TemplateType::Dialogue => {
+                if let Some(turns) = self
+                    .content
+                    .get("dialogueScene")
+                    .and_then(|s| s.get("turns"))
+                    .and_then(Value::as_array)
+                {
+                    if !turns.is_empty() {
+                        return false;
+                    }
+                }
+                true
+            }
+            _ => true,
+        }
     }
 
-    /// Collect all interaction item objects in this lesson along with their container path.
+    /// Deep-clone this lesson with fresh structural IDs for lesson, subLessons, stages, items,
+    /// listeningPhases, dialogueScene/turns (remapping `interactionId`), and guide pages/blocks
+    /// (remapping classification `categoryId`). Mirrors `lesson_content.py:clone_lesson_with_fresh_ids`.
+    pub fn clone_with_fresh_ids(&self, custom_name: Option<String>) -> Lesson {
+        let mut cloned = self.clone();
+        cloned.id = CourseBundle::next_short_id("l");
+        if let Some(name) = custom_name {
+            cloned.name = name;
+        }
+        let mut interaction_id_map: HashMap<String, String> = HashMap::new();
+
+        fn renew_items(items: &mut [Value], id_map: &mut HashMap<String, String>) {
+            for item in items {
+                if let Some(obj) = item.as_object_mut() {
+                    if let Some(rt) = obj.get("runtimeType").and_then(Value::as_str) {
+                        let prefix: String = rt.chars().take(2).collect();
+                        let old_id = obj
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let new_id = CourseBundle::next_short_id(if prefix.is_empty() { "it" } else { &prefix });
+                        obj.insert("id".to_string(), Value::String(new_id.clone()));
+                        if !old_id.is_empty() {
+                            id_map.insert(old_id, new_id);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(subs) = cloned.content.get_mut("subLessons").and_then(Value::as_array_mut) {
+            for sl in subs {
+                if let Some(sl_obj) = sl.as_object_mut() {
+                    sl_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("sl")));
+                    if let Some(stages) = sl_obj.get_mut("stages").and_then(Value::as_array_mut) {
+                        for st in stages {
+                            if let Some(st_obj) = st.as_object_mut() {
+                                st_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("st")));
+                                if let Some(items) = st_obj.get_mut("items").and_then(Value::as_array_mut) {
+                                    renew_items(items, &mut interaction_id_map);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(stages) = cloned.content.get_mut("stages").and_then(Value::as_array_mut) {
+            for st in stages {
+                if let Some(st_obj) = st.as_object_mut() {
+                    st_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("st")));
+                    if let Some(items) = st_obj.get_mut("items").and_then(Value::as_array_mut) {
+                        renew_items(items, &mut interaction_id_map);
+                    }
+                }
+            }
+        }
+
+        if let Some(phases) = cloned.content.get_mut("listeningPhases").and_then(Value::as_array_mut) {
+            for ph in phases {
+                if let Some(ph_obj) = ph.as_object_mut() {
+                    ph_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("lp")));
+                    if let Some(items) = ph_obj.get_mut("items").and_then(Value::as_array_mut) {
+                        renew_items(items, &mut interaction_id_map);
+                    }
+                }
+            }
+        }
+
+        if let Some(scene) = cloned.content.get_mut("dialogueScene").and_then(Value::as_object_mut) {
+            scene.insert("id".to_string(), Value::String(CourseBundle::next_short_id("scene")));
+            if let Some(turns) = scene.get_mut("turns").and_then(Value::as_array_mut) {
+                for turn in turns {
+                    if let Some(t_obj) = turn.as_object_mut() {
+                        t_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("turn")));
+                        if let Some(old_iid) = t_obj
+                            .get("interactionId")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                        {
+                            if let Some(new_iid) = interaction_id_map.get(&old_iid) {
+                                t_obj.insert("interactionId".to_string(), Value::String(new_iid.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(pages) = cloned.content.get_mut("pages").and_then(Value::as_array_mut) {
+            for page in pages {
+                if let Some(p_obj) = page.as_object_mut() {
+                    p_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("gp")));
+                    if let Some(blocks) = p_obj.get_mut("blocks").and_then(Value::as_array_mut) {
+                        for block in blocks {
+                            if let Some(b_obj) = block.as_object_mut() {
+                                b_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("gb")));
+                                let rt = b_obj
+                                    .get("runtimeType")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                if rt == "classification" {
+                                    let mut cat_map = HashMap::new();
+                                    if let Some(cats) = b_obj.get_mut("categories").and_then(Value::as_array_mut) {
+                                        for cat in cats {
+                                            if let Some(c_obj) = cat.as_object_mut() {
+                                                let old_c = c_obj
+                                                    .get("id")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or("")
+                                                    .to_string();
+                                                let new_c = CourseBundle::next_short_id("gc");
+                                                c_obj.insert("id".to_string(), Value::String(new_c.clone()));
+                                                if !old_c.is_empty() {
+                                                    cat_map.insert(old_c, new_c);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let Some(cards) = b_obj.get_mut("cards").and_then(Value::as_array_mut) {
+                                        for card in cards {
+                                            if let Some(card_obj) = card.as_object_mut() {
+                                                card_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("gcard")));
+                                                if let Some(old_ref) = card_obj
+                                                    .get("categoryId")
+                                                    .and_then(Value::as_str)
+                                                    .map(str::to_string)
+                                                {
+                                                    if let Some(new_ref) = cat_map.get(&old_ref) {
+                                                        card_obj.insert("categoryId".to_string(), Value::String(new_ref.clone()));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if rt == "suffixBuilder" {
+                                    if let Some(examples) = b_obj.get_mut("examples").and_then(Value::as_array_mut) {
+                                        for ex in examples {
+                                            if let Some(e_obj) = ex.as_object_mut() {
+                                                e_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("gex")));
+                                            }
+                                        }
+                                    }
+                                } else if rt == "wordOrder" {
+                                    if let Some(tokens) = b_obj.get_mut("tokens").and_then(Value::as_array_mut) {
+                                        for tok in tokens {
+                                            if let Some(t_obj) = tok.as_object_mut() {
+                                                t_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("gtok")));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        cloned
+    }
+
+    /// Collect all interaction item runtimeTypes in this lesson.
     pub fn collect_interaction_types(&self) -> Vec<String> {
         let mut out = Vec::new();
         for container_key in ["subLessons", "stages", "listeningPhases"] {
@@ -168,6 +404,7 @@ impl Lesson {
     }
 
     /// Collect all referenced word, expression, and grammar point IDs inside this lesson.
+    /// Includes `readingPassage.wordFormMap` values and excludes synthetic `ankiHtmlCard.wordId`.
     pub fn collect_resource_refs(&self) -> ResourceRefs {
         let mut refs = ResourceRefs::default();
         collect_refs_in_value(&Value::Object(self.content.clone()), &mut refs);
@@ -188,9 +425,21 @@ pub struct ResourceRefs {
 fn collect_refs_in_value(val: &Value, refs: &mut ResourceRefs) {
     match val {
         Value::Object(map) => {
-            if let Some(id) = map.get("wordId").and_then(Value::as_str) {
-                if !id.is_empty() {
-                    refs.words.insert(id.to_string());
+            let is_anki_html = map.get("runtimeType").and_then(Value::as_str) == Some("ankiHtmlCard");
+            if !is_anki_html {
+                if let Some(id) = map.get("wordId").and_then(Value::as_str) {
+                    if !id.is_empty() {
+                        refs.words.insert(id.to_string());
+                    }
+                }
+            }
+            if let Some(wfm) = map.get("wordFormMap").and_then(Value::as_object) {
+                for target in wfm.values() {
+                    if let Some(id) = target.as_str() {
+                        if !id.is_empty() {
+                            refs.words.insert(id.to_string());
+                        }
+                    }
                 }
             }
             if let Some(id) = map.get("expressionId").and_then(Value::as_str) {
@@ -283,13 +532,33 @@ pub struct ExpressionEntry {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// Canonical grammar point matching `lib/domain/course/grammar_point.dart`.
+/// Uses `explanation` as the canonical key (with read-only alias `"summary"` for legacy drafts).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct GrammarPoint {
     pub id: String,
     #[serde(default)]
     pub title: String,
-    #[serde(default)]
-    pub summary: String,
+    #[serde(default, alias = "summary")]
+    pub explanation: String,
+    #[serde(
+        rename = "exampleExpressionIds",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub example_expression_ids: Vec<String>,
+    #[serde(
+        rename = "exampleSentenceIds",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub example_sentence_ids: Vec<String>,
+    #[serde(
+        rename = "practiceItems",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub practice_items: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
     #[serde(flatten)]
@@ -310,7 +579,12 @@ pub struct CourseBundle {
     pub vocab: Vec<VocabEntry>,
     pub expressions: Vec<ExpressionEntry>,
     pub grammar_points: Vec<GrammarPoint>,
+    pub vocab_version: u32,
     pub expressions_version: u32,
+    pub grammar_version: Option<u32>,
+    pub vocab_extra: BTreeMap<String, Value>,
+    pub expressions_extra: BTreeMap<String, Value>,
+    pub grammar_extra: BTreeMap<String, Value>,
 }
 
 impl CourseBundle {
@@ -328,7 +602,7 @@ impl CourseBundle {
             .map(|s| s.file.as_str())
     }
 
-    /// Find all lesson IDs referencing the given resource ID.
+    /// Find all lesson (or grammar point) IDs referencing the given resource ID.
     pub fn find_resource_references(&self, kind: ResourceKind, id: &str) -> Vec<String> {
         let mut hits = Vec::new();
         for section in &self.sections {
@@ -346,6 +620,29 @@ impl CourseBundle {
                 }
             }
         }
+        if kind == ResourceKind::Expression {
+            for g in &self.grammar_points {
+                if g.example_expression_ids.iter().any(|eid| eid == id)
+                    || g.example_sentence_ids.iter().any(|eid| eid == id)
+                {
+                    hits.push(format!("grammar:{}", g.id));
+                }
+            }
+        }
         hits
+    }
+
+    /// Check whether `section_id` is referenced by any other section's `prerequisiteSectionIds`.
+    pub fn sections_referencing(&self, section_id: &str) -> Vec<String> {
+        self.sections
+            .iter()
+            .filter(|s| {
+                s.id != section_id
+                    && s.prerequisite_section_ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.iter().any(|p| p == section_id))
+            })
+            .map(|s| s.id.clone())
+            .collect()
     }
 }

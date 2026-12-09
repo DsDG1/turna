@@ -1,4 +1,5 @@
-//! AI client configuration, dual-model routing, and error types.
+//! AI client configuration, provider presets, legacy migration, dual-model routing,
+//! multimodal content parts, and friendly HTTP error mapping.
 //!
 //! Mirrors `tool/gui/src/backend/ai/config.py`.
 
@@ -20,8 +21,73 @@ pub enum ModelRole {
     Json,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct AiProviderPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub base_url: &'static str,
+    pub model_chat: &'static str,
+    pub model_json: &'static str,
+}
+
+pub const PROVIDER_PRESETS: &[AiProviderPreset] = &[
+    AiProviderPreset {
+        id: "deepseek",
+        label: "DeepSeek",
+        base_url: "https://api.deepseek.com/v1",
+        model_chat: "deepseek-v4.1-flash",
+        model_json: "deepseek-v4.1-pro",
+    },
+    AiProviderPreset {
+        id: "mimo",
+        label: "Xiaomi MiMo",
+        base_url: "https://api.xiaomimimo.com/v1",
+        model_chat: "mimo-v2.6",
+        model_json: "mimo-v2.6-pro",
+    },
+    AiProviderPreset {
+        id: "openai",
+        label: "OpenAI",
+        base_url: "https://api.openai.com/v1",
+        model_chat: "gpt-4o-mini",
+        model_json: "gpt-4o",
+    },
+    AiProviderPreset {
+        id: "moonshot",
+        label: "Moonshot (Kimi)",
+        base_url: "https://api.moonshot.cn/v1",
+        model_chat: "moonshot-v1-8k",
+        model_json: "moonshot-v1-32k",
+    },
+    AiProviderPreset {
+        id: "qwen",
+        label: "Qwen (DashScope)",
+        base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        model_chat: "qwen-plus",
+        model_json: "qwen-max",
+    },
+    AiProviderPreset {
+        id: "ollama",
+        label: "Ollama (本地)",
+        base_url: "http://127.0.0.1:11434/v1",
+        model_chat: "qwen2.5:7b",
+        model_json: "qwen2.5:14b",
+    },
+];
+
+pub fn find_provider_preset(provider_id: &str) -> Option<&'static AiProviderPreset> {
+    let lower = provider_id.trim().to_ascii_lowercase();
+    let norm = match lower.as_str() {
+        "kimi" => "moonshot",
+        "dashscope" | "tongyi" => "qwen",
+        other => other,
+    };
+    PROVIDER_PRESETS.iter().find(|p| p.id == norm)
+}
+
 #[derive(Debug, Clone)]
 pub struct AiConfig {
+    pub provider_id: String,
     pub base_url: String,
     pub api_key: String,
     pub model_chat: String,
@@ -31,11 +97,16 @@ pub struct AiConfig {
     pub max_retries: usize,
     pub schema_strictness: SchemaStrictness,
     pub cache_enabled: bool,
+    pub reasoning: bool,
+    pub fill_needs_review: bool,
+    pub max_parallel_lessons: usize,
+    pub pipeline_default_mode: String,
 }
 
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
+            provider_id: "deepseek".to_string(),
             base_url: "https://api.deepseek.com/v1".to_string(),
             api_key: String::new(),
             model_chat: "deepseek-v4.1-flash".to_string(),
@@ -45,8 +116,63 @@ impl Default for AiConfig {
             max_retries: 2,
             schema_strictness: SchemaStrictness::Auto,
             cache_enabled: true,
+            reasoning: false,
+            fill_needs_review: false,
+            max_parallel_lessons: 3,
+            pipeline_default_mode: "refine".to_string(),
         }
     }
+}
+
+/// Migrate legacy provider IDs (`kimi` -> `moonshot`) and deprecated DeepSeek/MiMo model IDs.
+pub fn migrate_legacy_ai_config(cfg: &mut AiConfig) -> bool {
+    let mut changed = false;
+    let norm_prov = cfg.provider_id.trim().to_ascii_lowercase();
+    if norm_prov == "kimi" {
+        cfg.provider_id = "moonshot".to_string();
+        changed = true;
+    } else if norm_prov == "dashscope" || norm_prov == "tongyi" {
+        cfg.provider_id = "qwen".to_string();
+        changed = true;
+    }
+
+    let migrate_model = |m: &mut String, is_json: bool| -> bool {
+        match m.trim() {
+            "deepseek-chat" => {
+                *m = if is_json {
+                    "deepseek-v4.1-pro".to_string()
+                } else {
+                    "deepseek-v4.1-flash".to_string()
+                };
+                true
+            }
+            "deepseek-reasoner" => {
+                *m = "deepseek-v4.1-pro".to_string();
+                true
+            }
+            "mimo-v2-flash" | "mimo-v2" => {
+                *m = if is_json {
+                    "mimo-v2.6-pro".to_string()
+                } else {
+                    "mimo-v2.6".to_string()
+                };
+                true
+            }
+            _ => false,
+        }
+    };
+
+    if migrate_model(&mut cfg.model_chat, false) {
+        changed = true;
+    }
+    if migrate_model(&mut cfg.model_json, true) {
+        changed = true;
+    }
+    if cfg.max_parallel_lessons == 0 {
+        cfg.max_parallel_lessons = 3;
+        changed = true;
+    }
+    changed
 }
 
 impl AiConfig {
@@ -69,6 +195,14 @@ impl AiConfig {
         }
     }
 
+    pub fn validate_base_url(&self) -> Result<String, AiError> {
+        let base = self.base_url.trim().trim_end_matches('/');
+        if !(base.starts_with("https://") || base.starts_with("http://")) {
+            return Err(AiError::InvalidUrl(base.to_string()));
+        }
+        Ok(base.to_string())
+    }
+
     pub fn chat_completions_url(&self) -> String {
         let base = self.base_url.trim().trim_end_matches('/');
         if base.ends_with("/chat/completions") {
@@ -76,6 +210,13 @@ impl AiConfig {
         } else {
             format!("{base}/chat/completions")
         }
+    }
+
+    pub fn is_local_ollama(&self) -> bool {
+        let base = self.base_url.trim().to_ascii_lowercase();
+        self.provider_id.eq_ignore_ascii_case("ollama")
+            || base.starts_with("http://127.0.0.1")
+            || base.starts_with("http://localhost")
     }
 }
 
@@ -108,13 +249,53 @@ impl ChatMessage {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ContentPart {
+    Text { text: String },
+    ImageUrl { url: String },
+}
+
+/// Map raw HTTP status + provider error payload into a concise, actionable Chinese error message.
+pub fn friendly_http_error(status: u16, body: &str) -> String {
+    let extracted = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .or_else(|| v.get("message"))
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_string())
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| body.trim().chars().take(240).collect());
+
+    let hint = match status {
+        401 => "API Key 无效或已过期，请在「设置 → AI 接口」检查会话 Key",
+        402 => "账户余额不足或额度已用尽",
+        403 => "接口拒绝访问（权限不足或地区限制）",
+        404 => "接口地址或模型名称不存在，请检查 Base URL 与模型名",
+        429 => "请求过于频繁（触发限流），请稍后重试或降低并发数",
+        500 | 502 | 503 | 504 => "AI 服务端暂时不可用或超时，请稍后重试",
+        _ => "AI 接口返回错误",
+    };
+    if extracted.is_empty() {
+        format!("{hint} (HTTP {status})")
+    } else {
+        format!("{hint} (HTTP {status}): {extracted}")
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum AiError {
     #[error("未配置 AI API Key（请在「设置 → AI 接口配置」中填入会话 Key）")]
     MissingApiKey,
+    #[error("AI 接口地址无效（必须以 http:// 或 https:// 开头）：{0}")]
+    InvalidUrl(String),
     #[error("请求已取消")]
     Cancelled,
-    #[error("HTTP 请求失败 ({status}): {body}")]
+    #[error("已达到 Token 预算上限（{used} / {budget}）")]
+    BudgetExceeded { used: u64, budget: u64 },
+    #[error("{body}")]
     HttpStatus { status: u16, body: String },
     #[error("网络错误: {0}")]
     Network(#[from] reqwest::Error),

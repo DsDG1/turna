@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::model::{CourseBundle, Lesson, Section};
 
@@ -31,13 +32,22 @@ pub struct StructuralDiffReport {
 
 impl StructuralDiffReport {
     pub fn added_count(&self) -> usize {
-        self.entries.iter().filter(|e| e.kind == DiffKind::Added).count()
+        self.entries
+            .iter()
+            .filter(|e| e.kind == DiffKind::Added)
+            .count()
     }
     pub fn removed_count(&self) -> usize {
-        self.entries.iter().filter(|e| e.kind == DiffKind::Removed).count()
+        self.entries
+            .iter()
+            .filter(|e| e.kind == DiffKind::Removed)
+            .count()
     }
     pub fn modified_count(&self) -> usize {
-        self.entries.iter().filter(|e| e.kind == DiffKind::Modified).count()
+        self.entries
+            .iter()
+            .filter(|e| e.kind == DiffKind::Modified)
+            .count()
     }
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
@@ -47,10 +57,86 @@ impl StructuralDiffReport {
     }
 }
 
-/// Compare two Section snapshots (before -> after) at Unit & Lesson granularity.
+fn extract_embedded_map<'a>(sec: &'a Section, key: &str) -> BTreeMap<String, &'a Value> {
+    sec.extra
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    let id = v.get("id").and_then(Value::as_str)?.trim();
+                    if id.is_empty() {
+                        None
+                    } else {
+                        Some((id.to_string(), v))
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn diff_embedded_resource_array(
+    before: &Section,
+    after: &Section,
+    key: &str,
+    category: &str,
+    label_field: &str,
+    entries: &mut Vec<StructuralDiffEntry>,
+) {
+    let b_map = extract_embedded_map(before, key);
+    let a_map = extract_embedded_map(after, key);
+
+    for (id, av) in &a_map {
+        let label = av
+            .get(label_field)
+            .and_then(Value::as_str)
+            .unwrap_or(id)
+            .to_string();
+        match b_map.get(id) {
+            None => entries.push(StructuralDiffEntry {
+                kind: DiffKind::Added,
+                category: category.to_string(),
+                id: id.clone(),
+                label,
+                detail: format!("新增内嵌 {category}"),
+            }),
+            Some(bv) if *bv != *av => entries.push(StructuralDiffEntry {
+                kind: DiffKind::Modified,
+                category: category.to_string(),
+                id: id.clone(),
+                label,
+                detail: format!("修改内嵌 {category}"),
+            }),
+            _ => {}
+        }
+    }
+    for (id, bv) in &b_map {
+        if !a_map.contains_key(id) {
+            let label = bv
+                .get(label_field)
+                .and_then(Value::as_str)
+                .unwrap_or(id)
+                .to_string();
+            entries.push(StructuralDiffEntry {
+                kind: DiffKind::Removed,
+                category: category.to_string(),
+                id: id.clone(),
+                label,
+                detail: format!("删除内嵌 {category}"),
+            });
+        }
+    }
+}
+
+/// Compare two Section snapshots (before -> after) at Section, Unit, Lesson, and embedded-resource granularity.
 pub fn diff_sections(before: &Section, after: &Section) -> StructuralDiffReport {
     let mut entries = Vec::new();
-    if before.name != after.name || before.description != after.description || before.level != after.level {
+    if before.name != after.name
+        || before.description != after.description
+        || before.level != after.level
+        || before.prerequisite_section_ids != after.prerequisite_section_ids
+    {
         entries.push(StructuralDiffEntry {
             kind: DiffKind::Modified,
             category: "section".to_string(),
@@ -78,7 +164,11 @@ pub fn diff_sections(before: &Section, after: &Section) -> StructuralDiffReport 
                     category: "lesson".to_string(),
                     id: l.id.clone(),
                     label: l.name.clone(),
-                    detail: format!("新增课时 [{}]（{} 题/页）", l.template_type().label(), l.item_count()),
+                    detail: format!(
+                        "新增课时 [{}]（{} 题/页）",
+                        l.template_type().label(),
+                        l.item_count()
+                    ),
                 });
             }
         }
@@ -93,6 +183,15 @@ pub fn diff_sections(before: &Section, after: &Section) -> StructuralDiffReport 
                 label: u.name.clone(),
                 detail: format!("删除单元（原含 {} 课时）", u.lessons.len()),
             });
+            for l in &u.lessons {
+                entries.push(StructuralDiffEntry {
+                    kind: DiffKind::Removed,
+                    category: "lesson".to_string(),
+                    id: l.id.clone(),
+                    label: l.name.clone(),
+                    detail: format!("随单元删除课时 [{}]", l.template_type().label()),
+                });
+            }
         }
     }
 
@@ -100,7 +199,11 @@ pub fn diff_sections(before: &Section, after: &Section) -> StructuralDiffReport 
         let Some(before_u) = before_units.get(uid) else {
             continue;
         };
-        if before_u.name != after_u.name || before_u.description != after_u.description {
+        if before_u.name != after_u.name
+            || before_u.description != after_u.description
+            || before_u.prerequisite_unit_ids != after_u.prerequisite_unit_ids
+            || before_u.extra != after_u.extra
+        {
             entries.push(StructuralDiffEntry {
                 kind: DiffKind::Modified,
                 category: "unit".to_string(),
@@ -110,8 +213,10 @@ pub fn diff_sections(before: &Section, after: &Section) -> StructuralDiffReport 
             });
         }
 
-        let b_lessons: BTreeMap<&str, &Lesson> = before_u.lessons.iter().map(|l| (l.id.as_str(), l)).collect();
-        let a_lessons: BTreeMap<&str, &Lesson> = after_u.lessons.iter().map(|l| (l.id.as_str(), l)).collect();
+        let b_lessons: BTreeMap<&str, &Lesson> =
+            before_u.lessons.iter().map(|l| (l.id.as_str(), l)).collect();
+        let a_lessons: BTreeMap<&str, &Lesson> =
+            after_u.lessons.iter().map(|l| (l.id.as_str(), l)).collect();
 
         for (lid, al) in &a_lessons {
             match b_lessons.get(lid) {
@@ -120,7 +225,11 @@ pub fn diff_sections(before: &Section, after: &Section) -> StructuralDiffReport 
                     category: "lesson".to_string(),
                     id: al.id.clone(),
                     label: al.name.clone(),
-                    detail: format!("新增课时 [{}]（{} 题/页）", al.template_type().label(), al.item_count()),
+                    detail: format!(
+                        "新增课时 [{}]（{} 题/页）",
+                        al.template_type().label(),
+                        al.item_count()
+                    ),
                 }),
                 Some(bl) if *bl != *al => {
                     let delta = al.item_count() as isize - bl.item_count() as isize;
@@ -161,6 +270,25 @@ pub fn diff_sections(before: &Section, after: &Section) -> StructuralDiffReport 
         }
     }
 
+    // Compare section-embedded resources present on AI drafts (`words`/`expressions`/`grammarPoints`).
+    diff_embedded_resource_array(before, after, "words", "vocab", "term", &mut entries);
+    diff_embedded_resource_array(
+        before,
+        after,
+        "expressions",
+        "expression",
+        "term",
+        &mut entries,
+    );
+    diff_embedded_resource_array(
+        before,
+        after,
+        "grammarPoints",
+        "grammar",
+        "title",
+        &mut entries,
+    );
+
     StructuralDiffReport { entries }
 }
 
@@ -168,8 +296,10 @@ pub fn diff_sections(before: &Section, after: &Section) -> StructuralDiffReport 
 pub fn diff_bundles(before: &CourseBundle, after: &CourseBundle) -> StructuralDiffReport {
     let mut entries = Vec::new();
 
-    let b_secs: BTreeMap<&str, &Section> = before.sections.iter().map(|s| (s.id.as_str(), s)).collect();
-    let a_secs: BTreeMap<&str, &Section> = after.sections.iter().map(|s| (s.id.as_str(), s)).collect();
+    let b_secs: BTreeMap<&str, &Section> =
+        before.sections.iter().map(|s| (s.id.as_str(), s)).collect();
+    let a_secs: BTreeMap<&str, &Section> =
+        after.sections.iter().map(|s| (s.id.as_str(), s)).collect();
 
     for (sid, asec) in &a_secs {
         match b_secs.get(sid) {
@@ -233,8 +363,16 @@ pub fn diff_bundles(before: &CourseBundle, after: &CourseBundle) -> StructuralDi
     }
 
     // Expressions
-    let b_expr: BTreeMap<&str, _> = before.expressions.iter().map(|e| (e.id.as_str(), e)).collect();
-    let a_expr: BTreeMap<&str, _> = after.expressions.iter().map(|e| (e.id.as_str(), e)).collect();
+    let b_expr: BTreeMap<&str, _> = before
+        .expressions
+        .iter()
+        .map(|e| (e.id.as_str(), e))
+        .collect();
+    let a_expr: BTreeMap<&str, _> = after
+        .expressions
+        .iter()
+        .map(|e| (e.id.as_str(), e))
+        .collect();
     for (id, e) in &a_expr {
         match b_expr.get(id) {
             None => entries.push(StructuralDiffEntry {
@@ -267,8 +405,16 @@ pub fn diff_bundles(before: &CourseBundle, after: &CourseBundle) -> StructuralDi
     }
 
     // Grammar
-    let b_gram: BTreeMap<&str, _> = before.grammar_points.iter().map(|g| (g.id.as_str(), g)).collect();
-    let a_gram: BTreeMap<&str, _> = after.grammar_points.iter().map(|g| (g.id.as_str(), g)).collect();
+    let b_gram: BTreeMap<&str, _> = before
+        .grammar_points
+        .iter()
+        .map(|g| (g.id.as_str(), g))
+        .collect();
+    let a_gram: BTreeMap<&str, _> = after
+        .grammar_points
+        .iter()
+        .map(|g| (g.id.as_str(), g))
+        .collect();
     for (id, g) in &a_gram {
         match b_gram.get(id) {
             None => entries.push(StructuralDiffEntry {

@@ -1,13 +1,17 @@
 //! Finalization & Delivery Dialog:
 //! 1. Full 6-scope content Diff (sections/units/lessons/vocab/expressions/grammar)
-//! 2. Media hard-gate check + one-click Manifest Editor launch
-//! 3. Confirm Finalization (version bump + native validation gate + atomic save + rollback on failure)
-//! 4. App Handoff (builtin course registration in manifest.json + standalone `.turnapack` export)
+//! 2. Pre-finalize & pre-handoff course validation gate
+//! 3. Media hard-gate check + unused manifest entries + one-click Manifest Editor launch
+//! 4. Confirm Finalization (index + expressions version bump + atomic save + rollback on failure)
+//! 5. App Handoff (builtin registration in `manifest.json` + `pubspec.yaml`, or `.turnapack` v1/v2)
 //!
 //! Mirrors `tool/gui/src/widgets/publish_dialog.py` & `application/delivery_service.py`.
 
+use std::path::PathBuf;
+use std::sync::mpsc;
+
 use egui::{RichText, ScrollArea, TextEdit};
-use turna_course_core::{CourseStore, NativeCourseValidator};
+use turna_course_core::{CourseStore, NativeCourseValidator, Problem, ProblemLevel};
 use turna_media::{
     audit_delivery_media_gate, compute_content_diff, deliver_builtin_course, deliver_turnapack,
     finalize_course_with_bump, render_delivery_report_md, ContentDiffSummary, MediaGateReport,
@@ -15,15 +19,32 @@ use turna_media::{
 
 use crate::theme::{BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
 
+#[allow(clippy::large_enum_variant)]
+enum DeliveryBgEvent {
+    Refreshed {
+        diff: ContentDiffSummary,
+        media_report: MediaGateReport,
+        problems: Vec<Problem>,
+        error_count: usize,
+        warning_count: usize,
+    },
+    HandoffDone(Result<String, String>),
+}
+
 pub struct DeliveryDialogState {
     pub open: bool,
     pub diff: ContentDiffSummary,
     pub media_report: MediaGateReport,
+    pub validation_problems: Vec<Problem>,
+    pub validation_errors: usize,
+    pub validation_warnings: usize,
     pub scanned: bool,
+    pub busy: bool,
     pub bump_version: bool,
     pub display_name: String,
     pub pack_license: String,
     pub status_msg: Option<(bool, String)>,
+    rx: Option<mpsc::Receiver<DeliveryBgEvent>>,
 }
 
 impl Default for DeliveryDialogState {
@@ -32,11 +53,16 @@ impl Default for DeliveryDialogState {
             open: false,
             diff: ContentDiffSummary::default(),
             media_report: MediaGateReport::default(),
+            validation_problems: Vec::new(),
+            validation_errors: 0,
+            validation_warnings: 0,
             scanned: false,
+            busy: false,
             bump_version: true,
             display_name: String::new(),
             pack_license: "CC-BY-SA-4.0".to_string(),
             status_msg: None,
+            rx: None,
         }
     }
 }
@@ -49,20 +75,90 @@ pub enum DeliveryDialogAction {
 
 impl DeliveryDialogState {
     pub fn run_check(&mut self, store: &CourseStore) {
-        self.refresh(store);
+        self.refresh_async(store);
     }
 
-    pub fn refresh(&mut self, store: &CourseStore) {
-        let Some(dir) = &store.course_dir else {
+    pub fn refresh_async(&mut self, store: &CourseStore) {
+        let Some(dir) = store.course_dir.clone() else {
             return;
         };
-        let baseline = turna_course_core::load_course(dir).unwrap_or_else(|_| store.bundle.clone());
-        self.diff = compute_content_diff(&baseline, &store.bundle);
-        self.media_report = audit_delivery_media_gate(&store.bundle, dir);
         if self.display_name.is_empty() {
-            self.display_name = store.bundle.index.language.clone();
+            self.display_name = store
+                .bundle
+                .index
+                .extra
+                .get("displayName")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| store.bundle.index.language.clone());
         }
+        let bundle = store.bundle.clone();
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.busy = true;
         self.scanned = true;
+        std::thread::spawn(move || {
+            let baseline = turna_course_core::load_course(&dir).unwrap_or_else(|_| bundle.clone());
+            let diff = compute_content_diff(&baseline, &bundle);
+            let media_report = audit_delivery_media_gate(&bundle, &dir);
+            let validator = NativeCourseValidator;
+            let val_res = validator.validate_bundle(&bundle);
+            let lint_probs = validator.lint_bundle_with_dir(&bundle, Some(dir.as_path()));
+            let mut problems = val_res.problems;
+            problems.extend(lint_probs);
+            let error_count = problems
+                .iter()
+                .filter(|p| p.level == ProblemLevel::Error)
+                .count();
+            let warning_count = problems
+                .iter()
+                .filter(|p| p.level == ProblemLevel::Warning)
+                .count();
+            let _ = tx.send(DeliveryBgEvent::Refreshed {
+                diff,
+                media_report,
+                problems,
+                error_count,
+                warning_count,
+            });
+        });
+    }
+
+    fn poll(&mut self) {
+        let mut clear = false;
+        if let Some(rx) = &self.rx {
+            while let Ok(ev) = rx.try_recv() {
+                match ev {
+                    DeliveryBgEvent::Refreshed {
+                        diff,
+                        media_report,
+                        problems,
+                        error_count,
+                        warning_count,
+                    } => {
+                        self.diff = diff;
+                        self.media_report = media_report;
+                        self.validation_problems = problems;
+                        self.validation_errors = error_count;
+                        self.validation_warnings = warning_count;
+                        self.busy = false;
+                        clear = true;
+                    }
+                    DeliveryBgEvent::HandoffDone(res) => {
+                        self.busy = false;
+                        clear = true;
+                        match res {
+                            Ok(msg) => self.status_msg = Some((true, msg)),
+                            Err(e) => self.status_msg = Some((false, e)),
+                        }
+                    }
+                }
+            }
+        }
+        if clear {
+            self.rx = None;
+        }
     }
 }
 
@@ -71,24 +167,34 @@ pub fn show_delivery_dialog(
     state: &mut DeliveryDialogState,
     store: &mut CourseStore,
 ) -> DeliveryDialogAction {
+    state.poll();
+    if state.busy {
+        ctx.request_repaint();
+    }
     if !state.open {
         return DeliveryDialogAction::None;
     }
     if !state.scanned {
-        state.refresh(store);
+        state.refresh_async(store);
     }
 
     let mut action = DeliveryDialogAction::None;
     let mut open = state.open;
     egui::Window::new("📦 定稿检查、确认与交付 (Finalization & Handoff)")
         .open(&mut open)
-        .default_size([740.0, 580.0])
+        .default_size([780.0, 640.0])
         .resizable(true)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("🔄 重新扫描 Diff 与媒体清单").clicked() {
-                    state.refresh(store);
+                if ui
+                    .add_enabled(
+                        !state.busy,
+                        egui::Button::new("🔄 重新扫描 Diff、校验与媒体清单"),
+                    )
+                    .clicked()
+                {
                     state.status_msg = None;
+                    state.refresh_async(store);
                 }
                 if ui.button("🖼 编辑媒体/音频清单...").clicked() {
                     action = DeliveryDialogAction::OpenManifestEditor;
@@ -106,7 +212,8 @@ pub fn show_delivery_dialog(
                     {
                         match std::fs::write(&path, md) {
                             Ok(()) => {
-                                state.status_msg = Some((true, format!("已导出报告：{}", path.display())));
+                                state.status_msg =
+                                    Some((true, format!("已导出报告：{}", path.display())));
                             }
                             Err(e) => {
                                 state.status_msg = Some((false, format!("导出失败: {e}")));
@@ -114,163 +221,293 @@ pub fn show_delivery_dialog(
                         }
                     }
                 }
+                if state.busy {
+                    ui.spinner();
+                    ui.weak("后台处理中...");
+                }
             });
             if let Some((ok, msg)) = &state.status_msg {
                 ui.colored_label(if *ok { SUCCESS_GREEN } else { DANGER_RED }, msg);
             }
             ui.separator();
 
-            // 1. Full 6-scope content diff
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new("1. 全域内容 Diff（工作副本 vs 磁盘基线）").strong().color(BRAND_TEAL));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("章节变动：{}", state.diff.sections_changed));
-                    ui.separator();
-                    ui.label(format!("单元变动：{}", state.diff.units_changed));
-                    ui.separator();
-                    ui.colored_label(SUCCESS_GREEN, format!("+ 新增课时 {}", state.diff.added_lessons.len()));
-                    ui.colored_label(WARN_AMBER, format!("~ 变更课时 {}", state.diff.changed_lessons.len()));
-                    ui.colored_label(DANGER_RED, format!("- 删除课时 {}", state.diff.removed_lessons.len()));
-                });
-                ui.weak(format!(
-                    "词汇 +{} / -{} / ~{}  |  表达 +{} / -{} / ~{}  |  语法 +{} / -{} / ~{}",
-                    state.diff.vocab_added,
-                    state.diff.vocab_removed,
-                    state.diff.vocab_changed,
-                    state.diff.expressions_added,
-                    state.diff.expressions_removed,
-                    state.diff.expressions_changed,
-                    state.diff.grammar_added,
-                    state.diff.grammar_removed,
-                    state.diff.grammar_changed,
-                ));
-            });
-
-            ui.add_space(6.0);
-
-            // 2. Media hard gate
-            let passed = state.media_report.passed();
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("2. 媒体清单硬门").strong().color(BRAND_TEAL));
-                    if passed {
-                        ui.colored_label(SUCCESS_GREEN, RichText::new("✅ 通过").strong());
-                    } else {
-                        ui.colored_label(
-                            DANGER_RED,
-                            RichText::new(format!(
-                                "❌ 阻断（{} 项未满足要求）",
-                                state.media_report.blocking_issues.len()
-                            ))
-                            .strong(),
+            ScrollArea::vertical()
+                .id_salt("delivery_main_scroll")
+                .show(ui, |ui| {
+                    // 1. Full 6-scope content diff
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.label(
+                            RichText::new("1. 全域内容 Diff（工作副本 vs 磁盘基线）")
+                                .strong()
+                                .color(BRAND_TEAL),
                         );
-                    }
-                    ui.weak(format!(
-                        "（引用图片 {}，音频 {}）",
-                        state.media_report.total_images, state.media_report.total_audios
-                    ));
-                });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "章节 +{} / -{} / ~{}",
+                                state.diff.sections_added,
+                                state.diff.sections_removed,
+                                state.diff.sections_changed
+                            ));
+                            ui.separator();
+                            ui.label(format!(
+                                "单元 +{} / -{} / ~{}",
+                                state.diff.units_added,
+                                state.diff.units_removed,
+                                state.diff.units_changed
+                            ));
+                            ui.separator();
+                            ui.colored_label(
+                                SUCCESS_GREEN,
+                                format!("+ 新增课时 {}", state.diff.added_lessons.len()),
+                            );
+                            ui.colored_label(
+                                WARN_AMBER,
+                                format!("~ 变更课时 {}", state.diff.changed_lessons.len()),
+                            );
+                            ui.colored_label(
+                                DANGER_RED,
+                                format!("- 删除课时 {}", state.diff.removed_lessons.len()),
+                            );
+                        });
+                        ui.weak(format!(
+                            "词汇 +{} / -{} / ~{}  |  表达 +{} / -{} / ~{}  |  语法 +{} / -{} / ~{}",
+                            state.diff.vocab_added,
+                            state.diff.vocab_removed,
+                            state.diff.vocab_changed,
+                            state.diff.expressions_added,
+                            state.diff.expressions_removed,
+                            state.diff.expressions_changed,
+                            state.diff.grammar_added,
+                            state.diff.grammar_removed,
+                            state.diff.grammar_changed,
+                        ));
+                    });
 
-                if !state.media_report.blocking_issues.is_empty() {
-                    ScrollArea::vertical()
-                        .id_salt("delivery_media_issues")
-                        .max_height(130.0)
-                        .show(ui, |ui| {
-                            for iss in &state.media_report.blocking_issues {
-                                ui.horizontal(|ui| {
-                                    ui.colored_label(DANGER_RED, format!("[{}/{}]", iss.kind, iss.reason));
-                                    ui.monospace(&iss.asset);
-                                    ui.label(&iss.detail);
-                                });
+                    ui.add_space(6.0);
+
+                    // 2. Course Validation Gate
+                    let val_ok = state.validation_errors == 0;
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("2. 课程校验门禁").strong().color(BRAND_TEAL));
+                            if val_ok {
+                                ui.colored_label(
+                                    SUCCESS_GREEN,
+                                    RichText::new(format!(
+                                        "✅ 0 错误（{} 条警告）",
+                                        state.validation_warnings
+                                    ))
+                                    .strong(),
+                                );
+                            } else {
+                                ui.colored_label(
+                                    DANGER_RED,
+                                    RichText::new(format!(
+                                        "❌ 阻断：{} 个错误，{} 条警告",
+                                        state.validation_errors, state.validation_warnings
+                                    ))
+                                    .strong(),
+                                );
                             }
                         });
-                }
-            });
-
-            ui.add_space(6.0);
-
-            // 3. Confirm finalization (version bump + validate + atomic save)
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new("3. 确认定稿与版本号 Bump").strong().color(BRAND_TEAL));
-                let cur_ver = store.bundle.index.version;
-                let next_ver = cur_ver.saturating_add(1);
-                ui.horizontal(|ui| {
-                    ui.checkbox(
-                        &mut state.bump_version,
-                        format!("定稿时自动递增 index.json 版本号（v{cur_ver} → v{next_ver}）"),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(passed, egui::Button::new("✅ 确认定稿（校验并原子保存）"))
-                        .on_disabled_hover_text("请先解决上方媒体硬门阻断项")
-                        .clicked()
-                    {
-                        let validator = NativeCourseValidator;
-                        let res = finalize_course_with_bump(store, &validator, state.bump_version);
-                        if res.ok {
-                            state.refresh(store);
-                            state.status_msg = Some((
-                                true,
-                                format!("定稿成功！当前版本 v{}（{}）", store.bundle.index.version, res.message),
-                            ));
-                        } else {
-                            state.status_msg = Some((
-                                false,
-                                format!("定稿失败，版本号与内容已回滚：{}", res.message),
-                            ));
-                        }
-                    }
-                });
-            });
-
-            ui.add_space(6.0);
-
-            // 4. App Handoff (Builtin registration + .turnapack export)
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new("4. 交给 App（内置课登记 / .turnapack 导出）").strong().color(BRAND_TEAL));
-                ui.horizontal(|ui| {
-                    ui.label("展示名:");
-                    ui.add(TextEdit::singleline(&mut state.display_name).desired_width(140.0));
-                    ui.label("许可证:");
-                    ui.add(TextEdit::singleline(&mut state.pack_license).desired_width(140.0));
-                });
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(passed, egui::Button::new("📱 登记为内置课 (assets/courses/manifest.json)"))
-                        .clicked()
-                    {
-                        if let Some(dir) = &store.course_dir {
-                            match deliver_builtin_course(
-                                dir,
-                                &store.bundle.index.language,
-                                &state.display_name,
-                            ) {
-                                Ok(msg) => state.status_msg = Some((true, msg)),
-                                Err(e) => state.status_msg = Some((false, e)),
+                        if !val_ok {
+                            for prob in state
+                                .validation_problems
+                                .iter()
+                                .filter(|p| p.level == ProblemLevel::Error)
+                                .take(8)
+                            {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.colored_label(DANGER_RED, "•");
+                                    ui.monospace(&prob.path);
+                                    ui.label(&prob.message);
+                                });
                             }
                         }
-                    }
-                    if ui
-                        .add_enabled(passed, egui::Button::new("📦 导出 .turnapack 压缩包..."))
-                        .clicked()
-                    {
-                        if let Some(dir) = &store.course_dir {
-                            let fname = format!("{}.turnapack", store.bundle.index.language);
-                            if let Some(out) = rfd::FileDialog::new()
-                                .set_file_name(&fname)
-                                .add_filter("Turna Course Pack", &["turnapack", "zip"])
-                                .save_file()
+                    });
+
+                    ui.add_space(6.0);
+
+                    // 3. Media hard gate
+                    let media_passed = state.media_report.passed();
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("3. 媒体清单硬门").strong().color(BRAND_TEAL));
+                            if media_passed {
+                                ui.colored_label(SUCCESS_GREEN, RichText::new("✅ 通过").strong());
+                            } else {
+                                ui.colored_label(
+                                    DANGER_RED,
+                                    RichText::new(format!(
+                                        "❌ 阻断（{} 项未满足要求）",
+                                        state.media_report.blocking_issues.len()
+                                    ))
+                                    .strong(),
+                                );
+                            }
+                            ui.weak(format!(
+                                "（引用图片 {}，音频 {}）",
+                                state.media_report.total_images, state.media_report.total_audios
+                            ));
+                        });
+
+                        if !state.media_report.blocking_issues.is_empty() {
+                            ScrollArea::vertical()
+                                .id_salt("delivery_media_issues")
+                                .max_height(120.0)
+                                .show(ui, |ui| {
+                                    for iss in &state.media_report.blocking_issues {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.colored_label(
+                                                DANGER_RED,
+                                                format!("[{}/{}]", iss.kind, iss.reason),
+                                            );
+                                            ui.monospace(&iss.asset);
+                                            ui.label(&iss.detail);
+                                        });
+                                    }
+                                });
+                        }
+                        if !state.media_report.unused_manifest_entries.is_empty() {
+                            egui::CollapsingHeader::new(format!(
+                                "未使用清单条目（{} 条，仅提醒不阻断）",
+                                state.media_report.unused_manifest_entries.len()
+                            ))
+                            .id_salt("delivery_unused_manifest")
+                            .show(ui, |ui| {
+                                for u in state.media_report.unused_manifest_entries.iter().take(20) {
+                                    ui.monospace(u);
+                                }
+                            });
+                        }
+                    });
+
+                    ui.add_space(6.0);
+
+                    // 4. Confirm finalization
+                    let gate_passed = media_passed && val_ok && !state.busy;
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.label(
+                            RichText::new("4. 确认定稿与版本号 Bump")
+                                .strong()
+                                .color(BRAND_TEAL),
+                        );
+                        let cur_ver = store.bundle.index.version;
+                        let next_ver = cur_ver.saturating_add(1);
+                        let expr_note = if state.diff.vocab_or_expressions_changed() {
+                            format!(
+                                "，并同步递增 expressionsVersion (v{} → v{})",
+                                store.bundle.expressions_version,
+                                store.bundle.expressions_version.saturating_add(1)
+                            )
+                        } else {
+                            String::new()
+                        };
+                        ui.checkbox(
+                            &mut state.bump_version,
+                            format!("定稿时自动递增 index.json 版本号（v{cur_ver} → v{next_ver}）{expr_note}"),
+                        );
+                        if ui
+                            .add_enabled(
+                                gate_passed,
+                                egui::Button::new("✅ 确认定稿（校验并原子保存）"),
+                            )
+                            .on_disabled_hover_text("请先解决上方课程校验错误或媒体硬门阻断项")
+                            .clicked()
+                        {
+                            let validator = NativeCourseValidator;
+                            let res =
+                                finalize_course_with_bump(store, &validator, state.bump_version);
+                            if res.ok {
+                                state.status_msg = Some((
+                                    true,
+                                    format!(
+                                        "定稿成功！当前版本 v{}（{}）",
+                                        store.bundle.index.version, res.message
+                                    ),
+                                ));
+                                state.refresh_async(store);
+                            } else {
+                                state.status_msg = Some((
+                                    false,
+                                    format!("定稿失败，版本号与内容已回滚：{}", res.message),
+                                ));
+                            }
+                        }
+                    });
+
+                    ui.add_space(6.0);
+
+                    // 5. App Handoff (Builtin registration + .turnapack v1/v2 export)
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.label(
+                            RichText::new("5. 交给 App（内置课登记 / .turnapack v1/v2 导出）")
+                                .strong()
+                                .color(BRAND_TEAL),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("展示名:");
+                            ui.add(
+                                TextEdit::singleline(&mut state.display_name).desired_width(150.0),
+                            );
+                            ui.label("许可证:");
+                            ui.add(
+                                TextEdit::singleline(&mut state.pack_license).desired_width(150.0),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    gate_passed,
+                                    egui::Button::new(
+                                        "📱 登记为内置课 (manifest.json + pubspec.yaml)",
+                                    ),
+                                )
+                                .clicked()
                             {
-                                match deliver_turnapack(&store.bundle, dir, &out, &state.pack_license) {
-                                    Ok(msg) => state.status_msg = Some((true, msg)),
-                                    Err(e) => state.status_msg = Some((false, e)),
+                                if let Some(dir) = store.course_dir.clone() {
+                                    let lang = store.bundle.index.language.clone();
+                                    let name = state.display_name.clone();
+                                    let (tx, rx) = mpsc::channel();
+                                    state.rx = Some(rx);
+                                    state.busy = true;
+                                    std::thread::spawn(move || {
+                                        let res = deliver_builtin_course(&dir, &lang, &name);
+                                        let _ = tx.send(DeliveryBgEvent::HandoffDone(res));
+                                    });
                                 }
                             }
-                        }
-                    }
+                            if ui
+                                .add_enabled(
+                                    gate_passed,
+                                    egui::Button::new("📦 导出 .turnapack 课程包..."),
+                                )
+                                .clicked()
+                            {
+                                if let Some(dir) = store.course_dir.clone() {
+                                    let fname =
+                                        format!("{}.turnapack", store.bundle.index.language);
+                                    if let Some(out) = rfd::FileDialog::new()
+                                        .set_file_name(&fname)
+                                        .add_filter("Turna Course Pack", &["turnapack"])
+                                        .save_file()
+                                    {
+                                        let bundle = store.bundle.clone();
+                                        let lic = state.pack_license.clone();
+                                        let out_path: PathBuf = out;
+                                        let (tx, rx) = mpsc::channel();
+                                        state.rx = Some(rx);
+                                        state.busy = true;
+                                        std::thread::spawn(move || {
+                                            let res = deliver_turnapack(&bundle, &dir, &out_path, &lic);
+                                            let _ = tx.send(DeliveryBgEvent::HandoffDone(res));
+                                        });
+                                    }
+                                }
+                            }
+                        });
+                    });
                 });
-            });
         });
 
     state.open = open;

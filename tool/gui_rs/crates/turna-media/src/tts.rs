@@ -3,17 +3,22 @@
 //! Mirrors `tool/generate_audio.py` & `tool/gui/src/backend/generate_audio_client.py`.
 //! API Key is read ONLY from session memory or `MINIMAX_API_KEY` env var — never written to disk.
 
-use std::fs;
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use thiserror::Error;
-use turna_course_core::{iter_lesson_interactions, CourseBundle};
-
-use crate::delivery::{resolve_asset_on_disk, sounds_lang_dir};
+use turna_course_core::{
+    find_workspace_or_repo_root, is_internal_media_uri, iter_lesson_interactions,
+    language_sound_dir, resolve_course_asset_path, CourseBundle,
+};
 
 pub const DEFAULT_MINIMAX_URL: &str = "https://api.minimax.io/v1/t2a_v2";
+pub const MAX_TTS_TEXT_CHARS: usize = 10_000;
+
 pub const SUPPORTED_MODELS: &[&str] = &[
     "speech-2.8-hd",
     "speech-2.8-turbo",
@@ -51,23 +56,48 @@ pub const TTS_LANGUAGE_BOOSTS: &[&str] = &[
     "Italian",
     "Portuguese",
     "Dutch",
+    "Polish",
+    "Swedish",
+    "Hindi",
+    "Indonesian",
+    "Vietnamese",
+    "Thai",
+    "Ukrainian",
+    "Greek",
+    "Czech",
+    "Romanian",
+    "Finnish",
     "auto",
 ];
 
+/// Valid MiniMax `t2a_v2` `voice_setting.emotion` enum values (no invalid `"neutral"`).
 pub const TTS_EMOTIONS: &[(&str, &str)] = &[
     ("", "（由模型决定）"),
-    ("neutral", "中性 (neutral)"),
-    ("happy", "愉悦 (happy)"),
     ("calm", "平静 (calm)"),
+    ("fluent", "流畅 (fluent)"),
+    ("happy", "愉悦 (happy)"),
     ("sad", "悲伤 (sad)"),
     ("angry", "生气 (angry)"),
+    ("fearful", "紧张 (fearful)"),
+    ("disgusted", "厌恶 (disgusted)"),
     ("surprised", "惊讶 (surprised)"),
+    ("whisper", "低语 (whisper)"),
+];
+
+pub const TTS_NORMALIZATION_MODES: &[(&str, &str)] = &[
+    ("quality", "quality（高质量规范化）"),
+    ("basic", "basic（基础规范化）"),
+    ("", "关闭（不传该字段）"),
 ];
 
 #[derive(Debug, Error)]
 pub enum TtsError {
     #[error("未提供 MiniMax API Key（可在弹窗中填入或设置环境变量 MINIMAX_API_KEY）")]
     MissingApiKey,
+    #[error("MiniMax API URL 非法（仅支持 http:// 或 https://）：{0}")]
+    InvalidUrl(String),
+    #[error("合成文本无效：{0}")]
+    InvalidText(String),
     #[error("网络请求失败: {0}")]
     Network(#[from] reqwest::Error),
     #[error("MiniMax API 返回错误 ({code}): {msg}")]
@@ -89,6 +119,8 @@ pub struct TtsRequestConfig {
     pub emotion: String,
     pub speed: f32,
     pub quality_normalization: bool,
+    /// `"quality"` | `"basic"` | `""` (empty means disabled; overrides `quality_normalization` when set to `"basic"`).
+    pub text_normalization_mode: String,
 }
 
 impl Default for TtsRequestConfig {
@@ -104,20 +136,54 @@ impl Default for TtsRequestConfig {
             emotion: String::new(),
             speed: 0.9,
             quality_normalization: true,
+            text_normalization_mode: "quality".to_string(),
         }
     }
 }
 
-/// Derive MiniMax `language_boost` enum from `index.json` language code (`tr` -> `Turkish`).
+impl TtsRequestConfig {
+    pub fn effective_normalization_mode(&self) -> Option<&str> {
+        let mode = self.text_normalization_mode.trim();
+        if mode == "basic" {
+            Some("basic")
+        } else if mode == "quality" {
+            if self.quality_normalization {
+                Some("quality")
+            } else {
+                None
+            }
+        } else if !mode.is_empty() {
+            Some(mode)
+        } else if self.quality_normalization {
+            Some("quality")
+        } else {
+            None
+        }
+    }
+}
+
+/// Validate API endpoint scheme (`http://` or `https://`).
+pub fn validate_minimax_url(url: &str) -> Result<String, TtsError> {
+    let trimmed = url.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        Ok(trimmed.to_string())
+    } else {
+        Err(TtsError::InvalidUrl(trimmed.to_string()))
+    }
+}
+
+/// Derive MiniMax `language_boost` enum from `index.json` language code (strips region suffix, e.g. `tr-TR` -> `Turkish`).
 pub fn derive_language_boost(language_code: &str, explicit_override: &str) -> String {
     let ov = explicit_override.trim();
     if !ov.is_empty() {
         return ov.to_string();
     }
-    match language_code.trim().to_lowercase().as_str() {
+    let normalized = language_code.trim().to_ascii_lowercase();
+    let base = normalized.split(['-', '_']).next().unwrap_or("");
+    match base {
         "tr" | "turkish" => "Turkish".to_string(),
         "en" | "english" => "English".to_string(),
-        "zh" | "zh-cn" | "chinese" => "Chinese".to_string(),
+        "zh" | "chinese" => "Chinese".to_string(),
         "es" | "spanish" => "Spanish".to_string(),
         "fr" | "french" => "French".to_string(),
         "de" | "german" => "German".to_string(),
@@ -125,6 +191,24 @@ pub fn derive_language_boost(language_code: &str, explicit_override: &str) -> St
         "ru" | "russian" => "Russian".to_string(),
         "ja" | "japanese" => "Japanese".to_string(),
         "ko" | "korean" => "Korean".to_string(),
+        "it" | "italian" => "Italian".to_string(),
+        "pt" | "portuguese" => "Portuguese".to_string(),
+        "nl" | "dutch" => "Dutch".to_string(),
+        "pl" | "polish" => "Polish".to_string(),
+        "sv" | "swedish" => "Swedish".to_string(),
+        "hi" | "hindi" => "Hindi".to_string(),
+        "id" | "indonesian" => "Indonesian".to_string(),
+        "vi" | "vietnamese" => "Vietnamese".to_string(),
+        "th" | "thai" => "Thai".to_string(),
+        "uk" | "ukrainian" => "Ukrainian".to_string(),
+        "el" | "greek" => "Greek".to_string(),
+        "cs" | "czech" => "Czech".to_string(),
+        "ro" | "romanian" => "Romanian".to_string(),
+        "fi" | "finnish" => "Finnish".to_string(),
+        "hu" | "hungarian" => "Hungarian".to_string(),
+        "he" | "hebrew" => "Hebrew".to_string(),
+        "fa" | "persian" => "Persian".to_string(),
+        "ms" | "malay" => "Malay".to_string(),
         _ => "auto".to_string(),
     }
 }
@@ -138,82 +222,114 @@ pub struct ListeningAudioTask {
     pub exists_on_disk: bool,
 }
 
-/// Scan the course for all listening phases & `listenAndPick` items that have text + audioAsset.
+fn is_skippable_tts_asset(asset: &str, tts_ids: &BTreeSet<String>) -> bool {
+    let trimmed = asset.trim();
+    if trimmed.is_empty()
+        || is_internal_media_uri(trimmed)
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+    {
+        return true;
+    }
+    if !trimmed.contains('/') && !trimmed.contains('\\') {
+        let stem = trimmed.strip_suffix(".mp3").unwrap_or(trimmed);
+        if tts_ids.contains(trimmed) || tts_ids.contains(stem) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Compute the target MP3 output path:
+/// - `media/...` writes under `course_dir`
+/// - bare asset IDs write under `<repo_root>/assets/sounds/<lang_dir>/listening/<stem>.mp3`
+/// - other relative paths write under `repo_root`
+pub fn output_path_for_audio(
+    course_dir: &Path,
+    repo_root: &Path,
+    lang_dir: &str,
+    asset_ref: &str,
+) -> PathBuf {
+    let norm = asset_ref.trim().replace('\\', "/");
+    if norm.starts_with("media/") {
+        course_dir.join(norm)
+    } else if !norm.contains('/') {
+        let stem = norm.strip_suffix(".mp3").unwrap_or(&norm);
+        repo_root.join(format!("assets/sounds/{lang_dir}/listening/{stem}.mp3"))
+    } else {
+        repo_root.join(norm)
+    }
+}
+
+/// Scan the course for all listening phases & listening items (`listenAndPick`, `typeTheWord`,
+/// `listenOnly`) that have text + audioAsset, skipping internal URIs & vocab/expression TTS IDs
+/// and deduplicating by `asset_ref`.
 pub fn collect_listening_tts_targets(
     bundle: &CourseBundle,
     course_dir: &Path,
 ) -> Vec<ListeningAudioTask> {
     let mut tasks = Vec::new();
-    let repo_root = course_dir
-        .ancestors()
-        .find(|a| a.join("pubspec.yaml").is_file() || a.join("assets").is_dir())
-        .unwrap_or(course_dir);
-    let lang_dir = sounds_lang_dir(&bundle.index.language);
+    let mut seen_assets = BTreeSet::new();
+    let repo_root = find_workspace_or_repo_root(course_dir).unwrap_or_else(|| course_dir.to_path_buf());
+    let lang_dir = language_sound_dir(&bundle.index.language);
+
+    let mut tts_ids = BTreeSet::new();
+    for w in &bundle.vocab {
+        if !w.id.trim().is_empty() {
+            tts_ids.insert(w.id.trim().to_string());
+        }
+    }
+    for e in &bundle.expressions {
+        if !e.id.trim().is_empty() {
+            tts_ids.insert(e.id.trim().to_string());
+        }
+    }
+
+    let mut push_task = |lesson_id: &str, audio: &str, text: &str| {
+        let audio = audio.trim();
+        let text = text.trim();
+        if text.is_empty() || is_skippable_tts_asset(audio, &tts_ids) {
+            return;
+        }
+        let norm_key = audio.replace('\\', "/");
+        if !seen_assets.insert(norm_key) {
+            return;
+        }
+        let exists = resolve_course_asset_path(course_dir, &bundle.index.language, audio).is_some();
+        let out = output_path_for_audio(course_dir, &repo_root, &lang_dir, audio);
+        tasks.push(ListeningAudioTask {
+            lesson_id: lesson_id.to_string(),
+            asset_ref: audio.to_string(),
+            text: text.to_string(),
+            output_path: out,
+            exists_on_disk: exists,
+        });
+    };
 
     for s in &bundle.sections {
         for u in &s.units {
             for l in &u.lessons {
                 if let Some(phases) = l.content.get("listeningPhases").and_then(Value::as_array) {
                     for ph in phases {
-                        let audio = ph
-                            .get("audioAsset")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim();
-                        let text = ph
-                            .get("transcript")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim();
-                        if !audio.is_empty() && !text.is_empty() {
-                            let exists = resolve_asset_on_disk(
-                                course_dir,
-                                &bundle.index.language,
-                                audio,
-                                true,
-                            )
-                            .is_some();
-                            let out = output_path_for_audio(repo_root, &lang_dir, audio);
-                            tasks.push(ListeningAudioTask {
-                                lesson_id: l.id.clone(),
-                                asset_ref: audio.to_string(),
-                                text: text.to_string(),
-                                output_path: out,
-                                exists_on_disk: exists,
-                            });
-                        }
+                        let audio = ph.get("audioAsset").and_then(Value::as_str).unwrap_or("");
+                        let text = ph.get("transcript").and_then(Value::as_str).unwrap_or("");
+                        push_task(&l.id, audio, text);
                     }
                 }
                 for item in iter_lesson_interactions(l) {
-                    if item.get("runtimeType").and_then(Value::as_str) == Some("listenAndPick") {
+                    let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+                    if matches!(rt, "listenAndPick" | "typeTheWord" | "listenOnly") {
                         let audio = item
                             .get("audioAsset")
                             .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim();
+                            .unwrap_or("");
                         let text = item
                             .get("transcript")
                             .or_else(|| item.get("targetText"))
+                            .or_else(|| item.get("expectedAnswer"))
                             .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim();
-                        if !audio.is_empty() && !text.is_empty() {
-                            let exists = resolve_asset_on_disk(
-                                course_dir,
-                                &bundle.index.language,
-                                audio,
-                                true,
-                            )
-                            .is_some();
-                            let out = output_path_for_audio(repo_root, &lang_dir, audio);
-                            tasks.push(ListeningAudioTask {
-                                lesson_id: l.id.clone(),
-                                asset_ref: audio.to_string(),
-                                text: text.to_string(),
-                                output_path: out,
-                                exists_on_disk: exists,
-                            });
-                        }
+                            .unwrap_or("");
+                        push_task(&l.id, audio, text);
                     }
                 }
             }
@@ -222,14 +338,87 @@ pub fn collect_listening_tts_targets(
     tasks
 }
 
-fn output_path_for_audio(repo_root: &Path, lang_dir: &str, asset_ref: &str) -> PathBuf {
-    let norm = asset_ref.replace('\\', "/");
-    if !norm.contains('/') {
-        let stem = norm.strip_suffix(".mp3").unwrap_or(&norm);
-        repo_root.join(format!("assets/sounds/{lang_dir}/listening/{stem}.mp3"))
-    } else {
-        repo_root.join(norm)
+/// Build the MiniMax `t2a_v2` JSON request body (pure & unit-testable).
+pub fn build_minimax_request_body(
+    cfg: &TtsRequestConfig,
+    course_language: &str,
+    text: &str,
+) -> Result<Value, TtsError> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(TtsError::InvalidText("合成文本不能为空".to_string()));
     }
+    let char_count = trimmed.chars().count();
+    if char_count > MAX_TTS_TEXT_CHARS {
+        return Err(TtsError::InvalidText(format!(
+            "文本长度 {char_count} 超过 MiniMax 上限 {MAX_TTS_TEXT_CHARS} 字符"
+        )));
+    }
+
+    let boost = derive_language_boost(course_language, &cfg.language_boost);
+    let mut voice_setting = json!({
+        "voice_id": cfg.voice_id.trim(),
+        "speed": cfg.speed,
+        "vol": 1.0,
+        "pitch": 0,
+    });
+    let em = cfg.emotion.trim();
+    if !em.is_empty() && em != "neutral" {
+        voice_setting["emotion"] = Value::String(em.to_string());
+    }
+
+    let mut body = json!({
+        "model": cfg.model.trim(),
+        "text": trimmed,
+        "stream": false,
+        "output_format": "hex",
+        "language_boost": boost,
+        "voice_setting": voice_setting,
+        "audio_setting": {
+            "sample_rate": 32000,
+            "bitrate": 128000,
+            "format": "mp3",
+            "channel": 1,
+        }
+    });
+
+    if let Some(norm_mode) = cfg.effective_normalization_mode() {
+        if matches!(
+            cfg.model.trim(),
+            "speech-2.8-hd" | "speech-2.8-turbo" | "speech-2.6-hd" | "speech-2.6-turbo"
+        ) {
+            body["text_normalization_mode"] = Value::String(norm_mode.to_string());
+        }
+    }
+    Ok(body)
+}
+
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_file_name(format!(
+        ".{}.{}.tmp",
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("audio"),
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut f = File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Synthesize a single MP3 via MiniMax `t2a_v2` and write atomically to `output_path`.
@@ -248,55 +437,33 @@ pub async fn synthesize_minimax_mp3(
         return Err(TtsError::MissingApiKey);
     }
 
-    let boost = derive_language_boost(course_language, &cfg.language_boost);
-    let mut url = cfg.api_url.trim().to_string();
-    if !cfg.group_id.trim().is_empty() && !url.contains("GroupId=") {
-        let sep = if url.contains('?') { '&' } else { '?' };
-        url = format!("{url}{sep}GroupId={}", cfg.group_id.trim());
-    }
-
-    let mut voice_setting = json!({
-        "voice_id": cfg.voice_id,
-        "speed": cfg.speed,
-        "vol": 1.0,
-        "pitch": 0,
-    });
-    if !cfg.emotion.trim().is_empty() {
-        voice_setting["emotion"] = Value::String(cfg.emotion.trim().to_string());
-    }
-
-    let mut body = json!({
-        "model": cfg.model,
-        "text": text,
-        "stream": false,
-        "language_boost": boost,
-        "voice_setting": voice_setting,
-        "audio_setting": {
-            "sample_rate": 32000,
-            "bitrate": 128000,
-            "format": "mp3",
-            "channel": 1,
-        }
-    });
-    if cfg.quality_normalization
-        && matches!(
-            cfg.model.as_str(),
-            "speech-2.8-hd" | "speech-2.8-turbo" | "speech-2.6-hd" | "speech-2.6-turbo"
-        )
-    {
-        body["text_normalization_mode"] = Value::String("quality".to_string());
-    }
+    let url = validate_minimax_url(&cfg.api_url)?;
+    let body = build_minimax_request_body(cfg, course_language, text)?;
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(90))
         .build()?;
-    let resp = client
-        .post(&url)
-        .bearer_auth(&key)
-        .json(&body)
-        .send()
-        .await?;
-    let val: Value = resp.json().await?;
+    let mut req = client.post(&url).bearer_auth(&key).json(&body);
+    let gid = cfg.group_id.trim();
+    if !gid.is_empty() {
+        req = req.header("MiniMax-Group-Id", gid);
+    }
+
+    let resp = req.send().await?;
+    let http_status = resp.status();
+    let resp_text = resp.text().await?;
+    if !http_status.is_success() {
+        let snippet: String = resp_text.chars().take(400).collect();
+        return Err(TtsError::Api {
+            code: http_status.as_u16() as i64,
+            msg: format!("HTTP {}: {}", http_status.as_u16(), snippet.trim()),
+        });
+    }
+
+    let val: Value = serde_json::from_str(&resp_text).map_err(|e| TtsError::Api {
+        code: -1,
+        msg: format!("响应不是有效 JSON: {e}"),
+    })?;
 
     let status_code = val
         .pointer("/base_resp/status_code")
@@ -316,16 +483,14 @@ pub async fn synthesize_minimax_mp3(
 
     let raw_audio = val
         .pointer("/data/audio")
+        .or_else(|| val.pointer("/audio"))
         .and_then(Value::as_str)
         .ok_or_else(|| TtsError::Api {
             code: -1,
-            msg: "响应缺少 data.audio 字段".to_string(),
+            msg: "响应缺少 data.audio / audio 字段".to_string(),
         })?;
     let bytes = decode_audio_hex_or_base64(raw_audio)?;
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(output_path, &bytes)?;
+    write_bytes_atomic(output_path, &bytes)?;
     Ok(bytes.len())
 }
 

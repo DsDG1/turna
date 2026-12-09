@@ -1,6 +1,8 @@
-//! Threaded team memo board compatible with Python GUI's `.collaboration_memo.json`
-//! (`{"messages": [{"id", "user", "content", "created_at", "parent_id"}]}`), with automatic
-//! fallback migration from legacy `memos.json`.
+//! Threaded team memo board 100% interoperable with Python GUI's `.collaboration_memo.json`:
+//! `{"messages": [{"id", "parent_id": "", "time": "YYYY-MM-DD HH:MM:SS", "user", "ip", "text", "edited_at"}]}`.
+//!
+//! Also accepts legacy read aliases (`content`, `created_at`, `author`, `null` `parent_id`)
+//! and fallback migration from `memos.json`.
 //!
 //! Mirrors `tool/gui/src/dialogs/git_library/memo.py`.
 
@@ -8,23 +10,45 @@ use std::fs;
 use std::path::Path;
 
 use chrono::Local;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use turna_course_core::write_json_atomic;
 use uuid::Uuid;
 
+use crate::lan_http::get_local_ips;
 use crate::repo::{GitError, GitRepo};
 
 pub const MEMO_FILENAME: &str = ".collaboration_memo.json";
 const LEGACY_MEMO_FILENAME: &str = "memos.json";
 
+fn deserialize_nullable_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MemoEntry {
     pub id: String,
-    #[serde(rename = "user", alias = "author")]
-    pub author: String,
-    pub content: String,
+    #[serde(default, deserialize_with = "deserialize_nullable_string")]
+    pub parent_id: String,
+    #[serde(rename = "time", alias = "created_at", default)]
     pub created_at: String,
+    #[serde(rename = "user", alias = "author", default)]
+    pub author: String,
+    #[serde(default, deserialize_with = "deserialize_nullable_string")]
+    pub ip: String,
+    #[serde(rename = "text", alias = "content", default)]
+    pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_id: Option<String>,
+    pub edited_at: Option<String>,
+}
+
+impl MemoEntry {
+    pub fn parent_id_opt(&self) -> Option<&str> {
+        let p = self.parent_id.trim();
+        (!p.is_empty()).then_some(p)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -63,9 +87,8 @@ pub fn save_memos(repo_dir: &Path, memos: &[MemoEntry]) -> Result<(), GitError> 
     let env = MemoFileEnvelope {
         messages: memos.to_vec(),
     };
-    let text = serde_json::to_string_pretty(&env)?;
-    fs::write(path, format!("{text}\n"))?;
-    Ok(())
+    write_json_atomic(&path, &env)
+        .map_err(|e| GitError::InvalidInput(format!("写入 {MEMO_FILENAME} 失败: {e}")))
 }
 
 pub fn add_memo(
@@ -75,19 +98,25 @@ pub fn add_memo(
     parent_id: Option<String>,
 ) -> Result<MemoEntry, GitError> {
     let mut memos = load_memos(repo_dir);
+    let ip = get_local_ips()
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "未知".to_string());
     let entry = MemoEntry {
-        id: format!("m-{}", &Uuid::new_v4().simple().to_string()[..8]),
-        author: author.to_string(),
+        id: Uuid::new_v4().simple().to_string()[..12].to_string(),
+        parent_id: parent_id.unwrap_or_default().trim().to_string(),
+        created_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        author: author.trim().to_string(),
+        ip,
         content: content.trim().to_string(),
-        created_at: Local::now().format("%Y-%m-%d %H:%M").to_string(),
-        parent_id,
+        edited_at: None,
     };
     memos.push(entry.clone());
     save_memos(repo_dir, &memos)?;
     Ok(entry)
 }
 
-/// Edit a memo's content only if `actor == entry.author`.
+/// Edit a memo's content only if `actor == entry.author`, recording `edited_at`.
 pub fn edit_memo_authorized(
     repo_dir: &Path,
     memo_id: &str,
@@ -102,11 +131,12 @@ pub fn edit_memo_authorized(
         return Ok(false);
     }
     target.content = new_content.trim().to_string();
+    target.edited_at = Some(Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
     save_memos(repo_dir, &memos)?;
     Ok(true)
 }
 
-/// Delete a memo (and its child replies) only if `actor == entry.author`.
+/// Delete a memo (and all descendant replies) only if `actor == entry.author`.
 pub fn delete_memo_authorized(
     repo_dir: &Path,
     memo_id: &str,
@@ -119,49 +149,73 @@ pub fn delete_memo_authorized(
     if target.author != actor {
         return Ok(false);
     }
-    memos.retain(|m| m.id != memo_id && m.parent_id.as_deref() != Some(memo_id));
+    let mut to_remove = std::collections::HashSet::new();
+    to_remove.insert(memo_id.to_string());
+    loop {
+        let mut added = false;
+        for m in &memos {
+            if !m.parent_id.is_empty()
+                && to_remove.contains(&m.parent_id)
+                && to_remove.insert(m.id.clone())
+            {
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    memos.retain(|m| !to_remove.contains(&m.id));
     save_memos(repo_dir, &memos)?;
     Ok(true)
 }
 
-/// Sync memo board with remote: `pull --rebase` -> write memo -> `commit_and_push`.
+/// Sync memo board with remote: `pull --rebase` (if origin configured) -> write memo ->
+/// stage/commit/push ONLY `.collaboration_memo.json`, propagating remote sync errors.
 pub fn post_memo_and_sync(
     repo: &GitRepo,
     author: &str,
     content: &str,
     parent_id: Option<String>,
 ) -> Result<MemoEntry, GitError> {
-    let _ = repo.run(&["pull", "--rebase"]);
+    if repo.remote_origin_url().is_some() {
+        repo.pull_rebase()?;
+    }
     let entry = add_memo(&repo.dir, author, content, parent_id)?;
-    let _ = repo.commit_and_push(&format!("memo: {author}"));
+    let snippet: String = entry.content.chars().take(20).collect();
+    repo.commit_and_push_file(MEMO_FILENAME, &format!("留言: {snippet}"))?;
     Ok(entry)
 }
 
-/// Edit memo & sync to remote.
+/// Edit memo & sync ONLY `.collaboration_memo.json` to remote.
 pub fn edit_memo_and_sync(
     repo: &GitRepo,
     memo_id: &str,
     actor: &str,
     new_content: &str,
 ) -> Result<bool, GitError> {
-    let _ = repo.run(&["pull", "--rebase"]);
+    if repo.remote_origin_url().is_some() {
+        repo.pull_rebase()?;
+    }
     let ok = edit_memo_authorized(&repo.dir, memo_id, actor, new_content)?;
     if ok {
-        let _ = repo.commit_and_push(&format!("memo edit: {actor}"));
+        repo.commit_and_push_file(MEMO_FILENAME, &format!("编辑留言: {actor}"))?;
     }
     Ok(ok)
 }
 
-/// Delete memo & sync to remote.
+/// Delete memo & sync ONLY `.collaboration_memo.json` to remote.
 pub fn delete_memo_and_sync(
     repo: &GitRepo,
     memo_id: &str,
     actor: &str,
 ) -> Result<bool, GitError> {
-    let _ = repo.run(&["pull", "--rebase"]);
+    if repo.remote_origin_url().is_some() {
+        repo.pull_rebase()?;
+    }
     let ok = delete_memo_authorized(&repo.dir, memo_id, actor)?;
     if ok {
-        let _ = repo.commit_and_push(&format!("memo delete: {actor}"));
+        repo.commit_and_push_file(MEMO_FILENAME, &format!("删除留言: {actor}"))?;
     }
     Ok(ok)
 }

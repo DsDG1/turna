@@ -1,26 +1,34 @@
-//! Whole-course planning with deterministic IDs, syllabus heuristic import,
-//! validation warnings, and persistent plan store (`tool/var/course_plans/<plan_id>/`).
+//! Whole-course planning with deterministic IDs, PDF/DOCX/MD/TXT syllabus heuristic + LLM brief
+//! import, existing course resource injection, token budget tracking, validation warnings,
+//! and atomic persistent plan store (`tool/var/course_plans/<plan_id>/`).
 //!
 //! Mirrors `tool/gui/src/backend/ai/course_plan.py` & `course_plan_store.py`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use turna_course_core::{find_workspace_or_repo_root, write_json_atomic, CourseBundle};
 
-use crate::config::AiError;
+use crate::client::AiClient;
+use crate::config::{AiConfig, AiError, ChatMessage};
 use crate::textbook::{slugify, split_chapters_auto};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CoursePlanParams {
     pub title: String,
     pub target_lang: String,
     pub source_lang: String,
+    pub level_from: String,
+    pub level_to: String,
     pub cefr_range: String,
     pub section_count: usize,
     pub lessons_per_section: usize,
+    pub lessons_per_unit: usize,
     pub new_word_budget: usize,
     pub can_do: String,
     pub constraints: String,
@@ -33,13 +41,36 @@ impl Default for CoursePlanParams {
             title: "新土耳其语 A1 规划".to_string(),
             target_lang: "tr".to_string(),
             source_lang: "Chinese".to_string(),
+            level_from: "A1".to_string(),
+            level_to: "A2".to_string(),
             cefr_range: "A1-A2".to_string(),
             section_count: 6,
             lessons_per_section: 4,
+            lessons_per_unit: 3,
             new_word_budget: 180,
             can_do: String::new(),
             constraints: String::new(),
             token_budget: 0,
+        }
+    }
+}
+
+impl CoursePlanParams {
+    pub fn effective_cefr_range(&self) -> String {
+        if !self.level_from.trim().is_empty() && !self.level_to.trim().is_empty() {
+            if self.level_from.trim().eq_ignore_ascii_case(self.level_to.trim()) {
+                self.level_from.trim().to_uppercase()
+            } else {
+                format!(
+                    "{}-{}",
+                    self.level_from.trim().to_uppercase(),
+                    self.level_to.trim().to_uppercase()
+                )
+            }
+        } else if !self.cefr_range.trim().is_empty() {
+            self.cefr_range.trim().to_string()
+        } else {
+            "A1-A2".to_string()
         }
     }
 }
@@ -51,6 +82,7 @@ pub struct PlannedWord {
     pub translation: String,
     #[serde(default)]
     pub pos: String,
+    #[serde(default)]
     pub introduced_in_section: String,
 }
 
@@ -75,6 +107,29 @@ pub struct CoursePlan {
     pub global_vocab: Vec<PlannedWord>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub usage_total_tokens: u64,
+    #[serde(default)]
+    pub syllabus_brief: String,
+}
+
+/// Resolve the default Course Plan storage root (`<repo>/tool/var/course_plans` when in Turna repo).
+pub fn default_course_plans_root(course_dir: Option<&Path>, fallback_root: PathBuf) -> PathBuf {
+    if let Some(dir) = course_dir {
+        if let Some(repo) = find_workspace_or_repo_root(dir) {
+            if repo.join("tool").is_dir() {
+                return repo.join("tool").join("var").join("course_plans");
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors() {
+            if anc.join("pubspec.yaml").is_file() && anc.join("tool").is_dir() {
+                return anc.join("tool").join("var").join("course_plans");
+            }
+        }
+    }
+    fallback_root
 }
 
 /// Parse a syllabus document locally (heuristic) to prefill `CoursePlanParams` and initial sections.
@@ -136,27 +191,72 @@ pub fn parse_syllabus_heuristic(text: &str, base: &CoursePlanParams) -> CoursePl
         sections,
         global_vocab: Vec::new(),
         warnings: Vec::new(),
+        usage_total_tokens: 0,
+        syllabus_brief: String::new(),
     };
     plan.warnings = validate_course_plan(&plan);
     plan
 }
 
-/// Assign deterministic IDs (`sec-01`, `w-<slug>-001`) to sections & words.
+/// Use LLM to distill a structured syllabus brief from raw PDF/DOCX/MD/TXT teaching outline.
+pub async fn ai_extract_syllabus_brief(
+    client: &AiClient,
+    cfg: &AiConfig,
+    raw_text: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, AiError> {
+    let excerpt: String = raw_text.chars().take(8000).collect();
+    let prompt = format!(
+        "请阅读以下教学大纲/教材目录，用 200 字以内提炼结构化课程摘要（包含：目标 CEFR 范围、主要交际主题顺序、建议章节数与核心语法主线）：\n\n{excerpt}"
+    );
+    client
+        .chat_stream(
+            cfg,
+            crate::config::ModelRole::Chat,
+            &[ChatMessage::user(prompt)],
+            cancel,
+            |_| {},
+        )
+        .await
+}
+
+/// Assign deterministic IDs (`sec-01`, `w-<slug>-001`) to sections & words, AND populate
+/// `introduced_in_section` accurately from each section's `new_word_ids`.
 pub fn assign_deterministic_plan_ids(plan: &mut CoursePlan) {
     let mut old_to_new_sec: HashMap<String, String> = HashMap::new();
     for (idx, sec) in plan.sections.iter_mut().enumerate() {
         let new_id = format!("sec-{:02}", idx + 1);
-        old_to_new_sec.insert(sec.id.clone(), new_id.clone());
+        if !sec.id.is_empty() {
+            old_to_new_sec.insert(sec.id.clone(), new_id.clone());
+        }
         sec.id = new_id;
+    }
+
+    // Infer each word's introducing section from `sections[i].new_word_ids` BEFORE remapping word IDs
+    let mut first_intro_by_old_wid: HashMap<String, String> = HashMap::new();
+    for sec in &plan.sections {
+        for wid in &sec.new_word_ids {
+            first_intro_by_old_wid
+                .entry(wid.clone())
+                .or_insert_with(|| sec.id.clone());
+        }
     }
 
     let mut old_to_new_word: HashMap<String, String> = HashMap::new();
     for (idx, w) in plan.global_vocab.iter_mut().enumerate() {
+        let old_wid = w.id.clone();
         let new_id = format!("w-{}-{:03}", slugify(&w.term), idx + 1);
-        old_to_new_word.insert(w.id.clone(), new_id.clone());
+        old_to_new_word.insert(old_wid.clone(), new_id.clone());
         w.id = new_id;
-        if let Some(mapped) = old_to_new_sec.get(&w.introduced_in_section) {
+
+        if let Some(inferred) = first_intro_by_old_wid.get(&old_wid) {
+            w.introduced_in_section = inferred.clone();
+        } else if let Some(mapped) = old_to_new_sec.get(&w.introduced_in_section) {
             w.introduced_in_section = mapped.clone();
+        } else if w.introduced_in_section.trim().is_empty() {
+            if let Some(first_sec) = plan.sections.first() {
+                w.introduced_in_section = first_sec.id.clone();
+            }
         }
     }
 
@@ -254,11 +354,8 @@ impl CoursePlanStore {
         let dir = self.root.join(&plan.id);
         fs::create_dir_all(dir.join("drafts"))?;
         let path = dir.join("plan.json");
-        let tmp = dir.join("plan.json.tmp");
-        let text =
-            serde_json::to_string_pretty(plan).map_err(|e| AiError::Json(e.to_string()))?;
-        fs::write(&tmp, format!("{text}\n"))?;
-        fs::rename(&tmp, &path)?;
+        write_json_atomic(&path, plan)
+            .map_err(|e| AiError::Io(std::io::Error::other(e.to_string())))?;
         Ok(path)
     }
 
@@ -271,9 +368,8 @@ impl CoursePlanStore {
         let dir = self.root.join(plan_id).join("drafts");
         fs::create_dir_all(&dir)?;
         let path = dir.join(format!("{section_id}.json"));
-        let text =
-            serde_json::to_string_pretty(draft).map_err(|e| AiError::Json(e.to_string()))?;
-        fs::write(&path, format!("{text}\n"))?;
+        write_json_atomic(&path, draft)
+            .map_err(|e| AiError::Io(std::io::Error::other(e.to_string())))?;
         Ok(path)
     }
 
@@ -313,18 +409,53 @@ impl CoursePlanStore {
     }
 }
 
-/// Generate a complete `CoursePlan` via LLM (including `can_do`, `global_vocab`,
-/// `new_word_ids`, and spiral `review_word_ids`), then run `assign_deterministic_plan_ids`
-/// and `validate_course_plan`.
+/// Generate a complete `CoursePlan` via LLM without existing course context.
 pub async fn ai_generate_course_plan(
-    client: &crate::client::AiClient,
-    cfg: &crate::config::AiConfig,
+    client: &AiClient,
+    cfg: &AiConfig,
     params: CoursePlanParams,
     syllabus_hint: &str,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<CoursePlan, AiError> {
+    ai_generate_course_plan_with_context(client, cfg, params, syllabus_hint, None, cancel).await
+}
+
+/// Generate a complete `CoursePlan` via LLM (injecting existing course vocabulary to avoid
+/// duplication, retrying once if outline returns empty sections, populating `introduced_in_section`,
+/// and running deterministic ID assignment + validation).
+pub async fn ai_generate_course_plan_with_context(
+    client: &AiClient,
+    cfg: &AiConfig,
+    mut params: CoursePlanParams,
+    syllabus_hint: &str,
+    existing_course: Option<&CourseBundle>,
+    cancel: Option<&AtomicBool>,
+) -> Result<CoursePlan, AiError> {
+    let before_tokens = client.usage.snapshot().total_tokens;
+    let cefr = params.effective_cefr_range();
+    params.cefr_range = cefr.clone();
+
+    let existing_vocab_note = existing_course
+        .map(|b| {
+            let terms: Vec<String> = b
+                .vocab
+                .iter()
+                .take(80)
+                .map(|w| format!("{}({})", w.term, w.translation))
+                .collect();
+            if terms.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\n当前课程已有词汇（请复用或衔接，避免同义重复造词）：{}\n",
+                    terms.join("、")
+                )
+            }
+        })
+        .unwrap_or_default();
+
     let sys = format!(
-        "你是 Turna 整门课程架构师。请为语言 `{}`（母语讲解：`{}`，CEFR：`{}`）设计一份完整的整门课程规划 JSON。\
+        "你是 Turna 整门课程架构师。请为语言 `{}`（母语讲解：`{}`，CEFR：`{cefr}`）设计一份完整的整门课程规划 JSON。\
          输出结构必须是 JSON 对象：\
          {{\"global_vocab\":[{{\"id\":\"w-xxx\",\"term\":\"...\",\"translation\":\"...\",\"pos\":\"noun\"}}],\
          \"sections\":[{{\"title\":\"...\",\"level\":\"A1\",\"can_do\":\"...\",\"lesson_count\":4,\"new_word_ids\":[\"w-xxx\"],\"review_word_ids\":[\"w-yyy\"]}}]}}。\
@@ -334,34 +465,73 @@ pub async fn ai_generate_course_plan(
          3. 所有 word_id 必须来自 global_vocab。",
         params.target_lang,
         params.source_lang,
-        params.cefr_range,
-        params.section_count.clamp(2, 16),
+        params.section_count.clamp(2, 24),
         params.lessons_per_section.clamp(2, 8),
         params.new_word_budget.max(20)
     );
     let user = format!(
-        "课程名称：{}\n总体 Can-Do：{}\n额外约束：{}\n教学纲领/参考：\n{}",
+        "课程名称：{}\n总体 Can-Do：{}\n额外约束：{}\n{}教学纲领/参考：\n{}",
         params.title,
         params.can_do,
         params.constraints,
+        existing_vocab_note,
         if syllabus_hint.trim().is_empty() {
             "（无固定纲领，请按 CEFR 交际场景标准编排）"
         } else {
             syllabus_hint
         }
     );
-    let val = client
+
+    let mut val = client
         .chat_json(
             cfg,
-            &[
-                crate::config::ChatMessage::system(sys),
-                crate::config::ChatMessage::user(user),
-            ],
+            &[ChatMessage::system(&sys), ChatMessage::user(&user)],
             None,
             cancel,
         )
         .await?;
 
+    let mut parsed = parse_course_plan_response(&val, &params);
+    if parsed.1.is_empty() {
+        // Retry once if LLM returned empty sections
+        val = client
+            .chat_json(
+                cfg,
+                &[
+                    ChatMessage::system(format!("{sys}\n上次返回缺少 sections 数组，请务必输出非空 sections！")),
+                    ChatMessage::user(&user),
+                ],
+                None,
+                cancel,
+            )
+            .await?;
+        parsed = parse_course_plan_response(&val, &params);
+    }
+
+    let (global_vocab, sections) = parsed;
+    if sections.is_empty() {
+        return Ok(parse_syllabus_heuristic(syllabus_hint, &params));
+    }
+
+    let after_tokens = client.usage.snapshot().total_tokens;
+    let mut plan = CoursePlan {
+        id: format!("plan-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+        params,
+        sections,
+        global_vocab,
+        warnings: Vec::new(),
+        usage_total_tokens: after_tokens.saturating_sub(before_tokens),
+        syllabus_brief: String::new(),
+    };
+    assign_deterministic_plan_ids(&mut plan);
+    plan.warnings = validate_course_plan(&plan);
+    Ok(plan)
+}
+
+fn parse_course_plan_response(
+    val: &Value,
+    params: &CoursePlanParams,
+) -> (Vec<PlannedWord>, Vec<PlannedSection>) {
     let mut global_vocab = Vec::new();
     if let Some(arr) = val.get("global_vocab").and_then(Value::as_array) {
         for (idx, v) in arr.iter().enumerate() {
@@ -384,7 +554,11 @@ pub async fn ai_generate_course_plan(
                     .unwrap_or("")
                     .to_string(),
                 pos: v.get("pos").and_then(Value::as_str).unwrap_or("").to_string(),
-                introduced_in_section: String::new(),
+                introduced_in_section: v
+                    .get("introduced_in_section")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
             });
         }
     }
@@ -423,12 +597,22 @@ pub async fn ai_generate_course_plan(
             let new_word_ids: Vec<String> = s
                 .get("new_word_ids")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
                 .unwrap_or_default();
             let review_word_ids: Vec<String> = s
                 .get("review_word_ids")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
                 .unwrap_or_default();
             sections.push(PlannedSection {
                 id: String::new(),
@@ -442,19 +626,5 @@ pub async fn ai_generate_course_plan(
             });
         }
     }
-
-    if sections.is_empty() {
-        return Ok(parse_syllabus_heuristic(syllabus_hint, &params));
-    }
-
-    let mut plan = CoursePlan {
-        id: format!("plan-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-        params,
-        sections,
-        global_vocab,
-        warnings: Vec::new(),
-    };
-    assign_deterministic_plan_ids(&mut plan);
-    plan.warnings = validate_course_plan(&plan);
-    Ok(plan)
+    (global_vocab, sections)
 }

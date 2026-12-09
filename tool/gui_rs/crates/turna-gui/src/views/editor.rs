@@ -1,11 +1,14 @@
 //! Node attribute & schema-driven lesson interaction editor + JSON tab.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use egui::{Color32, ComboBox, RichText, ScrollArea, TextEdit, Ui};
 use serde_json::{json, Value};
 use turna_course_core::{
-    CourseStore, FieldKind, InteractionType, Lesson, MediaKind, TemplateType, LESSON_PRESETS,
+    switch_template, CourseBundle, CourseStore, FieldKind, InteractionType, Lesson, MediaKind,
+    TemplateType, LESSON_PRESETS,
 };
 
 use crate::dialogs::pick_course_media_file;
@@ -19,6 +22,7 @@ pub enum EditorExternalAction {
     None,
     RequestAiEdit(SelectedNode),
     OpenNewLessonWizard { section_id: String, unit_id: String },
+    Toast(String, bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,22 +34,33 @@ pub enum LessonTab {
 
 pub struct EditorState {
     pub lesson_tab: LessonTab,
+    pub last_opened_lesson_id: String,
+    pub attr_bar_open_by_kind: HashMap<String, bool>,
+    pub pending_template_switch: Option<(String, TemplateType)>,
     pub add_item_type: InteractionType,
     pub new_lesson_template: TemplateType,
     pub json_draft_lesson_id: String,
     pub json_draft: String,
     pub json_error: Option<String>,
+    /// Debounced Undo coalescing state so typing text does not flood the 100-step undo stack.
+    undo_pending_base: Option<CourseBundle>,
+    undo_last_touch: Option<Instant>,
 }
 
 impl Default for EditorState {
     fn default() -> Self {
         Self {
             lesson_tab: LessonTab::Form,
+            last_opened_lesson_id: String::new(),
+            attr_bar_open_by_kind: HashMap::new(),
+            pending_template_switch: None,
             add_item_type: InteractionType::MultipleChoice,
             new_lesson_template: TemplateType::Intro,
             json_draft_lesson_id: String::new(),
             json_draft: String::new(),
             json_error: None,
+            undo_pending_base: None,
+            undo_last_touch: None,
         }
     }
 }
@@ -97,8 +112,35 @@ pub fn show_editor_panel(
             &mut undo_already_pushed,
         ),
     };
-    if !undo_already_pushed {
-        store.push_undo_if_changed(before);
+    let typing = ui.ctx().wants_keyboard_input();
+    if undo_already_pushed {
+        state.undo_pending_base = None;
+        state.undo_last_touch = None;
+    } else if store.bundle != before {
+        if typing {
+            if state.undo_pending_base.is_none() {
+                state.undo_pending_base = Some(before);
+            }
+            state.undo_last_touch = Some(Instant::now());
+        } else {
+            let base = state.undo_pending_base.take().unwrap_or(before);
+            state.undo_last_touch = None;
+            store.push_undo_if_changed(base);
+        }
+    } else if !typing {
+        // Flush coalesced text-edit undo snapshot on focus loss or >800ms idle
+        if let Some(base) = state.undo_pending_base.take() {
+            state.undo_last_touch = None;
+            store.push_undo_if_changed(base);
+        }
+    } else if state
+        .undo_last_touch
+        .is_some_and(|t| t.elapsed() > Duration::from_millis(800))
+    {
+        if let Some(base) = state.undo_pending_base.take() {
+            state.undo_last_touch = None;
+            store.push_undo_if_changed(base);
+        }
     }
     action
 }
@@ -239,13 +281,12 @@ fn show_unit_editor(
         return ext_action;
     };
 
-    let unit_options: Vec<(String, String)> = store
-        .bundle
-        .sections
+    // Restrict prerequisiteUnitIds to sibling units within the SAME Section
+    let unit_options: Vec<(String, String)> = store.bundle.sections[s_idx]
+        .units
         .iter()
-        .flat_map(|s| s.units.iter().map(move |u| (s, u)))
-        .filter(|(_, u)| u.id != unit_id)
-        .map(|(s, u)| (u.id.clone(), format!("{} / {} ({})", s.name, u.name, u.id)))
+        .filter(|u| u.id != unit_id)
+        .map(|u| (u.id.clone(), format!("{} ({})", u.name, u.id)))
         .collect();
 
     ui.horizontal(|ui| {
@@ -268,10 +309,8 @@ fn show_unit_editor(
     let mut name = store.bundle.sections[s_idx].units[u_idx].name.clone();
     let mut desc = store.bundle.sections[s_idx].units[u_idx].description.clone();
     let mut prereq_units: Vec<String> = store.bundle.sections[s_idx].units[u_idx]
-        .extra
-        .get("prerequisiteUnitIds")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+        .prerequisite_unit_ids
+        .clone()
         .unwrap_or_default();
     let mut changed = false;
 
@@ -314,14 +353,12 @@ fn show_unit_editor(
         let u = &mut store.bundle.sections[s_idx].units[u_idx];
         u.name = name;
         u.description = desc;
-        if prereq_units.is_empty() {
-            u.extra.remove("prerequisiteUnitIds");
+        u.extra.remove("prerequisiteUnitIds");
+        u.prerequisite_unit_ids = if prereq_units.is_empty() {
+            None
         } else {
-            u.extra.insert(
-                "prerequisiteUnitIds".to_string(),
-                Value::Array(prereq_units.into_iter().map(Value::String).collect()),
-            );
-        }
+            Some(prereq_units)
+        };
     }
 
     ui.add_space(12.0);
@@ -416,11 +453,10 @@ fn show_lesson_editor(
         .iter()
         .map(|g| (g.id.clone(), format!("{} ({})", g.title, g.id)))
         .collect();
-    let lesson_prereq_opts: Vec<(String, String)> = store
-        .bundle
-        .sections
+    // Restrict prerequisiteLessonIds to sibling lessons within the SAME Unit
+    let lesson_prereq_opts: Vec<(String, String)> = store.bundle.sections[s_idx].units[u_idx]
+        .lessons
         .iter()
-        .flat_map(|s| s.units.iter().flat_map(|u| u.lessons.iter()))
         .filter(|l| l.id != lesson_id)
         .map(|l| (l.id.clone(), format!("{} ({})", l.name, l.id)))
         .collect();
@@ -428,6 +464,20 @@ fn show_lesson_editor(
     let lesson_name = store.bundle.sections[s_idx].units[u_idx].lessons[l_idx].name.clone();
     let tpl = store.bundle.sections[s_idx].units[u_idx].lessons[l_idx].template_type();
     let [r, g, b] = tpl.badge_rgb();
+
+    // Auto-select Blueprint tab when opening a functional template lesson
+    if state.last_opened_lesson_id != lesson_id {
+        state.last_opened_lesson_id = lesson_id.to_string();
+        if matches!(
+            tpl,
+            TemplateType::Listening
+                | TemplateType::Reading
+                | TemplateType::Dialogue
+                | TemplateType::Guide
+        ) {
+            state.lesson_tab = LessonTab::Blueprint;
+        }
+    }
 
     ui.horizontal(|ui| {
         pill_badge(ui, tpl.label(), Color32::from_rgb(r, g, b), Color32::WHITE);
@@ -469,20 +519,83 @@ fn show_lesson_editor(
     });
     ui.separator();
 
+    // Template switch confirmation bar (calls `switch_template()` to migrate content safely)
+    if let Some((ref target_lid, new_tpl)) = state.pending_template_switch.clone() {
+        if target_lid == lesson_id {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        crate::theme::WARN_AMBER,
+                        format!(
+                            "确认将本课时模板切换为「{} ({})」？将自动迁移兼容题项并保留关联语法点（支持 Undo）。",
+                            new_tpl.label(),
+                            new_tpl.as_str()
+                        ),
+                    );
+                    if ui.button("确认切换").clicked() {
+                        *undo_already_pushed = true;
+                        store.push_undo();
+                        let lesson =
+                            &mut store.bundle.sections[s_idx].units[u_idx].lessons[l_idx];
+                        switch_template(lesson, new_tpl);
+                        state.json_draft_lesson_id.clear();
+                        if matches!(
+                            new_tpl,
+                            TemplateType::Listening
+                                | TemplateType::Reading
+                                | TemplateType::Dialogue
+                                | TemplateType::Guide
+                        ) {
+                            state.lesson_tab = LessonTab::Blueprint;
+                        }
+                        state.pending_template_switch = None;
+                    }
+                    if ui.button("取消").clicked() {
+                        state.pending_template_switch = None;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        }
+    }
+
     match state.lesson_tab {
         LessonTab::Blueprint => {
             let lesson = &mut store.bundle.sections[s_idx].units[u_idx].lessons[l_idx];
-            if show_lesson_blueprint(ui, lesson, course_dir.as_deref()) {
+            let (changed, media_err) =
+                show_lesson_blueprint(ui, lesson, course_dir.as_deref(), &mut state.add_item_type);
+            if changed {
                 state.json_draft_lesson_id.clear();
+            }
+            if let Some(err) = media_err {
+                ext_action = EditorExternalAction::Toast(err, true);
             }
         }
         LessonTab::Form => {
+            let mut media_err: Option<String> = None;
+            let unit_opts: Vec<(String, String)> = store.bundle.sections[s_idx]
+                .units
+                .iter()
+                .map(|u| (u.id.clone(), format!("{} ({})", u.name, u.id)))
+                .collect();
             ScrollArea::vertical()
                 .id_salt("lesson_form_scroll")
                 .show(ui, |ui| {
                     let lesson = &mut store.bundle.sections[s_idx].units[u_idx].lessons[l_idx];
-                    show_lesson_attributes_bar(ui, lesson, &lesson_prereq_opts, &grammar_opts);
-                    ui.add_space(8.0);
+                    show_lesson_attributes_bar(
+                        ui,
+                        lesson,
+                        &lesson_prereq_opts,
+                        &grammar_opts,
+                        state,
+                    );
+                    ui.add_space(6.0);
+                    if lesson.template_type() == TemplateType::Review
+                        || lesson.content.contains_key("reviewPolicy")
+                    {
+                        show_review_policy_editor(ui, lesson, &unit_opts, &lesson_prereq_opts);
+                        ui.add_space(6.0);
+                    }
                     show_lesson_content_form(
                         ui,
                         lesson,
@@ -491,8 +604,12 @@ fn show_lesson_editor(
                         &grammar_opts,
                         &mut state.add_item_type,
                         course_dir.as_deref(),
+                        &mut media_err,
                     );
                 });
+            if let Some(err) = media_err {
+                ext_action = EditorExternalAction::Toast(err, true);
+            }
         }
         LessonTab::Json => {
             if state.json_draft_lesson_id != lesson_id {
@@ -597,9 +714,13 @@ fn show_lesson_attributes_bar(
     lesson: &mut Lesson,
     lesson_prereq_opts: &[(String, String)],
     grammar_opts: &[(String, String)],
+    state: &mut EditorState,
 ) {
-    egui::CollapsingHeader::new("属性（ID / 名称 / 描述 / 模板 / 先修依赖 / 关联语法点）")
-        .default_open(false)
+    let kind_key = format!("lesson_{}", lesson.template_type().as_str());
+    let default_open = *state.attr_bar_open_by_kind.get(&kind_key).unwrap_or(&false);
+    let resp = egui::CollapsingHeader::new("属性（ID / 名称 / 描述 / 模板 / 先修依赖 / 关联语法点）")
+        .id_salt(format!("lesson_attr_hdr_{kind_key}"))
+        .default_open(default_open)
         .show(ui, |ui| {
             egui::Grid::new("lesson_attr_grid")
                 .num_columns(2)
@@ -636,11 +757,11 @@ fn show_lesson_attributes_bar(
                             }
                         });
                     if cur_tpl != prev_tpl {
-                        lesson.template = Some(cur_tpl.as_str().to_string());
+                        state.pending_template_switch = Some((lesson.id.clone(), cur_tpl));
                     }
                     ui.end_row();
 
-                    ui.label("先修课时 (prerequisiteLessonIds):");
+                    ui.label("先修课时 (同 Unit 兄弟):");
                     ui.vertical(|ui| {
                         render_id_checklist(
                             ui,
@@ -651,12 +772,18 @@ fn show_lesson_attributes_bar(
                     });
                     ui.end_row();
 
-                    ui.label("关联语法点 (linkedGrammarPointIds):");
+                    ui.label("关联语法点 (content.linkedGrammarPointIds):");
                     let mut linked_gp: Vec<String> = lesson
-                        .extra
+                        .content
                         .get("linkedGrammarPointIds")
+                        .or_else(|| lesson.extra.get("linkedGrammarPointIds"))
                         .and_then(Value::as_array)
-                        .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(ToString::to_string)
+                                .collect()
+                        })
                         .unwrap_or_default();
                     ui.vertical(|ui| {
                         if render_id_checklist(
@@ -665,12 +792,16 @@ fn show_lesson_attributes_bar(
                             grammar_opts,
                             "lesson_grammar_combo",
                         ) {
+                            // Always canonicalize into `lesson.content["linkedGrammarPointIds"]`
+                            lesson.extra.remove("linkedGrammarPointIds");
                             if linked_gp.is_empty() {
-                                lesson.extra.remove("linkedGrammarPointIds");
+                                lesson.content.remove("linkedGrammarPointIds");
                             } else {
-                                lesson.extra.insert(
+                                lesson.content.insert(
                                     "linkedGrammarPointIds".to_string(),
-                                    Value::Array(linked_gp.into_iter().map(Value::String).collect()),
+                                    Value::Array(
+                                        linked_gp.into_iter().map(Value::String).collect(),
+                                    ),
                                 );
                             }
                         }
@@ -678,8 +809,162 @@ fn show_lesson_attributes_bar(
                     ui.end_row();
                 });
         });
+    state
+        .attr_bar_open_by_kind
+        .insert(kind_key, resp.openness > 0.5);
 }
 
+fn show_review_policy_editor(
+    ui: &mut Ui,
+    lesson: &mut Lesson,
+    unit_opts: &[(String, String)],
+    lesson_opts: &[(String, String)],
+) {
+    egui::CollapsingHeader::new("复习策略配置 (reviewPolicy)")
+        .id_salt(format!("review_policy_{}", lesson.id))
+        .default_open(true)
+        .show(ui, |ui| {
+            let has_policy = lesson.content.get("reviewPolicy").is_some_and(Value::is_object);
+            if !has_policy {
+                if ui.small_button("+ 启用动态加权复习策略 (reviewPolicy)").clicked() {
+                    lesson.content.insert(
+                        "reviewPolicy".to_string(),
+                        json!({
+                            "mode": "weighted",
+                            "targetCount": 8,
+                            "recentWeight": 0.6,
+                            "weakWeight": 0.4,
+                            "includeUnitIds": [],
+                            "includeLessonIds": []
+                        }),
+                    );
+                }
+                return;
+            }
+            let mut remove_policy = false;
+            if let Some(rp) = lesson
+                .content
+                .get_mut("reviewPolicy")
+                .and_then(Value::as_object_mut)
+            {
+                egui::Grid::new("review_policy_grid")
+                    .num_columns(2)
+                    .spacing([10.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("抽题模式 (mode):");
+                        let mut mode = rp
+                            .get("mode")
+                            .and_then(Value::as_str)
+                            .unwrap_or("weighted")
+                            .to_string();
+                        let prev_m = mode.clone();
+                        ComboBox::from_id_salt("rp_mode")
+                            .selected_text(&mode)
+                            .show_ui(ui, |ui| {
+                                for m in ["weighted", "recent", "weak", "random"] {
+                                    ui.selectable_value(&mut mode, m.to_string(), m);
+                                }
+                            });
+                        if mode != prev_m {
+                            rp.insert("mode".to_string(), Value::String(mode));
+                        }
+                        ui.end_row();
+
+                        ui.label("目标题数 (targetCount):");
+                        let mut tc = rp.get("targetCount").and_then(Value::as_i64).unwrap_or(8);
+                        if ui.add(egui::DragValue::new(&mut tc).range(1..=50)).changed() {
+                            rp.insert("targetCount".to_string(), json!(tc));
+                        }
+                        ui.end_row();
+
+                        ui.label("近期权重 / 薄弱权重:");
+                        ui.horizontal(|ui| {
+                            let mut rw = rp
+                                .get("recentWeight")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.6);
+                            let mut ww = rp
+                                .get("weakWeight")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.4);
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut rw)
+                                        .speed(0.05)
+                                        .range(0.0..=1.0)
+                                        .prefix("recent "),
+                                )
+                                .changed()
+                            {
+                                rp.insert("recentWeight".to_string(), json!(rw));
+                            }
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut ww)
+                                        .speed(0.05)
+                                        .range(0.0..=1.0)
+                                        .prefix("weak "),
+                                )
+                                .changed()
+                            {
+                                rp.insert("weakWeight".to_string(), json!(ww));
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label("来源单元 (includeUnitIds):");
+                        let mut inc_u: Vec<String> = rp
+                            .get("includeUnitIds")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        ui.vertical(|ui| {
+                            if render_id_checklist(ui, &mut inc_u, unit_opts, "rp_inc_units") {
+                                rp.insert(
+                                    "includeUnitIds".to_string(),
+                                    Value::Array(inc_u.into_iter().map(Value::String).collect()),
+                                );
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label("来源课时 (includeLessonIds):");
+                        let mut inc_l: Vec<String> = rp
+                            .get("includeLessonIds")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        ui.vertical(|ui| {
+                            if render_id_checklist(ui, &mut inc_l, lesson_opts, "rp_inc_lessons") {
+                                rp.insert(
+                                    "includeLessonIds".to_string(),
+                                    Value::Array(inc_l.into_iter().map(Value::String).collect()),
+                                );
+                            }
+                        });
+                        ui.end_row();
+                    });
+                if ui.small_button("移除 reviewPolicy").clicked() {
+                    remove_policy = true;
+                }
+            }
+            if remove_policy {
+                lesson.content.remove("reviewPolicy");
+            }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn show_lesson_content_form(
     ui: &mut Ui,
     lesson: &mut Lesson,
@@ -688,17 +973,27 @@ fn show_lesson_content_form(
     grammar_opts: &[(String, String)],
     add_item_type: &mut InteractionType,
     course_dir: Option<&Path>,
+    media_err: &mut Option<String>,
 ) {
     let container_key = if lesson.content.contains_key("subLessons") {
         "subLessons"
     } else if lesson.content.contains_key("listeningPhases") {
         "listeningPhases"
-    } else if lesson.content.contains_key("stages") {
-        "stages"
-    } else if lesson.content.contains_key("pages") {
+    } else if lesson.content.contains_key("pages") || lesson.template_type() == TemplateType::Guide {
         "pages"
+    } else if lesson.template_type() == TemplateType::Reading
+        || lesson.template_type() == TemplateType::Dialogue
+        || lesson.content.contains_key("stages")
+    {
+        // Reading & Dialogue lessons store comprehension/dialogue items in `stages`, NEVER as a `readingPassage` array!
+        "stages"
     } else {
-        lesson.template_type().primary_content_key()
+        let pk = lesson.template_type().primary_content_key();
+        if pk == "readingPassage" || pk == "dialogueScene" {
+            "stages"
+        } else {
+            pk
+        }
     };
 
     if container_key == "pages" {
@@ -890,6 +1185,7 @@ fn show_lesson_content_form(
                                         expr_opts,
                                         grammar_opts,
                                         course_dir,
+                                        media_err,
                                     );
                                 }
                             });
@@ -941,6 +1237,7 @@ fn show_lesson_content_form(
                         expr_opts,
                         grammar_opts,
                         course_dir,
+                        media_err,
                     );
                 }
             });
@@ -960,6 +1257,7 @@ fn render_items_list(
     expr_opts: &[(String, String)],
     grammar_opts: &[(String, String)],
     course_dir: Option<&Path>,
+    media_err: &mut Option<String>,
 ) {
     let mut op: Option<(usize, ItemOp)> = None;
     for (i_idx, item) in items.iter_mut().enumerate() {
@@ -1019,6 +1317,7 @@ fn render_items_list(
                                 grammar_opts,
                                 format!("f_{salt_prefix}_{i_idx}_{}", spec.name),
                                 course_dir,
+                                media_err,
                             );
                         }
                     });
@@ -1083,6 +1382,7 @@ fn edit_spec_field(
     grammar_opts: &[(String, String)],
     salt: String,
     course_dir: Option<&Path>,
+    media_err: &mut Option<String>,
 ) {
     let label = if required {
         format!("{name} *")
@@ -1122,27 +1422,30 @@ fn edit_spec_field(
                 // Media picker buttons for audioAsset / imageAsset
                 if name.eq_ignore_ascii_case("audioAsset") {
                     if ui
-                        .small_button("📁 选音频")
+                        .small_button("选音频")
                         .on_hover_text("选择本地音频并安全拷入 media/audio/")
                         .clicked()
                     {
-                        if let Ok(Some(rel)) =
-                            pick_course_media_file(course_dir, MediaKind::Audio, Some("audio"))
-                        {
-                            obj.insert(name.to_string(), Value::String(rel));
+                        match pick_course_media_file(course_dir, MediaKind::Audio, Some("audio")) {
+                            Ok(Some(rel)) => {
+                                obj.insert(name.to_string(), Value::String(rel));
+                            }
+                            Ok(None) => {}
+                            Err(e) => *media_err = Some(format!("音频导入失败: {e}")),
                         }
                     }
-                } else if name.eq_ignore_ascii_case("imageAsset") {
-                    if ui
-                        .small_button("📁 选图片")
+                } else if name.eq_ignore_ascii_case("imageAsset")
+                    && ui
+                        .small_button("选图片")
                         .on_hover_text("选择本地图片并安全拷入 media/images/")
                         .clicked()
-                    {
-                        if let Ok(Some(rel)) =
-                            pick_course_media_file(course_dir, MediaKind::Image, Some("images"))
-                        {
+                {
+                    match pick_course_media_file(course_dir, MediaKind::Image, Some("images")) {
+                        Ok(Some(rel)) => {
                             obj.insert(name.to_string(), Value::String(rel));
                         }
+                        Ok(None) => {}
+                        Err(e) => *media_err = Some(format!("图片导入失败: {e}")),
                     }
                 }
             }
@@ -1190,11 +1493,13 @@ fn edit_spec_field(
                                 } else {
                                     (MediaKind::Image, "images")
                                 };
-                                if let Ok(Some(rel)) =
-                                    pick_course_media_file(course_dir, mk, Some(sub))
-                                {
-                                    *val = rel;
-                                    list_changed = true;
+                                match pick_course_media_file(course_dir, mk, Some(sub)) {
+                                    Ok(Some(rel)) => {
+                                        *val = rel;
+                                        list_changed = true;
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => *media_err = Some(format!("媒体导入失败: {e}")),
                                 }
                             }
                             if idx > 0 && ui.small_button("⬆").clicked() {

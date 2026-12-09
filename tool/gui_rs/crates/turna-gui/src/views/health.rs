@@ -1,14 +1,25 @@
-//! Read-only Course Health Audit & Repair Worklist panel.
+//! Read-only Course Health Audit & Repair Worklist panel with Experience OS action dispatch,
+//! completion percentage, and estimated AI call count.
 //!
 //! Mirrors `tool/gui/src/widgets/course_health_panel.py`.
 
-use egui::{RichText, ScrollArea, Ui};
+use egui::{ProgressBar, RichText, ScrollArea, Ui};
 use turna_course_core::{
     audit_course, build_repair_plan, CourseStore, HealthFinding, HealthSeverity, RepairStep,
 };
 
 use crate::theme::{BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
 use crate::views::SelectedNode;
+
+#[derive(Debug, Clone)]
+pub enum HealthPanelAction {
+    None,
+    JumpToNode(SelectedNode),
+    ExecuteRepairStep {
+        action_id: String,
+        node: SelectedNode,
+    },
+}
 
 #[derive(Default)]
 pub struct HealthViewState {
@@ -27,20 +38,61 @@ impl HealthViewState {
 }
 
 /// Render the embedded course health audit panel.
-/// Returns `Some(SelectedNode)` if the user clicked a finding/step to jump to that node.
 pub fn show_health_panel(
     ui: &mut Ui,
     store: &CourseStore,
     state: &mut HealthViewState,
-) -> Option<SelectedNode> {
-    let mut jump: Option<SelectedNode> = None;
+) -> HealthPanelAction {
+    let mut action = HealthPanelAction::None;
 
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("🩺 课程体检工作单").strong().color(BRAND_TEAL));
-        if ui.button("🔍 立即体检扫描").clicked() {
+    let total_lessons: usize = store
+        .bundle
+        .sections
+        .iter()
+        .flat_map(|s| s.units.iter())
+        .map(|u| u.lessons.len())
+        .sum();
+    let empty_lessons: usize = store
+        .bundle
+        .sections
+        .iter()
+        .flat_map(|s| s.units.iter())
+        .flat_map(|u| u.lessons.iter())
+        .filter(|l| l.is_empty())
+        .count();
+    let completion = if total_lessons == 0 {
+        1.0
+    } else {
+        (total_lessons - empty_lessons) as f32 / total_lessons as f32
+    };
+    let est_ai_calls = state
+        .repair_steps
+        .iter()
+        .filter(|s| {
+            s.action_id.contains("fill")
+                || s.action_id.contains("edit")
+                || s.action_id.contains("fix")
+                || s.action_id.contains("campaign")
+        })
+        .count();
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("课程体检工作单").strong().color(BRAND_TEAL));
+        if ui.button("立即体检扫描").clicked() {
             state.refresh(store);
         }
+        ui.add(
+            ProgressBar::new(completion)
+                .text(format!(
+                    "完成度 {:.0}% ({}/{})",
+                    completion * 100.0,
+                    total_lessons.saturating_sub(empty_lessons),
+                    total_lessons
+                ))
+                .desired_width(170.0),
+        );
         if state.scanned {
+            ui.weak(format!("预估 AI 调用：~{est_ai_calls} 次"));
             let errs = state
                 .findings
                 .iter()
@@ -58,7 +110,10 @@ pub fn show_health_panel(
                 .count();
             ui.separator();
             if ui
-                .selectable_label(state.severity_filter.is_none(), format!("全部 ({})", state.findings.len()))
+                .selectable_label(
+                    state.severity_filter.is_none(),
+                    format!("全部 ({})", state.findings.len()),
+                )
                 .clicked()
             {
                 state.severity_filter = None;
@@ -96,12 +151,12 @@ pub fn show_health_panel(
 
     if !state.scanned {
         ui.weak("只读扫描：零写盘、零 LLM。检测空课、词汇螺旋缺口、阅读空段、听力缺口、语法未覆盖、前置依赖环与词条冲突。");
-        return None;
+        return action;
     }
 
     if state.findings.is_empty() {
         ui.colored_label(SUCCESS_GREEN, "✓ 课程体检全绿，未发现结构或资源隐患！");
-        return None;
+        return action;
     }
 
     ui.columns(2, |cols| {
@@ -135,17 +190,21 @@ pub fn show_health_panel(
                         if !f.detail.is_empty() {
                             ui.label(RichText::new(&f.detail).small().weak());
                         }
-                        if !f.section_id.is_empty() {
-                            if ui.small_button("📍 定位到课程树").clicked() {
-                                jump = Some(node_from_ids(&f.section_id, &f.unit_id, &f.lesson_id));
-                            }
+                        if !f.section_id.is_empty()
+                            && ui.small_button("定位到课程树").clicked()
+                        {
+                            action = HealthPanelAction::JumpToNode(node_from_ids(
+                                &f.section_id,
+                                &f.unit_id,
+                                &f.lesson_id,
+                            ));
                         }
                     });
                     ui.add_space(4.0);
                 }
             });
 
-        // Right: ordered repair worklist
+        // Right: ordered repair worklist dispatching `step.action_id` through Experience OS
         cols[1].label(RichText::new("建议修复工作单 (结构 → 听力 → 质量 → 资源)").strong());
         ScrollArea::vertical()
             .max_height(320.0)
@@ -162,14 +221,15 @@ pub fn show_health_panel(
                             });
                             ui.horizontal(|ui| {
                                 ui.monospace(&step.action_id);
-                                if !step.section_id.is_empty()
-                                    && ui.small_button("前往处理 →").clicked()
-                                {
-                                    jump = Some(node_from_ids(
-                                        &step.section_id,
-                                        &step.unit_id,
-                                        &step.lesson_id,
-                                    ));
+                                if ui.small_button("前往处理 →").clicked() {
+                                    action = HealthPanelAction::ExecuteRepairStep {
+                                        action_id: step.action_id.clone(),
+                                        node: node_from_ids(
+                                            &step.section_id,
+                                            &step.unit_id,
+                                            &step.lesson_id,
+                                        ),
+                                    };
                                 }
                             });
                         });
@@ -179,7 +239,7 @@ pub fn show_health_panel(
             });
     });
 
-    jump
+    action
 }
 
 fn node_from_ids(section_id: &str, unit_id: &str, lesson_id: &str) -> SelectedNode {

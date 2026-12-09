@@ -28,11 +28,18 @@ fn main() -> eframe::Result<()> {
 
     let init_w = saved_settings.window_width.clamp(920.0, 2560.0);
     let init_h = saved_settings.window_height.clamp(600.0, 1600.0);
+    let mut vp = egui::ViewportBuilder::default()
+        .with_title("Turna Course Editor (Rust)")
+        .with_inner_size([init_w, init_h])
+        .with_min_inner_size([920.0, 600.0])
+        .with_maximized(saved_settings.window_maximized);
+    if let (Some(x), Some(y)) = (saved_settings.window_pos_x, saved_settings.window_pos_y) {
+        if x.is_finite() && y.is_finite() && x > -2000.0 && y > -2000.0 && x < 6000.0 && y < 4000.0 {
+            vp = vp.with_position([x, y]);
+        }
+    }
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Turna Course Editor (Rust)")
-            .with_inner_size([init_w, init_h])
-            .with_min_inner_size([920.0, 600.0]),
+        viewport: vp,
         ..Default::default()
     };
 
@@ -42,7 +49,11 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             theme::install_cjk_fonts(&cc.egui_ctx);
-            theme::apply_theme(&cc.egui_ctx, saved_settings.theme_mode());
+            theme::apply_theme_with_density(
+                &cc.egui_ctx,
+                saved_settings.theme_mode(),
+                saved_settings.is_compact(),
+            );
             if (saved_settings.ui_scale - 1.0).abs() > 0.01 {
                 cc.egui_ctx.set_pixels_per_point(saved_settings.ui_scale);
             }

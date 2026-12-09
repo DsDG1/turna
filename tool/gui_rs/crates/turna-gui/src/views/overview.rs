@@ -1,13 +1,27 @@
-//! Course Overview view: KPI cards, resource coverage, template distribution, Markdown export.
+//! Course Overview view: clickable KPI cards, resource coverage, 6-dim quality badges,
+//! Section/Unit/Lesson search, muted empty lesson chips, Health Worklist dispatch, & Markdown export.
 
-use egui::{Color32, ProgressBar, RichText, ScrollArea, Ui};
-use turna_course_core::{CourseStore, InteractionType, OverviewStats, TemplateType};
+use egui::{Color32, ProgressBar, RichText, ScrollArea, Stroke, Ui};
+use turna_course_core::{
+    compute_section_quality_mean, CourseStore, InteractionType, OverviewStats, TemplateType,
+};
 
 use crate::icons::Icon;
 use crate::theme::{palette, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
 use crate::ui_kit::{kpi_tile, secondary_button, soft_badge, surface_card};
-use crate::views::health::{show_health_panel, HealthViewState};
+use crate::views::health::{show_health_panel, HealthPanelAction, HealthViewState};
 use crate::views::SelectedNode;
+
+#[derive(Debug, Clone)]
+pub enum OverviewAction {
+    None,
+    JumpToNode(SelectedNode),
+    OpenValidationPane,
+    ExecuteHealthStep {
+        action_id: String,
+        node: SelectedNode,
+    },
+}
 
 #[derive(Default)]
 pub struct OverviewState {
@@ -22,8 +36,8 @@ pub fn show_overview_view(
     ui: &mut Ui,
     store: &CourseStore,
     state: &mut OverviewState,
-) -> Option<SelectedNode> {
-    let mut jump: Option<SelectedNode> = None;
+) -> OverviewAction {
+    let mut action = OverviewAction::None;
     let stats = OverviewStats::compute(&store.bundle, &store.last_problems);
 
     let p = palette(ui.ctx());
@@ -67,15 +81,19 @@ pub fn show_overview_view(
     ui.add_space(6.0);
 
     if state.show_health {
-        surface_card(ui, |ui| {
-            if let Some(target) = show_health_panel(ui, store, &mut state.health) {
-                jump = Some(target);
+        surface_card(ui, |ui| match show_health_panel(ui, store, &mut state.health) {
+            HealthPanelAction::None => {}
+            HealthPanelAction::JumpToNode(target) => {
+                action = OverviewAction::JumpToNode(target);
+            }
+            HealthPanelAction::ExecuteRepairStep { action_id, node } => {
+                action = OverviewAction::ExecuteHealthStep { action_id, node };
             }
         });
         ui.add_space(8.0);
     }
 
-    // KPI summary cards (3px accent top bar)
+    // KPI summary cards (Validation Error & Lint Warning tiles are clickable -> Validation Pane)
     ui.horizontal_wrapped(|ui| {
         kpi_tile(ui, "Sections", &stats.section_count.to_string(), BRAND_TEAL, None);
         kpi_tile(ui, "Units", &stats.unit_count.to_string(), BRAND_TEAL, None);
@@ -92,33 +110,52 @@ pub fn show_overview_view(
             None,
         );
         kpi_tile(ui, "总题 / 页数", &stats.total_items.to_string(), BRAND_TEAL, None);
-        kpi_tile(
-            ui,
-            "校验错误",
-            &stats.error_count.to_string(),
-            if stats.error_count > 0 {
-                DANGER_RED
-            } else {
-                SUCCESS_GREEN
-            },
-            None,
-        );
-        kpi_tile(
-            ui,
-            "Lint 警告",
-            &stats.warning_count.to_string(),
-            if stats.warning_count > 0 {
-                WARN_AMBER
-            } else {
-                SUCCESS_GREEN
-            },
-            None,
-        );
+
+        let err_resp = ui
+            .scope(|ui| {
+                kpi_tile(
+                    ui,
+                    "校验错误 ↗",
+                    &stats.error_count.to_string(),
+                    if stats.error_count > 0 {
+                        DANGER_RED
+                    } else {
+                        SUCCESS_GREEN
+                    },
+                    None,
+                );
+            })
+            .response
+            .interact(egui::Sense::click())
+            .on_hover_text("点击打开校验与 Lint 问题面板");
+        if err_resp.clicked() {
+            action = OverviewAction::OpenValidationPane;
+        }
+
+        let warn_resp = ui
+            .scope(|ui| {
+                kpi_tile(
+                    ui,
+                    "Lint 警告 ↗",
+                    &stats.warning_count.to_string(),
+                    if stats.warning_count > 0 {
+                        WARN_AMBER
+                    } else {
+                        SUCCESS_GREEN
+                    },
+                    None,
+                );
+            })
+            .response
+            .interact(egui::Sense::click())
+            .on_hover_text("点击打开校验与 Lint 问题面板");
+        if warn_resp.clicked() {
+            action = OverviewAction::OpenValidationPane;
+        }
     });
 
     ui.add_space(10.0);
 
-    // Resource coverage bars inside a sleek surface card
     surface_card(ui, |ui| {
         ui.label(RichText::new("资源覆盖率").size(14.5).strong().color(p.text));
         ui.add_space(4.0);
@@ -139,7 +176,6 @@ pub fn show_overview_view(
 
     ui.add_space(8.0);
 
-    // Template distribution filter chips + search
     ui.horizontal_wrapped(|ui| {
         ui.label("课型分布:");
         if ui
@@ -165,8 +201,8 @@ pub fn show_overview_view(
         ui.separator();
         ui.add(
             egui::TextEdit::singleline(&mut state.search)
-                .hint_text("按 Section 名称/ID 搜索...")
-                .desired_width(220.0),
+                .hint_text("搜索 Section / Unit / Lesson 名称或 ID...")
+                .desired_width(240.0),
         );
     });
 
@@ -177,10 +213,18 @@ pub fn show_overview_view(
         .id_salt("overview_sections_scroll")
         .show(ui, |ui| {
             for (sec_summary, section) in stats.sections.iter().zip(store.bundle.sections.iter()) {
-                if !q.is_empty()
-                    && !sec_summary.name.to_lowercase().contains(&q)
-                    && !sec_summary.id.to_lowercase().contains(&q)
-                {
+                let sec_match = q.is_empty()
+                    || sec_summary.name.to_lowercase().contains(&q)
+                    || sec_summary.id.to_lowercase().contains(&q)
+                    || section.units.iter().any(|u| {
+                        u.name.to_lowercase().contains(&q)
+                            || u.id.to_lowercase().contains(&q)
+                            || u.lessons.iter().any(|l| {
+                                l.name.to_lowercase().contains(&q)
+                                    || l.id.to_lowercase().contains(&q)
+                            })
+                    });
+                if !sec_match {
                     continue;
                 }
                 if let Some(ref ft) = state.filter_template {
@@ -194,12 +238,33 @@ pub fn show_overview_view(
                     }
                 }
 
+                let quality_mean = compute_section_quality_mean(section, &store.bundle.vocab);
+                let q_color = if quality_mean >= 0.80 {
+                    SUCCESS_GREEN
+                } else if quality_mean >= 0.65 {
+                    WARN_AMBER
+                } else {
+                    DANGER_RED
+                };
+
                 surface_card(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&sec_summary.name).strong().size(15.5));
-                        ui.label(RichText::new(&sec_summary.id).monospace().size(12.0).color(p.text_muted));
+                        ui.label(
+                            RichText::new(&sec_summary.id)
+                                .monospace()
+                                .size(12.0)
+                                .color(p.text_muted),
+                        );
                         if !sec_summary.level.is_empty() {
                             soft_badge(ui, &sec_summary.level, p.accent_text);
+                        }
+                        if quality_mean > 0.0 {
+                            soft_badge(
+                                ui,
+                                &format!("质量 {:.0}%", quality_mean * 100.0),
+                                q_color,
+                            );
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
@@ -230,15 +295,28 @@ pub fn show_overview_view(
                         ui.label(RichText::new(summary_str.join(" · ")).small().weak());
                     }
 
-                    // Expand Units and clickable Lesson chips (matches course_overview.py)
                     ui.add_space(4.0);
                     for unit in &section.units {
+                        let unit_matches = q.is_empty()
+                            || sec_summary.name.to_lowercase().contains(&q)
+                            || sec_summary.id.to_lowercase().contains(&q)
+                            || unit.name.to_lowercase().contains(&q)
+                            || unit.id.to_lowercase().contains(&q);
+                        let any_l = unit.lessons.iter().any(|l| {
+                            l.name.to_lowercase().contains(&q) || l.id.to_lowercase().contains(&q)
+                        });
+                        if !unit_matches && !any_l {
+                            continue;
+                        }
                         ui.horizontal_wrapped(|ui| {
                             if ui
-                                .selectable_label(false, RichText::new(format!("📘 {}", unit.name)).strong().small())
+                                .selectable_label(
+                                    false,
+                                    RichText::new(&unit.name).strong().small(),
+                                )
                                 .clicked()
                             {
-                                jump = Some(SelectedNode::Unit {
+                                action = OverviewAction::JumpToNode(SelectedNode::Unit {
                                     section_id: section.id.clone(),
                                     unit_id: unit.id.clone(),
                                 });
@@ -250,18 +328,32 @@ pub fn show_overview_view(
                                         continue;
                                     }
                                 }
+                                if !unit_matches
+                                    && !lesson.name.to_lowercase().contains(&q)
+                                    && !lesson.id.to_lowercase().contains(&q)
+                                {
+                                    continue;
+                                }
+                                let is_empty = lesson.is_empty();
                                 let [r, g, b] = tpl.badge_rgb();
-                                let empty_mark = if lesson.is_empty() { " ⚠空" } else { "" };
-                                let chip_text = format!(
-                                    "[{}] {}{}",
-                                    tpl.label(),
-                                    lesson.name,
-                                    empty_mark
-                                );
-                                let btn = egui::Button::new(
-                                    RichText::new(chip_text).small().color(Color32::WHITE),
-                                )
-                                .fill(Color32::from_rgb(r, g, b));
+                                let chip_text = if is_empty {
+                                    format!("[{}] {} (空)", tpl.label(), lesson.name)
+                                } else {
+                                    format!("[{}] {}", tpl.label(), lesson.name)
+                                };
+                                // Empty lesson chips render muted neutral gray with subtle warning border
+                                let btn = if is_empty {
+                                    egui::Button::new(
+                                        RichText::new(chip_text).small().color(p.text_muted),
+                                    )
+                                    .fill(p.bg_elevated)
+                                    .stroke(Stroke::new(1.0_f32, WARN_AMBER))
+                                } else {
+                                    egui::Button::new(
+                                        RichText::new(chip_text).small().color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgb(r, g, b))
+                                };
                                 if ui
                                     .add(btn)
                                     .on_hover_text(format!(
@@ -272,7 +364,7 @@ pub fn show_overview_view(
                                     ))
                                     .clicked()
                                 {
-                                    jump = Some(SelectedNode::Lesson {
+                                    action = OverviewAction::JumpToNode(SelectedNode::Lesson {
                                         section_id: section.id.clone(),
                                         unit_id: unit.id.clone(),
                                         lesson_id: lesson.id.clone(),
@@ -285,7 +377,7 @@ pub fn show_overview_view(
                 ui.add_space(6.0);
             }
         });
-    jump
+    action
 }
 
 fn coverage_row(ui: &mut Ui, label: &str, used: usize, total: usize) {

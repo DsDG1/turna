@@ -25,6 +25,8 @@ pub enum PaletteAction {
     RunSoftAutopilot,
     OpenCourseDir,
     NewCourse,
+    ImportAnkiApkg,
+    TriggerVoiceInput,
     SaveCourse,
     ValidateCourse,
     RunHealthAudit,
@@ -183,6 +185,12 @@ pub fn show_command_palette(
             action: PaletteAction::NewCourse,
         },
         PaletteItem {
+            category: "导入",
+            title: "导入 Anki 牌组 (.apkg)...".to_string(),
+            subtitle: "解析 ZIP/SQLite 卡片并转为课程章节".to_string(),
+            action: PaletteAction::ImportAnkiApkg,
+        },
+        PaletteItem {
             category: "动作",
             title: "保存课程 (含校验与回滚)".to_string(),
             subtitle: "Ctrl+S".to_string(),
@@ -301,15 +309,26 @@ pub fn show_command_palette(
         .anchor(egui::Align2::CENTER_TOP, [0.0, 64.0])
         .fixed_size([540.0, 380.0])
         .show(ctx, |ui| {
-            let resp = ui.add(
-                TextEdit::singleline(&mut state.query)
-                    .hint_text("输入命令、视图名、章节/课时名称或 ID...")
-                    .desired_width(f32::INFINITY),
-            );
-            if state.focus_requested {
-                resp.request_focus();
-                state.focus_requested = false;
-            }
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("🎙")
+                        .on_hover_text("离线语音输入命令（受体验 OS 语音开关门控，绝不自动按 Enter）")
+                        .clicked()
+                    {
+                        chosen = Some(PaletteAction::TriggerVoiceInput);
+                    }
+                    let resp = ui.add(
+                        TextEdit::singleline(&mut state.query)
+                            .hint_text("输入命令、视图名、章节/课时名称或 ID...")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if state.focus_requested {
+                        resp.request_focus();
+                        state.focus_requested = false;
+                    }
+                });
+            });
             ui.separator();
 
             ScrollArea::vertical()

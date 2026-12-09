@@ -237,7 +237,12 @@ pub fn palette(ctx: &Context) -> TurnaPalette {
     TurnaPalette::for_mode(current_theme_mode(ctx))
 }
 
+#[allow(dead_code)]
 pub fn apply_theme(ctx: &Context, mode: ThemeMode) {
+    apply_theme_with_density(ctx, mode, false);
+}
+
+pub fn apply_theme_with_density(ctx: &Context, mode: ThemeMode, compact: bool) {
     ctx.data_mut(|d| {
         d.insert_temp(egui::Id::new(THEME_MODE_KEY), mode.as_id().to_string());
     });
@@ -311,17 +316,26 @@ pub fn apply_theme(ctx: &Context, mode: ThemeMode) {
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.text);
     visuals.widgets.open.corner_radius = r6;
 
-    // Typography ramp & 4pt spacing grid
+    // Typography ramp & 4pt spacing grid (supports comfortable vs compact density)
     let mut style = Style {
         visuals,
         ..Default::default()
     };
-    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
-    style.spacing.button_padding = Vec2::new(10.0, 5.0);
-    style.spacing.menu_margin = Margin::same(8);
-    style.spacing.window_margin = Margin::same(16);
-    style.spacing.indent = 16.0;
-    style.spacing.interact_size = Vec2::new(36.0, 28.0);
+    if compact {
+        style.spacing.item_spacing = Vec2::new(6.0, 5.0);
+        style.spacing.button_padding = Vec2::new(7.0, 3.0);
+        style.spacing.menu_margin = Margin::same(6);
+        style.spacing.window_margin = Margin::same(10);
+        style.spacing.indent = 12.0;
+        style.spacing.interact_size = Vec2::new(30.0, 22.0);
+    } else {
+        style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+        style.spacing.button_padding = Vec2::new(10.0, 5.0);
+        style.spacing.menu_margin = Margin::same(8);
+        style.spacing.window_margin = Margin::same(16);
+        style.spacing.indent = 16.0;
+        style.spacing.interact_size = Vec2::new(36.0, 28.0);
+    }
     style.spacing.scroll.bar_width = 7.0;
     style.spacing.scroll.floating = true;
 
