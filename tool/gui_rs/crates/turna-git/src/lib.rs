@@ -2,12 +2,16 @@ pub mod lan_http;
 pub mod memo;
 pub mod repo;
 
-pub use lan_http::{start_lan_share, LanShareConfig, LanShareHandle};
+pub use lan_http::{get_local_ips, start_lan_share, LanShareConfig, LanShareHandle};
 pub use memo::{
-    add_memo, current_system_username, delete_memo_authorized, load_memos, post_memo_and_sync,
-    save_memos, MemoEntry,
+    add_memo, current_system_username, delete_memo_and_sync, delete_memo_authorized,
+    edit_memo_and_sync, edit_memo_authorized, load_memos, post_memo_and_sync, save_memos,
+    MemoEntry, MEMO_FILENAME,
 };
-pub use repo::{CommitInfo, ConflictStrategy, GitError, GitRepo, SavedRemote};
+pub use repo::{
+    load_saved_remotes, redact_url_secrets, save_saved_remotes, CommitInfo, ConflictStrategy,
+    GitError, GitRepo, SavedRemote,
+};
 
 #[cfg(test)]
 mod tests {

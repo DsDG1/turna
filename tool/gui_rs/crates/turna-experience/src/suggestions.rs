@@ -58,7 +58,7 @@ pub struct Suggestion {
 
 /// Compute prioritized proactive suggestions from current store state, filtering out deferred items.
 pub fn compute_proactive_suggestions(store: &CourseStore, bus: &ContextBus) -> Vec<Suggestion> {
-    if !store.is_loaded() {
+    if !store.is_loaded() || bus.is_muted() {
         return Vec::new();
     }
 
@@ -159,6 +159,47 @@ pub fn compute_proactive_suggestions(store: &CourseStore, bus: &ContextBus) -> V
             section_id: f.section_id,
             unit_id: f.unit_id,
             lesson_id: f.lesson_id,
+        });
+    }
+
+    // P2: Soft Autopilot hygiene preview count
+    let soft_preview = crate::autopilot::preview_soft_autopilot(&store.bundle);
+    if soft_preview.total_changes() > 0 && !bus.is_deferred("p2-soft-hygiene") {
+        out.push(Suggestion {
+            id: "p2-soft-hygiene".to_string(),
+            priority: Priority::P2,
+            title: format!("发现 {} 处可自动规范化的卫生项", soft_preview.total_changes()),
+            why: soft_preview.human_summary(),
+            preview_summary: "点击预览后一键应用（支持 Ctrl+Z 撤销）".to_string(),
+            action: SuggestionAction::RunSoftAutopilot,
+            section_id: String::new(),
+            unit_id: String::new(),
+            lesson_id: String::new(),
+        });
+    }
+
+    // P2: needs_review vocab count
+    let needs_review_cnt = store
+        .bundle
+        .vocab
+        .iter()
+        .filter(|v| {
+            v.tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("needs-review") || t.eq_ignore_ascii_case("needs_review"))
+        })
+        .count();
+    if needs_review_cnt > 0 && !bus.is_deferred("p2-needs-review-vocab") {
+        out.push(Suggestion {
+            id: "p2-needs-review-vocab".to_string(),
+            priority: Priority::P2,
+            title: format!("{needs_review_cnt} 条词汇标记为 needs-review"),
+            why: "这些词条需要人工审校或补全释义与标签。".to_string(),
+            preview_summary: "打开语言资源库查看".to_string(),
+            action: SuggestionAction::OpenResourcesTab,
+            section_id: String::new(),
+            unit_id: String::new(),
+            lesson_id: String::new(),
         });
     }
 

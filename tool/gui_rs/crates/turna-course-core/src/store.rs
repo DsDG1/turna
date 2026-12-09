@@ -90,6 +90,24 @@ impl CourseStore {
         self.redo_stack.clear();
     }
 
+    /// Push a pre-mutation snapshot if `self.bundle` actually changed compared to `before`.
+    pub fn push_undo_if_changed(&mut self, before: CourseBundle) -> bool {
+        if self.bundle == before {
+            return false;
+        }
+        self.undo_stack.push(before);
+        if self.undo_stack.len() > self.max_undo {
+            let overflow = self.undo_stack.len() - self.max_undo;
+            self.undo_stack.drain(0..overflow);
+        }
+        self.redo_stack.clear();
+        true
+    }
+
+    pub fn saved_snapshot(&self) -> &CourseBundle {
+        &self.saved_snapshot
+    }
+
     pub fn undo(&mut self) -> bool {
         if let Some(prev) = self.undo_stack.pop() {
             self.redo_stack.push(self.bundle.clone());
@@ -533,6 +551,234 @@ impl CourseStore {
             self.undo();
         }
         removed
+    }
+
+    /// Add a new lesson with custom initial content JSON (used by FunctionalLessonWizard / NewLessonDialog).
+    pub fn add_lesson_with_content(
+        &mut self,
+        section_id: &str,
+        unit_id: &str,
+        name: impl Into<String>,
+        template: TemplateType,
+        content: serde_json::Value,
+    ) -> Option<String> {
+        let sec_idx = self.bundle.sections.iter().position(|s| s.id == section_id)?;
+        let u_idx = self.bundle.sections[sec_idx]
+            .units
+            .iter()
+            .position(|u| u.id == unit_id)?;
+        self.push_undo();
+        let id = CourseBundle::next_short_id("l");
+        let content_map = content
+            .as_object()
+            .cloned()
+            .unwrap_or_else(|| template.default_content());
+        self.bundle.sections[sec_idx].units[u_idx]
+            .lessons
+            .push(Lesson {
+                id: id.clone(),
+                name: name.into(),
+                description: String::new(),
+                template: Some(template.as_str().to_string()),
+                prerequisite_lesson_ids: Vec::new(),
+                content: content_map,
+                extra: Default::default(),
+            });
+        Some(id)
+    }
+
+    /// Move a lesson across units/sections (reparent) in one Undo step.
+    pub fn reparent_lesson(
+        &mut self,
+        from_sec: &str,
+        from_unit: &str,
+        lesson_id: &str,
+        to_sec: &str,
+        to_unit: &str,
+    ) -> bool {
+        if from_sec == to_sec && from_unit == to_unit {
+            return false;
+        }
+        let Some(fs) = self.bundle.sections.iter().position(|s| s.id == from_sec) else {
+            return false;
+        };
+        let Some(fu) = self.bundle.sections[fs].units.iter().position(|u| u.id == from_unit) else {
+            return false;
+        };
+        let Some(fl) = self.bundle.sections[fs].units[fu]
+            .lessons
+            .iter()
+            .position(|l| l.id == lesson_id)
+        else {
+            return false;
+        };
+        let Some(ts) = self.bundle.sections.iter().position(|s| s.id == to_sec) else {
+            return false;
+        };
+        let Some(tu) = self.bundle.sections[ts].units.iter().position(|u| u.id == to_unit) else {
+            return false;
+        };
+        self.push_undo();
+        let lesson = self.bundle.sections[fs].units[fu].lessons.remove(fl);
+        self.bundle.sections[ts].units[tu].lessons.push(lesson);
+        true
+    }
+
+    /// Move a unit to another section (reparent) in one Undo step.
+    pub fn reparent_unit(&mut self, from_sec: &str, unit_id: &str, to_sec: &str) -> bool {
+        if from_sec == to_sec {
+            return false;
+        }
+        let Some(fs) = self.bundle.sections.iter().position(|s| s.id == from_sec) else {
+            return false;
+        };
+        let Some(fu) = self.bundle.sections[fs].units.iter().position(|u| u.id == unit_id) else {
+            return false;
+        };
+        let Some(ts) = self.bundle.sections.iter().position(|s| s.id == to_sec) else {
+            return false;
+        };
+        self.push_undo();
+        let unit = self.bundle.sections[fs].units.remove(fu);
+        self.bundle.sections[ts].units.push(unit);
+        true
+    }
+
+    pub fn rename_section(&mut self, section_id: &str, new_name: impl Into<String>) -> bool {
+        let new_name = new_name.into();
+        let Some(sec) = self.bundle.sections.iter_mut().find(|s| s.id == section_id) else {
+            return false;
+        };
+        if sec.name == new_name {
+            return false;
+        }
+        self.push_undo();
+        if let Some(sec) = self.bundle.sections.iter_mut().find(|s| s.id == section_id) {
+            sec.name = new_name.clone();
+        }
+        if let Some(sh) = self.bundle.index.sections.iter_mut().find(|s| s.id == section_id) {
+            sh.name = new_name;
+        }
+        true
+    }
+
+    pub fn rename_unit(&mut self, section_id: &str, unit_id: &str, new_name: impl Into<String>) -> bool {
+        let new_name = new_name.into();
+        let exists = self
+            .bundle
+            .sections
+            .iter()
+            .find(|s| s.id == section_id)
+            .and_then(|s| s.units.iter().find(|u| u.id == unit_id))
+            .map(|u| u.name != new_name)
+            .unwrap_or(false);
+        if !exists {
+            return false;
+        }
+        self.push_undo();
+        if let Some(u) = self
+            .bundle
+            .sections
+            .iter_mut()
+            .find(|s| s.id == section_id)
+            .and_then(|s| s.units.iter_mut().find(|u| u.id == unit_id))
+        {
+            u.name = new_name;
+            return true;
+        }
+        false
+    }
+
+    pub fn rename_lesson(
+        &mut self,
+        section_id: &str,
+        unit_id: &str,
+        lesson_id: &str,
+        new_name: impl Into<String>,
+    ) -> bool {
+        let new_name = new_name.into();
+        let exists = self
+            .bundle
+            .sections
+            .iter()
+            .find(|s| s.id == section_id)
+            .and_then(|s| s.units.iter().find(|u| u.id == unit_id))
+            .and_then(|u| u.lessons.iter().find(|l| l.id == lesson_id))
+            .map(|l| l.name != new_name)
+            .unwrap_or(false);
+        if !exists {
+            return false;
+        }
+        self.push_undo();
+        if let Some(l) = self
+            .bundle
+            .sections
+            .iter_mut()
+            .find(|s| s.id == section_id)
+            .and_then(|s| s.units.iter_mut().find(|u| u.id == unit_id))
+            .and_then(|u| u.lessons.iter_mut().find(|l| l.id == lesson_id))
+        {
+            l.name = new_name;
+            return true;
+        }
+        false
+    }
+
+    /// Batch-clone lessons in one Undo step.
+    pub fn clone_lessons_batch(&mut self, targets: &[(String, String, String)]) -> usize {
+        if targets.is_empty() {
+            return 0;
+        }
+        self.push_undo();
+        let mut cloned_count = 0usize;
+        for (sid, uid, lid) in targets {
+            if let Some(u) = self
+                .bundle
+                .sections
+                .iter_mut()
+                .find(|s| s.id == *sid)
+                .and_then(|s| s.units.iter_mut().find(|u| u.id == *uid))
+            {
+                if let Some(pos) = u.lessons.iter().position(|l| l.id == *lid) {
+                    let mut copy = u.lessons[pos].clone();
+                    copy.id = CourseBundle::next_short_id("l");
+                    copy.name = format!("{} (副本)", copy.name);
+                    u.lessons.insert(pos + 1, copy);
+                    cloned_count += 1;
+                }
+            }
+        }
+        if cloned_count == 0 {
+            self.undo();
+        }
+        cloned_count
+    }
+
+    /// Batch-apply a preset to multiple lessons in one Undo step.
+    pub fn apply_preset_batch(&mut self, targets: &[(String, String, String)], preset_id: &str) -> usize {
+        if targets.is_empty() {
+            return 0;
+        }
+        self.push_undo();
+        let mut applied = 0usize;
+        for (sid, uid, lid) in targets {
+            if let Some(lesson) = self
+                .bundle
+                .sections
+                .iter_mut()
+                .find(|s| s.id == *sid)
+                .and_then(|s| s.units.iter_mut().find(|u| u.id == *uid))
+                .and_then(|u| u.lessons.iter_mut().find(|l| l.id == *lid))
+            {
+                if crate::presets::apply_preset_to_lesson(lesson, preset_id) {
+                    applied += 1;
+                }
+            }
+        }
+        if applied == 0 {
+            self.undo();
+        }
+        applied
     }
 
     /// Locate `(section_id, unit_id, lesson_id)` from a validation/lint path string (best-effort).

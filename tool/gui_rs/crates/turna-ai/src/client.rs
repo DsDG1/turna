@@ -198,6 +198,7 @@ impl AiClient {
             "messages": messages,
             "temperature": cfg.temperature,
             "stream": true,
+            "stream_options": { "include_usage": true },
         });
 
         let resp = self
@@ -252,6 +253,58 @@ impl AiClient {
             }
         }
         Ok(full)
+    }
+
+    /// Multimodal chat completion supporting text + base64 `image_url` attachments.
+    pub async fn chat_multimodal(
+        &self,
+        cfg: &AiConfig,
+        system_prompt: &str,
+        user_text: &str,
+        image_data_urls: &[String],
+        cancel: Option<&AtomicBool>,
+    ) -> Result<String, AiError> {
+        if cfg.api_key.trim().is_empty() {
+            return Err(AiError::MissingApiKey);
+        }
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(AiError::Cancelled);
+        }
+        let model = cfg.model_for(ModelRole::Chat);
+        let mut user_parts = vec![json!({ "type": "text", "text": user_text })];
+        for url in image_data_urls {
+            user_parts.push(json!({
+                "type": "image_url",
+                "image_url": { "url": url }
+            }));
+        }
+        let payload = json!({
+            "model": model,
+            "messages": [
+                { "role": "system", "content": system_prompt },
+                { "role": "user", "content": user_parts }
+            ],
+            "temperature": cfg.temperature,
+        });
+        let resp = self
+            .http
+            .post(cfg.chat_completions_url())
+            .bearer_auth(cfg.api_key.trim())
+            .timeout(Duration::from_secs(cfg.timeout_secs.max(15)))
+            .json(&payload)
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(AiError::HttpStatus {
+                status: status.as_u16(),
+                body: text,
+            });
+        }
+        let val: Value = serde_json::from_str(&text).map_err(|e| AiError::Json(e.to_string()))?;
+        record_usage_from_json(&self.usage, model, &val);
+        Ok(extract_message_content(&val).unwrap_or_default())
     }
 }
 

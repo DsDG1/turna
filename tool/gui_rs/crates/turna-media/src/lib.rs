@@ -3,16 +3,23 @@ pub mod preview;
 pub mod tts;
 
 pub use delivery::{
-    audit_delivery_media_gate, collect_course_media_references, compute_content_diff,
-    render_delivery_report_md, resolve_asset_on_disk, sounds_lang_dir, ContentDiffSummary,
-    CourseMediaRefs, MediaGateIssue, MediaGateReport,
+    audit_delivery_media_gate, bump_semver_patch, collect_course_media_references,
+    compute_content_diff, deliver_builtin_course, deliver_turnapack, finalize_course_with_bump,
+    load_audio_manifest_entries, load_media_manifest_entries, register_missing_media_entries,
+    render_delivery_report_md, resolve_asset_on_disk, save_audio_manifest_entries,
+    save_media_manifest_entries, sounds_lang_dir, AudioManifestEntry, ContentDiffSummary,
+    CourseMediaRefs, MediaGateIssue, MediaGateReport, MediaManifestEntry,
 };
 pub use preview::{
-    export_course_preview_site, publish_preview_via_scp, render_section_preview_html,
+    append_preview_feedback, export_course_preview_site, load_preview_feedback,
+    mark_feedback_handled, publish_preview_via_scp, render_section_preview_html,
+    render_section_preview_html_ext, save_preview_feedback, start_local_preview_server,
+    LocalPreviewServerHandle, PreviewFeedbackItem,
 };
 pub use tts::{
-    collect_listening_tts_targets, decode_hex, derive_language_boost, synthesize_minimax_mp3,
-    ListeningAudioTask, TtsError, TtsRequestConfig, SUPPORTED_MODELS,
+    collect_listening_tts_targets, decode_audio_hex_or_base64, decode_hex, derive_language_boost,
+    synthesize_minimax_mp3, ListeningAudioTask, TtsError, TtsRequestConfig, SUPPORTED_MODELS,
+    TTS_EMOTIONS, TTS_LANGUAGE_BOOSTS, TTS_VOICE_CHOICES,
 };
 
 #[cfg(test)]
@@ -88,5 +95,34 @@ mod tests {
         assert!(idx.is_file());
         let html = fs::read_to_string(out_dir.join("section1.html")).unwrap();
         assert!(html.contains("Renamed"));
+    }
+
+    #[test]
+    fn manifest_rw_turnapack_and_base64_tts_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
+
+        // Base64 fallback decoder
+        let decoded = decode_audio_hex_or_base64("SGVsbG8=").unwrap();
+        assert_eq!(decoded, b"Hello");
+
+        // Manifest RW roundtrip
+        let entries = vec![MediaManifestEntry {
+            asset: "media/images/a.png".to_string(),
+            alt: "test".to_string(),
+            source: "author".to_string(),
+            generated_by: String::new(),
+            review_status: "approved".to_string(),
+        }];
+        save_media_manifest_entries(tmp.path(), &entries).unwrap();
+        let loaded = load_media_manifest_entries(tmp.path());
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].review_status, "approved");
+
+        // .turnapack export
+        let pack_path = tmp.path().join("out.turnapack");
+        let msg = deliver_turnapack(&bundle, tmp.path(), &pack_path, "CC-BY-SA-4.0").unwrap();
+        assert!(msg.contains("turnapack"));
+        assert!(pack_path.is_file());
     }
 }

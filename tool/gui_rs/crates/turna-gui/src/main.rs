@@ -1,8 +1,12 @@
 mod app;
 mod dialogs;
+mod icons;
+mod media_player;
 mod settings;
 mod theme;
+mod ui_kit;
 mod views;
+mod workspace;
 
 use std::path::PathBuf;
 
@@ -22,10 +26,12 @@ fn main() -> eframe::Result<()> {
 
     let saved_settings = AppSettings::load();
 
+    let init_w = saved_settings.window_width.clamp(920.0, 2560.0);
+    let init_h = saved_settings.window_height.clamp(600.0, 1600.0);
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Turna Course Editor (Rust)")
-            .with_inner_size([1360.0, 840.0])
+            .with_inner_size([init_w, init_h])
             .with_min_inner_size([920.0, 600.0]),
         ..Default::default()
     };
@@ -34,6 +40,7 @@ fn main() -> eframe::Result<()> {
         "Turna Course Editor (Rust)",
         native_options,
         Box::new(move |cc| {
+            egui_extras::install_image_loaders(&cc.egui_ctx);
             theme::install_cjk_fonts(&cc.egui_ctx);
             theme::apply_theme(&cc.egui_ctx, saved_settings.theme_mode());
             if (saved_settings.ui_scale - 1.0).abs() > 0.01 {

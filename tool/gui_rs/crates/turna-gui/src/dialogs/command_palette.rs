@@ -5,6 +5,7 @@ use turna_course_core::CourseStore;
 
 use crate::theme::BRAND_TEAL;
 use crate::views::SelectedNode;
+use crate::workspace::WorkspacePreset;
 
 #[derive(Debug, Clone)]
 pub enum PaletteAction {
@@ -13,6 +14,9 @@ pub enum PaletteAction {
     SwitchOverview,
     SwitchResources,
     SwitchTeacher,
+    ToggleValidationPane,
+    ApplyWorkspacePreset(WorkspacePreset),
+    ResetWorkspaceLayout,
     OpenCoursePlan,
     OpenDeliveryCheck,
     OpenAudioGenerator,
@@ -65,14 +69,14 @@ pub fn show_command_palette(
 
     let mut items = vec![
         PaletteItem {
-            category: "视图",
-            title: "切换到编辑视图".to_string(),
+            category: "窗口",
+            title: "打开 / 聚焦编辑器窗口".to_string(),
             subtitle: "Ctrl+1".to_string(),
             action: PaletteAction::SwitchEditor,
         },
         PaletteItem {
-            category: "视图",
-            title: "切换到 AI 课程工坊 (四阶段画布)".to_string(),
+            category: "窗口",
+            title: "打开 / 聚焦 AI 课程工坊窗口 (四阶段画布)".to_string(),
             subtitle: "Ctrl+2".to_string(),
             action: PaletteAction::SwitchWorkshop,
         },
@@ -113,22 +117,58 @@ pub fn show_command_palette(
             action: PaletteAction::RunSoftAutopilot,
         },
         PaletteItem {
-            category: "视图",
-            title: "切换到课程总览与体检".to_string(),
+            category: "窗口",
+            title: "打开 / 聚焦课程总览与体检窗口".to_string(),
             subtitle: "Ctrl+3".to_string(),
             action: PaletteAction::SwitchOverview,
         },
         PaletteItem {
-            category: "视图",
-            title: "切换到语言资源库".to_string(),
+            category: "窗口",
+            title: "打开 / 聚焦语言资源库窗口".to_string(),
             subtitle: "Ctrl+4".to_string(),
             action: PaletteAction::SwitchResources,
         },
         PaletteItem {
-            category: "视图",
-            title: "切换到教师试做模式".to_string(),
+            category: "窗口",
+            title: "打开 / 聚焦教师试做窗口".to_string(),
             subtitle: "Ctrl+5".to_string(),
             action: PaletteAction::SwitchTeacher,
+        },
+        PaletteItem {
+            category: "窗口",
+            title: "打开 / 关闭校验问题窗口".to_string(),
+            subtitle: "Ctrl+Shift+M".to_string(),
+            action: PaletteAction::ToggleValidationPane,
+        },
+        PaletteItem {
+            category: "布局",
+            title: "切换布局：精编模式（树 + 编辑 + 试做/助手）".to_string(),
+            subtitle: "工作区预设".to_string(),
+            action: PaletteAction::ApplyWorkspacePreset(WorkspacePreset::Authoring),
+        },
+        PaletteItem {
+            category: "布局",
+            title: "切换布局：AI 生产模式（树 + 工坊/编辑 + 助手）".to_string(),
+            subtitle: "工作区预设".to_string(),
+            action: PaletteAction::ApplyWorkspacePreset(WorkspacePreset::AiWorkshop),
+        },
+        PaletteItem {
+            category: "布局",
+            title: "切换布局：质检发布模式（树 + 总览 + 校验 + 试做）".to_string(),
+            subtitle: "工作区预设".to_string(),
+            action: PaletteAction::ApplyWorkspacePreset(WorkspacePreset::QualityReview),
+        },
+        PaletteItem {
+            category: "布局",
+            title: "切换布局：多窗浮层模式（自由浮动窗口组）".to_string(),
+            subtitle: "工作区预设".to_string(),
+            action: PaletteAction::ApplyWorkspacePreset(WorkspacePreset::FloatingStudio),
+        },
+        PaletteItem {
+            category: "布局",
+            title: "重置当前窗口布局".to_string(),
+            subtitle: "恢复预设默认排布".to_string(),
+            action: PaletteAction::ResetWorkspaceLayout,
         },
         PaletteItem {
             category: "动作",
@@ -173,8 +213,8 @@ pub fn show_command_palette(
             action: PaletteAction::ToggleTheme,
         },
         PaletteItem {
-            category: "动作",
-            title: "显示 / 隐藏左侧课程树".to_string(),
+            category: "窗口",
+            title: "打开 / 关闭课程树窗口".to_string(),
             subtitle: "Ctrl+B".to_string(),
             action: PaletteAction::ToggleSidebar,
         },

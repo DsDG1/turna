@@ -1,7 +1,9 @@
+pub mod diff;
 pub mod exchange;
 pub mod grading;
 pub mod health;
 pub mod io;
+pub mod media_service;
 pub mod merge;
 pub mod model;
 pub mod native_validator;
@@ -12,6 +14,7 @@ pub mod stats;
 pub mod store;
 pub mod validator;
 
+pub use diff::{diff_bundles, diff_sections, DiffKind, StructuralDiffEntry, StructuralDiffReport};
 pub use exchange::{
     detect_duplicates, detect_term_conflicts, export_expressions_csv, export_grammar_csv,
     export_resource_pack, import_expressions_csv, import_grammar_csv, import_resource_pack,
@@ -28,6 +31,10 @@ pub use health::{
 pub use io::{
     decode_utf8_or_gbk, export_vocab_csv, import_vocab_csv, is_course_dir, load_course,
     project_section_shells, write_files_to_dir, CourseError,
+};
+pub use media_service::{
+    copy_into_course_media, reject_unsafe_media_value, safe_filename, MediaKind,
+    ALLOWED_AUDIO_EXTENSIONS, ALLOWED_IMAGE_EXTENSIONS,
 };
 pub use merge::{
     apply_section_merge, parse_section_draft, preview_section_merge, ImportStrategy,
@@ -410,5 +417,41 @@ mod tests {
                 assert!(!cli_res.ok, "CLI validator missed broken fixture: {name}");
             }
         }
+    }
+
+    #[test]
+    fn media_service_rejects_traversal_and_copies_safely() {
+        assert!(reject_unsafe_media_value("../secret.png").is_err());
+        assert!(reject_unsafe_media_value("https://evil.test/a.png").is_err());
+        assert!(reject_unsafe_media_value("media/images/ok.png").is_ok());
+        assert_eq!(safe_filename("hello world!.PNG"), "hello_world.png");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("sample.png");
+        std::fs::write(&src, b"\x89PNG\r\n").unwrap();
+        let rel = copy_into_course_media(tmp.path(), &src, MediaKind::Image, Some("images")).unwrap();
+        assert_eq!(rel, "media/images/sample.png");
+        assert!(tmp.path().join(&rel).is_file());
+    }
+
+    #[test]
+    fn structural_diff_and_reparent_undo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _ = init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
+        let mut store = CourseStore::new();
+        store.load(tmp.path()).unwrap();
+
+        let s1 = store.bundle.sections[0].id.clone();
+        let u1 = store.bundle.sections[0].units[0].id.clone();
+        let l1 = store.bundle.sections[0].units[0].lessons[0].id.clone();
+        let s2 = store.add_section("Sec 2", Some("A2".to_string()));
+        let u2 = store.add_unit(&s2, "Unit 2").unwrap();
+
+        let before_bundle = store.bundle.clone();
+        assert!(store.reparent_lesson(&s1, &u1, &l1, &s2, &u2));
+        let rep = diff_bundles(&before_bundle, &store.bundle);
+        assert!(!rep.is_empty());
+        assert!(store.undo());
+        assert_eq!(store.bundle, before_bundle);
     }
 }

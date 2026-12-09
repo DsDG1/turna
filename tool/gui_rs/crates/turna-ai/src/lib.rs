@@ -2,6 +2,7 @@ pub mod cache;
 pub mod client;
 pub mod config;
 pub mod course_plan;
+pub mod node_ops;
 pub mod pipeline;
 pub mod textbook;
 pub mod usage;
@@ -10,17 +11,24 @@ pub use cache::{CacheStats, ResponseCache};
 pub use client::{parse_json_obj, AiClient};
 pub use config::{AiConfig, AiError, ChatMessage, ModelRole, SchemaStrictness};
 pub use course_plan::{
-    assign_deterministic_plan_ids, parse_syllabus_heuristic, validate_course_plan, CoursePlan,
-    CoursePlanParams, CoursePlanStore, PlannedSection, PlannedWord,
+    ai_generate_course_plan, assign_deterministic_plan_ids, parse_syllabus_heuristic,
+    validate_course_plan, CoursePlan, CoursePlanParams, CoursePlanStore, PlannedSection,
+    PlannedWord,
+};
+pub use node_ops::{
+    ai_diagnose_error, ai_edit_lesson, ai_edit_section, ai_fix_section_problems, ai_rewrite_item,
+    build_quality_campaign_items, redact_local_paths, QualityCampaignItem,
 };
 pub use pipeline::{
-    initial_pipeline_steps, run_generation_pipeline, score_section_quality, DraftGenerationRequest,
-    GenerationMode, PipelineResult, PipelineStep, QualityReport, StepStatus,
+    initial_pipeline_steps, run_generation_pipeline, score_section_quality, section_json_schema,
+    validate_section_with_native, DraftGenerationRequest, GenerationMode, PipelineResult,
+    PipelineStep, QualityDimensionScore, QualityReport, StepStatus,
 };
 pub use textbook::{
-    extract_chapter_knowledge, load_source_text, merge_extracted_knowledge, profile_document,
-    promote_plain_headings, slice_chapter_windows, slugify, split_chapters_auto, Chapter,
-    DocumentKind, DocumentProfile, KnowledgeItem, TextbookProject, WorkshopStage,
+    analyze_extraction_quality, extract_chapter_knowledge, load_source_text,
+    merge_extracted_knowledge, profile_document, promote_plain_headings, slice_chapter_windows,
+    slugify, split_chapters_auto, Chapter, DocumentKind, DocumentProfile,
+    ExtractionQualitySummary, KnowledgeItem, TextbookProject, WorkshopStage,
 };
 pub use usage::{UsageSnapshot, UsageTracker};
 

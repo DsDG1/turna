@@ -95,3 +95,11 @@ tool/gui_rs/
 ### M6 — Experience OS 与右侧 Copilot Dock（已完成）
 - [x] 新增 `turna-experience` crate：`ContextBus`、`DeferStore`、`CircuitBreaker`、`P0~P3` 主动建议引擎、`IntentRouter` 自然语言意图路由、`SoftAutopilot` 保存前安全规范化。
 - [x] `turna-gui` 接入右侧可折叠 Copilot Dock（`Ctrl+J`、`[`/`]` 切换建议、Activity Bar 未读角标）与底部状态栏上方悬浮 PreviewHost 待应用确认条。
+
+### M7 — 全量功能补齐与生产级闭环（已完成）
+- [x] **核心编辑与工作流**：全编辑器/属性/表单/蓝图自动接入 Undo 栈；补齐 Section/Unit/Lesson 先修依赖与 `linkedGrammarPointIds`；新增 `media_service` 媒体选择器安全拷入；导览 5 种 `GuideBlock` 可视化编辑、阅读篇章全字段与蓝图内联题项编辑；课程树多选批量操作、跨级 Reparent、`F2`/`Del`/`Ctrl+↑↓` 快捷键与展开折叠；新增通用三色结构 Diff 弹窗、新建课时/功能课三步向导；课程总览展开 Unit 与可点击 Lesson 芯片。
+- [x] **教师模式与本地媒体**：启用 `egui_extras` 光栅图 + SVG 渲染及跨平台本地音频播放器；补齐全部 17 种互动题型试做、5 种导览块交互试做、土语特殊字符栏、答错 AI 优化入口、教师内联卡片出题（含题级 AI 改写芯片与选词一键生成练习）及简化教师词库表。
+- [x] **资源、定稿交付、TTS 与网页预览**：资源库补齐 `pos`/标签/音频选配与试听/引入课/语法配套练习弹窗/多选批量删/完整查重冲突弹窗；新增 `ManifestDialog` 清单审校写盘；定稿窗口补齐 6 域 Diff、确认定稿版本号联动 Bump、内置课登记（`assets/courses/manifest.json`）与 `.turnapack` 打包；MiniMax TTS 补齐官方下拉预设、base64 解码、取消按钮与保存联动；网页预览补齐 17 题型渲染、内置 Tokio 本地审校 HTTP 服务与评论反馈收集 + AI 自动修订闭环。
+- [x] **Git 协作修复**：三表（vocab/expressions/grammar）双向同步；后台异步线程执行消除 UI 冻结；LAN Smart HTTP 彻底修复 64KB 截断（支持完整 `Content-Length`、`Transfer-Encoding: chunked` 与 CGI `Status:` 头）；留言板兼容原版 `.collaboration_memo.json` 并补齐编辑/分页/删除自动同步；补齐已保存远程目录、分支切换/删除、提交 Reset/Revert 与仓库文件浏览器。
+- [x] **AI 引擎、单节点编辑、工坊与整门规划**：`turna-ai` 补齐多模态图片调用、流式 `include_usage`、6 维教学质量评分、真实 `section_json_schema` 约束、真正两阶段 Refine 流水线 + `NativeCourseValidator` 校验回灌重修循环；新增单节点 AI 编辑、校验错误 AI 自动修正、质量专项战役与脱敏 AI 错误诊断弹窗（全经三色 Diff + Undo）；工坊补齐项目删除、抽取取消中断、课型选择与聊天历史注入；整门课程规划补齐 LLM 大纲与全局词表生成、已保存规划切换/删除、全局词表/JSON Tab 及顺序批量生成。
+- [x] **Experience OS & 8-Tab 设置**：补齐 `SoftAutopilot` 全部清洗规则（零宽/重复空格/包裹引号/空标签）、`/` 斜杠命令体系、`/why` 本地诊断、`/compare` 章节对比、Goal 目标沙箱预演与合并弹窗、Ambient 伴随建议条、PreviewHost `Enter`/`Esc` 确认闸；完整迁齐 8 个设置标签页、4 套主题（含高对比度深/浅）、AI 连接测试、AI 用量面板与持久化操作日志。

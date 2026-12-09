@@ -332,6 +332,7 @@ fn show_project_library(ui: &mut Ui, state: &mut WorkshopState) {
             ui.weak("暂无工坊项目，点击上方按钮新建。");
         } else {
             let mut open_idx = None;
+            let mut delete_id = None;
             for (i, p) in state.projects.iter().enumerate() {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -345,6 +346,9 @@ fn show_project_library(ui: &mut Ui, state: &mut WorkshopState) {
                             p.knowledge.len()
                         ));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("🗑").on_hover_text("删除此工坊项目").clicked() {
+                                delete_id = Some(p.id.clone());
+                            }
                             if ui.button("打开 →").clicked() {
                                 open_idx = Some(i);
                             }
@@ -355,6 +359,13 @@ fn show_project_library(ui: &mut Ui, state: &mut WorkshopState) {
             }
             if let Some(idx) = open_idx {
                 state.active_project = Some(state.projects[idx].clone());
+            } else if let Some(pid) = delete_id {
+                let dir = state.projects_root.join(&pid);
+                if dir.exists() {
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
+                state.projects = TextbookProject::load_all(&state.projects_root);
+                state.status_notice = Some((format!("已删除项目 {pid}"), false));
             }
         }
     });
@@ -448,10 +459,22 @@ fn show_materials_stage(
                 .as_ref()
                 .map(|p| p.kind)
                 .unwrap_or(DocumentKind::Textbook);
+            state.cancel_flag.store(false, Ordering::Relaxed);
+            let cancel = Arc::clone(&state.cancel_flag);
             state.busy = true;
             state.busy_label = format!("正在抽取第 {ch_idx} 章...");
             rt.spawn(async move {
-                match extract_chapter_knowledge(&client, &cfg, &ch, &t_lang, &s_lang, doc_kind).await
+                match extract_chapter_knowledge(
+                    &client,
+                    &cfg,
+                    &ch,
+                    &t_lang,
+                    &s_lang,
+                    doc_kind,
+                    None,
+                    Some(&cancel),
+                )
+                .await
                 {
                     Ok((items, cascaded)) => {
                         let _ = tx.send(WorkshopEvent::ChapterExtracted {
@@ -565,6 +588,19 @@ fn show_draft_stage(
             if ui.add(egui::DragValue::new(&mut lc).range(1..=8)).changed() {
                 state.lessons_per_unit = lc as usize;
             }
+            ui.label("课型:");
+            egui::ComboBox::from_id_salt("workshop_tpl_combo")
+                .selected_text(&state.template)
+                .width(96.0)
+                .show_ui(ui, |ui| {
+                    for tpl in turna_course_core::TemplateType::ALL {
+                        ui.selectable_value(
+                            &mut state.template,
+                            tpl.as_str().to_string(),
+                            format!("{} ({})", tpl.label(), tpl.as_str()),
+                        );
+                    }
+                });
             ui.selectable_value(&mut state.mode, GenerationMode::Fast, "⚡ 快速");
             ui.selectable_value(&mut state.mode, GenerationMode::Refine, "🔬 精修流水线");
             if state.mode == GenerationMode::Refine {
@@ -585,6 +621,7 @@ fn show_draft_stage(
                     extra_prompt: state.extra_prompt.clone(),
                     target_lang: proj.target_lang.clone(),
                     grounded_pool: proj.grounded_pool_json(),
+                    chat_context: proj.chat_history.clone(),
                     skip_fix: state.skip_fix,
                     skip_explain: state.skip_explain,
                 };
@@ -642,67 +679,103 @@ fn show_draft_stage(
 
     ui.separator();
 
-    // Streaming chat area
+    // Streaming chat area (styled message bubbles)
+    let p = crate::theme::palette(ui.ctx());
     ScrollArea::vertical()
-        .max_height(260.0)
+        .max_height(280.0)
         .id_salt("workshop_chat_scroll")
         .show(ui, |ui| {
             for m in &proj.chat_history {
-                let prefix = if m.role == "user" { "👤 你" } else { "🤖 AI" };
-                ui.strong(prefix);
-                ui.label(&m.content);
+                let is_user = m.role == "user";
+                let (fill, stroke, title) = if is_user {
+                    (p.accent_subtle, p.accent, "你")
+                } else {
+                    (p.bg_elevated, p.border_subtle, "Turna AI")
+                };
+                egui::Frame::new()
+                    .fill(fill)
+                    .stroke(egui::Stroke::new(1.0_f32, stroke))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(title)
+                                .size(11.5)
+                                .strong()
+                                .color(if is_user { p.accent_text } else { p.text_secondary }),
+                        );
+                        ui.label(&m.content);
+                    });
                 ui.add_space(6.0);
             }
             if !state.streaming_reply.is_empty() {
-                ui.strong("🤖 AI (生成中...)");
-                ui.label(&state.streaming_reply);
+                egui::Frame::new()
+                    .fill(p.bg_elevated)
+                    .stroke(egui::Stroke::new(1.0_f32, p.accent))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Turna AI · 生成中...")
+                                .size(11.5)
+                                .strong()
+                                .color(p.accent_text),
+                        );
+                        ui.label(&state.streaming_reply);
+                    });
             }
         });
 
     ui.horizontal(|ui| {
-        ui.add(
-            TextEdit::singleline(&mut state.chat_input)
-                .hint_text("和 AI 对话讨论教学设计、例句或题型安排...")
-                .desired_width(ui.available_width() - 90.0),
-        );
-        if ui
-            .add_enabled(
-                !state.busy && !state.chat_input.trim().is_empty(),
-                egui::Button::new("发送"),
-            )
-            .clicked()
-        {
-            let text = std::mem::take(&mut state.chat_input);
-            proj.chat_history.push(ChatMessage::user(text));
-            let msgs = proj.chat_history.clone();
-            let client = Arc::clone(ai_client);
-            let cfg = ai_cfg.clone();
-            let tx = state.tx.clone();
-            let ctx_c = ctx.clone();
-            state.cancel_flag.store(false, Ordering::Relaxed);
-            let cancel = Arc::clone(&state.cancel_flag);
-            state.busy = true;
-            state.busy_label = "AI 回复中...".to_string();
-            rt.spawn(async move {
-                let tx_delta = tx.clone();
-                let ctx_delta = ctx_c.clone();
-                let res = client
-                    .chat_stream(&cfg, ModelRole::Chat, &msgs, Some(&cancel), |chunk| {
-                        let _ = tx_delta.send(WorkshopEvent::ChatDelta(chunk.to_string()));
-                        ctx_delta.request_repaint();
-                    })
-                    .await;
-                match res {
-                    Ok(_) => {
-                        let _ = tx.send(WorkshopEvent::ChatDone);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let send_clicked = ui
+                .add_enabled(
+                    !state.busy && !state.chat_input.trim().is_empty(),
+                    egui::Button::new("发送"),
+                )
+                .clicked();
+            ui.add(
+                TextEdit::singleline(&mut state.chat_input)
+                    .hint_text("和 AI 对话讨论教学设计、例句或题型安排...")
+                    .desired_width(f32::INFINITY),
+            );
+            if send_clicked {
+                let text = std::mem::take(&mut state.chat_input);
+                proj.chat_history.push(ChatMessage::user(text));
+                let mut msgs = vec![ChatMessage::system(format!(
+                    "你是 Turna 教研助手，正在与老师共同设计「{}」（语言：{}，CEFR：{}）章节课程。回答简洁具体，聚焦教学目标、例句与题型编排。",
+                    state.topic, proj.target_lang, state.level
+                ))];
+                msgs.extend(proj.chat_history.clone());
+                let client = Arc::clone(ai_client);
+                let cfg = ai_cfg.clone();
+                let tx = state.tx.clone();
+                let ctx_c = ctx.clone();
+                state.cancel_flag.store(false, Ordering::Relaxed);
+                let cancel = Arc::clone(&state.cancel_flag);
+                state.busy = true;
+                state.busy_label = "AI 回复中...".to_string();
+                rt.spawn(async move {
+                    let tx_delta = tx.clone();
+                    let ctx_delta = ctx_c.clone();
+                    let res = client
+                        .chat_stream(&cfg, ModelRole::Chat, &msgs, Some(&cancel), |chunk| {
+                            let _ = tx_delta.send(WorkshopEvent::ChatDelta(chunk.to_string()));
+                            ctx_delta.request_repaint();
+                        })
+                        .await;
+                    match res {
+                        Ok(_) => {
+                            let _ = tx.send(WorkshopEvent::ChatDone);
+                        }
+                        Err(e) => {
+                            let _ = tx.send(WorkshopEvent::Error(e.to_string()));
+                        }
                     }
-                    Err(e) => {
-                        let _ = tx.send(WorkshopEvent::Error(e.to_string()));
-                    }
-                }
-                ctx_c.request_repaint();
-            });
-        }
+                    ctx_c.request_repaint();
+                });
+            }
+        });
     });
 }
 

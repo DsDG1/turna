@@ -312,3 +312,149 @@ impl CoursePlanStore {
         Ok(())
     }
 }
+
+/// Generate a complete `CoursePlan` via LLM (including `can_do`, `global_vocab`,
+/// `new_word_ids`, and spiral `review_word_ids`), then run `assign_deterministic_plan_ids`
+/// and `validate_course_plan`.
+pub async fn ai_generate_course_plan(
+    client: &crate::client::AiClient,
+    cfg: &crate::config::AiConfig,
+    params: CoursePlanParams,
+    syllabus_hint: &str,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<CoursePlan, AiError> {
+    let sys = format!(
+        "你是 Turna 整门课程架构师。请为语言 `{}`（母语讲解：`{}`，CEFR：`{}`）设计一份完整的整门课程规划 JSON。\
+         输出结构必须是 JSON 对象：\
+         {{\"global_vocab\":[{{\"id\":\"w-xxx\",\"term\":\"...\",\"translation\":\"...\",\"pos\":\"noun\"}}],\
+         \"sections\":[{{\"title\":\"...\",\"level\":\"A1\",\"can_do\":\"...\",\"lesson_count\":4,\"new_word_ids\":[\"w-xxx\"],\"review_word_ids\":[\"w-yyy\"]}}]}}。\
+         要求：\
+         1. 生成 {} 个循序渐进的章节，每章约 {} 课时；\
+         2. 总词汇预算约 {} 词，每章引入新词并在后续章节通过 review_word_ids 安排螺旋复习；\
+         3. 所有 word_id 必须来自 global_vocab。",
+        params.target_lang,
+        params.source_lang,
+        params.cefr_range,
+        params.section_count.clamp(2, 16),
+        params.lessons_per_section.clamp(2, 8),
+        params.new_word_budget.max(20)
+    );
+    let user = format!(
+        "课程名称：{}\n总体 Can-Do：{}\n额外约束：{}\n教学纲领/参考：\n{}",
+        params.title,
+        params.can_do,
+        params.constraints,
+        if syllabus_hint.trim().is_empty() {
+            "（无固定纲领，请按 CEFR 交际场景标准编排）"
+        } else {
+            syllabus_hint
+        }
+    );
+    let val = client
+        .chat_json(
+            cfg,
+            &[
+                crate::config::ChatMessage::system(sys),
+                crate::config::ChatMessage::user(user),
+            ],
+            None,
+            cancel,
+        )
+        .await?;
+
+    let mut global_vocab = Vec::new();
+    if let Some(arr) = val.get("global_vocab").and_then(Value::as_array) {
+        for (idx, v) in arr.iter().enumerate() {
+            let term = v.get("term").and_then(Value::as_str).unwrap_or("").trim();
+            if term.is_empty() {
+                continue;
+            }
+            let id = v
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("w-plan-{:03}", idx + 1));
+            global_vocab.push(PlannedWord {
+                id,
+                term: term.to_string(),
+                translation: v
+                    .get("translation")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                pos: v.get("pos").and_then(Value::as_str).unwrap_or("").to_string(),
+                introduced_in_section: String::new(),
+            });
+        }
+    }
+
+    let mut sections = Vec::new();
+    if let Some(arr) = val.get("sections").and_then(Value::as_array) {
+        for s in arr {
+            let title = s
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("未命名章节")
+                .to_string();
+            let level = s
+                .get("level")
+                .and_then(Value::as_str)
+                .unwrap_or("A1")
+                .to_string();
+            let can_do = s
+                .get("can_do")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .or_else(|| {
+                    s.get("can_do").and_then(Value::as_array).map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("；")
+                    })
+                })
+                .unwrap_or_default();
+            let lesson_count = s
+                .get("lesson_count")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(params.lessons_per_section);
+            let new_word_ids: Vec<String> = s
+                .get("new_word_ids")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                .unwrap_or_default();
+            let review_word_ids: Vec<String> = s
+                .get("review_word_ids")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                .unwrap_or_default();
+            sections.push(PlannedSection {
+                id: String::new(),
+                title,
+                level,
+                can_do,
+                lesson_count,
+                new_word_ids,
+                review_word_ids,
+                generated: false,
+            });
+        }
+    }
+
+    if sections.is_empty() {
+        return Ok(parse_syllabus_heuristic(syllabus_hint, &params));
+    }
+
+    let mut plan = CoursePlan {
+        id: format!("plan-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+        params,
+        sections,
+        global_vocab,
+        warnings: Vec::new(),
+    };
+    assign_deterministic_plan_ids(&mut plan);
+    plan.warnings = validate_course_plan(&plan);
+    Ok(plan)
+}

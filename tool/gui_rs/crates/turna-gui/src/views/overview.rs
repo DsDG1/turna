@@ -3,7 +3,9 @@
 use egui::{Color32, ProgressBar, RichText, ScrollArea, Ui};
 use turna_course_core::{CourseStore, InteractionType, OverviewStats, TemplateType};
 
-use crate::theme::{BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
+use crate::icons::Icon;
+use crate::theme::{palette, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
+use crate::ui_kit::{kpi_tile, secondary_button, soft_badge, surface_card};
 use crate::views::health::{show_health_panel, HealthViewState};
 use crate::views::SelectedNode;
 
@@ -24,21 +26,23 @@ pub fn show_overview_view(
     let mut jump: Option<SelectedNode> = None;
     let stats = OverviewStats::compute(&store.bundle, &store.last_problems);
 
+    let p = palette(ui.ctx());
     ui.horizontal(|ui| {
-        ui.heading("🗺 课程总览");
+        ui.add(Icon::Map.widget(20.0, p.accent_text));
+        ui.heading("课程总览");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let health_btn = if state.show_health {
-                "🩺 收起课程体检"
+                "收起课程体检"
             } else {
-                "🩺 课程体检"
+                "课程体检"
             };
-            if ui.button(health_btn).clicked() {
+            if secondary_button(ui, Some(Icon::Zap), health_btn).clicked() {
                 state.show_health = !state.show_health;
                 if state.show_health && !state.health.scanned {
                     state.health.refresh(store);
                 }
             }
-            if ui.button("📄 导出 Markdown").clicked() {
+            if secondary_button(ui, Some(Icon::Download), "导出 Markdown").clicked() {
                 let md = stats.to_markdown(&store.bundle.index.language);
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name("course_overview.md")
@@ -56,28 +60,27 @@ pub fn show_overview_view(
                 }
             }
             if let Some(msg) = &state.export_status {
-                ui.label(RichText::new(msg).small().weak());
+                ui.label(RichText::new(msg).small().color(p.text_secondary));
             }
         });
     });
-    ui.separator();
+    ui.add_space(6.0);
 
     if state.show_health {
-        ui.add_space(6.0);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        surface_card(ui, |ui| {
             if let Some(target) = show_health_panel(ui, store, &mut state.health) {
                 jump = Some(target);
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
     }
 
-    // KPI summary cards
+    // KPI summary cards (3px accent top bar)
     ui.horizontal_wrapped(|ui| {
-        kpi_card(ui, "Sections", &stats.section_count.to_string(), BRAND_TEAL);
-        kpi_card(ui, "Units", &stats.unit_count.to_string(), BRAND_TEAL);
-        kpi_card(ui, "Lessons", &stats.lesson_count.to_string(), BRAND_TEAL);
-        kpi_card(
+        kpi_tile(ui, "Sections", &stats.section_count.to_string(), BRAND_TEAL, None);
+        kpi_tile(ui, "Units", &stats.unit_count.to_string(), BRAND_TEAL, None);
+        kpi_tile(ui, "Lessons", &stats.lesson_count.to_string(), BRAND_TEAL, None);
+        kpi_tile(
             ui,
             "空课时",
             &stats.empty_lesson_count.to_string(),
@@ -86,9 +89,10 @@ pub fn show_overview_view(
             } else {
                 SUCCESS_GREEN
             },
+            None,
         );
-        kpi_card(ui, "总题/页数", &stats.total_items.to_string(), BRAND_TEAL);
-        kpi_card(
+        kpi_tile(ui, "总题 / 页数", &stats.total_items.to_string(), BRAND_TEAL, None);
+        kpi_tile(
             ui,
             "校验错误",
             &stats.error_count.to_string(),
@@ -97,8 +101,9 @@ pub fn show_overview_view(
             } else {
                 SUCCESS_GREEN
             },
+            None,
         );
-        kpi_card(
+        kpi_tile(
             ui,
             "Lint 警告",
             &stats.warning_count.to_string(),
@@ -107,14 +112,16 @@ pub fn show_overview_view(
             } else {
                 SUCCESS_GREEN
             },
+            None,
         );
     });
 
     ui.add_space(10.0);
 
-    // Resource coverage bars
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.label(RichText::new("资源覆盖率").strong());
+    // Resource coverage bars inside a sleek surface card
+    surface_card(ui, |ui| {
+        ui.label(RichText::new("资源覆盖率").size(14.5).strong().color(p.text));
+        ui.add_space(4.0);
         coverage_row(ui, "词汇 (vocab)", stats.vocab_referenced, stats.vocab_total);
         coverage_row(
             ui,
@@ -187,25 +194,25 @@ pub fn show_overview_view(
                     }
                 }
 
-                egui::Frame::group(ui.style()).show(ui, |ui| {
+                surface_card(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&sec_summary.name).strong().size(15.0));
-                        ui.monospace(&sec_summary.id);
+                        ui.label(RichText::new(&sec_summary.name).strong().size(15.5));
+                        ui.label(RichText::new(&sec_summary.id).monospace().size(12.0).color(p.text_muted));
                         if !sec_summary.level.is_empty() {
-                            ui.label(
-                                RichText::new(format!("[{}]", sec_summary.level))
-                                    .color(BRAND_TEAL)
-                                    .strong(),
-                            );
+                            soft_badge(ui, &sec_summary.level, p.accent_text);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(format!(
-                                "{} Units · {} Lessons (空 {}) · {} 题/页",
-                                sec_summary.unit_count,
-                                sec_summary.lesson_count,
-                                sec_summary.empty_lesson_count,
-                                sec_summary.item_count
-                            ));
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} Units · {} Lessons (空 {}) · {} 题/页",
+                                    sec_summary.unit_count,
+                                    sec_summary.lesson_count,
+                                    sec_summary.empty_lesson_count,
+                                    sec_summary.item_count
+                                ))
+                                .size(12.0)
+                                .color(p.text_secondary),
+                            );
                         });
                     });
 
@@ -222,21 +229,63 @@ pub fn show_overview_view(
                             .collect();
                         ui.label(RichText::new(summary_str.join(" · ")).small().weak());
                     }
+
+                    // Expand Units and clickable Lesson chips (matches course_overview.py)
+                    ui.add_space(4.0);
+                    for unit in &section.units {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .selectable_label(false, RichText::new(format!("📘 {}", unit.name)).strong().small())
+                                .clicked()
+                            {
+                                jump = Some(SelectedNode::Unit {
+                                    section_id: section.id.clone(),
+                                    unit_id: unit.id.clone(),
+                                });
+                            }
+                            for lesson in &unit.lessons {
+                                let tpl = lesson.template_type();
+                                if let Some(ref ft) = state.filter_template {
+                                    if tpl.as_str() != ft.as_str() {
+                                        continue;
+                                    }
+                                }
+                                let [r, g, b] = tpl.badge_rgb();
+                                let empty_mark = if lesson.is_empty() { " ⚠空" } else { "" };
+                                let chip_text = format!(
+                                    "[{}] {}{}",
+                                    tpl.label(),
+                                    lesson.name,
+                                    empty_mark
+                                );
+                                let btn = egui::Button::new(
+                                    RichText::new(chip_text).small().color(Color32::WHITE),
+                                )
+                                .fill(Color32::from_rgb(r, g, b));
+                                if ui
+                                    .add(btn)
+                                    .on_hover_text(format!(
+                                        "{} ({}) · {} 题/页 — 点击跳转编辑",
+                                        lesson.name,
+                                        lesson.id,
+                                        lesson.item_count()
+                                    ))
+                                    .clicked()
+                                {
+                                    jump = Some(SelectedNode::Lesson {
+                                        section_id: section.id.clone(),
+                                        unit_id: unit.id.clone(),
+                                        lesson_id: lesson.id.clone(),
+                                    });
+                                }
+                            }
+                        });
+                    }
                 });
                 ui.add_space(6.0);
             }
         });
     jump
-}
-
-fn kpi_card(ui: &mut Ui, label: &str, value: &str, accent: Color32) {
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_min_width(110.0);
-        ui.vertical(|ui| {
-            ui.label(RichText::new(label).small().weak());
-            ui.label(RichText::new(value).size(20.0).strong().color(accent));
-        });
-    });
 }
 
 fn coverage_row(ui: &mut Ui, label: &str, used: usize, total: usize) {

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{Context, Key, Modifiers, RichText, ScrollArea, ViewportCommand};
+use egui_dock::{DockArea, NodeIndex, SurfaceIndex, TabViewer};
 use tokio::runtime::Runtime;
 use turna_ai::AiClient;
 use turna_course_core::{
@@ -12,40 +13,47 @@ use turna_course_core::{
 };
 use turna_experience::{run_soft_autopilot, RoutedIntent, SuggestionAction};
 
+use crate::dialogs::ai_tools::{show_ai_tools_dialogs, AiToolsExternalAction, AiToolsState};
 use crate::dialogs::audio::{show_audio_dialog, AudioDialogState};
 use crate::dialogs::command_palette::{
     show_command_palette, CommandPaletteState, PaletteAction,
 };
 use crate::dialogs::course_plan::{show_course_plan_window, CoursePlanWindowState};
-use crate::dialogs::delivery::{show_delivery_dialog, DeliveryDialogState};
-use crate::dialogs::preview::{show_preview_dialog, PreviewDialogState};
+use crate::dialogs::delivery::{
+    show_delivery_dialog, DeliveryDialogAction, DeliveryDialogState,
+};
+use crate::dialogs::manifest::{show_manifest_dialog, ManifestDialogState};
+use crate::dialogs::new_lesson::{
+    show_new_lesson_dialog, NewLessonDialogState, NewLessonOutcome,
+};
+use crate::dialogs::preview::{show_preview_dialog, PreviewDialogAction, PreviewDialogState};
 use crate::dialogs::{
     show_new_course_dialog, show_unsaved_dialog, NewCourseDialogState, PendingDirtyAction,
     UnsavedDecision,
 };
+use crate::icons::Icon;
 use crate::settings::{
     show_settings_dialog, AppSettings, OperationLog, SettingsDialogState,
 };
-use crate::theme::{apply_theme, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
-use crate::views::copilot::{
-    show_copilot_dock, show_preview_host_strip, CopilotOutput, CopilotState,
+use crate::theme::{
+    apply_theme, palette, ThemeMode, DANGER_RED, SUCCESS_GREEN, WARN_AMBER,
 };
-use crate::views::editor::{show_editor_panel, EditorState};
+use crate::ui_kit::{
+    elevated_card, ghost_button, icon_only_button, inset_panel, pill_badge, primary_button,
+    secondary_button, soft_badge, surface_card, toolbar_group, ToastKind, ToastManager,
+};
+use crate::views::copilot::{
+    show_ambient_banner, show_copilot_dock, show_goal_sandbox_dialog, show_preview_host_strip,
+    CopilotOutput, CopilotState,
+};
+use crate::views::editor::{show_editor_panel, EditorExternalAction, EditorState};
 use crate::views::overview::{show_overview_view, OverviewState};
 use crate::views::resources::{show_resources_view, ResourcesState};
-use crate::views::teacher::{show_teacher_view, TeacherViewState};
-use crate::views::tree::{show_course_tree, TreeState};
+use crate::views::teacher::{show_teacher_view, TeacherAction, TeacherViewState};
+use crate::views::tree::{show_course_tree, TreeExternalAction, TreeState};
 use crate::views::workshop::{show_workshop_view, WorkshopState};
 use crate::views::SelectedNode;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ActiveView {
-    Editor,
-    Workshop,
-    Overview,
-    Resources,
-    Teacher,
-}
+use crate::workspace::{build_dock_style, Pane, WorkspacePreset, WorkspaceState};
 
 pub struct TurnaEditorApp {
     rt: Runtime,
@@ -55,8 +63,7 @@ pub struct TurnaEditorApp {
     use_cli_validator: bool,
     settings: AppSettings,
     op_log: OperationLog,
-    active_view: ActiveView,
-    validation_drawer_open: bool,
+    workspace: WorkspaceState,
     selected: SelectedNode,
     tree_state: TreeState,
     editor_state: EditorState,
@@ -67,15 +74,19 @@ pub struct TurnaEditorApp {
     copilot_state: CopilotState,
     course_plan_state: CoursePlanWindowState,
     delivery_dialog: DeliveryDialogState,
+    manifest_dialog: ManifestDialogState,
     audio_dialog: AudioDialogState,
     preview_dialog: PreviewDialogState,
+    ai_tools: AiToolsState,
     settings_dialog: SettingsDialogState,
     palette_state: CommandPaletteState,
     new_course_dialog: NewCourseDialogState,
+    new_lesson_dialog: NewLessonDialogState,
     pending_dirty_action: Option<PendingDirtyAction>,
     allow_close: bool,
     status_message: String,
     status_is_error: bool,
+    toasts: ToastManager,
 }
 
 impl TurnaEditorApp {
@@ -96,6 +107,10 @@ impl TurnaEditorApp {
             .map(|d| d.data_local_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from(".turna_var"));
 
+        let workspace = WorkspaceState::load();
+        let mut copilot_state = CopilotState::default();
+        copilot_state.open = workspace.is_open(Pane::Copilot);
+
         let mut app = Self {
             rt,
             ai_client,
@@ -104,8 +119,7 @@ impl TurnaEditorApp {
             use_cli_validator,
             settings,
             op_log: OperationLog::default(),
-            active_view: ActiveView::Editor,
-            validation_drawer_open: false,
+            workspace,
             selected: SelectedNode::None,
             tree_state: TreeState::default(),
             editor_state: EditorState::default(),
@@ -113,24 +127,38 @@ impl TurnaEditorApp {
             overview_state: OverviewState::default(),
             resources_state: ResourcesState::default(),
             teacher_state: TeacherViewState::default(),
-            copilot_state: CopilotState::default(),
+            copilot_state,
             course_plan_state: CoursePlanWindowState::new(data_root.join("course_plans")),
             delivery_dialog: DeliveryDialogState::default(),
+            manifest_dialog: ManifestDialogState::default(),
             audio_dialog: AudioDialogState::default(),
             preview_dialog: PreviewDialogState::default(),
+            ai_tools: AiToolsState::default(),
             settings_dialog: SettingsDialogState::default(),
             palette_state: CommandPaletteState::default(),
             new_course_dialog: NewCourseDialogState::default(),
+            new_lesson_dialog: NewLessonDialogState::default(),
             pending_dirty_action: None,
             allow_close: false,
-            status_message: "就绪 — 点击「打开课程目录」或「新建」开始".to_string(),
+            status_message: "就绪 — 选择或新建本地课程开始创作".to_string(),
             status_is_error: false,
+            toasts: ToastManager::default(),
         };
 
         if let Some(dir) = initial_dir {
             app.open_course_dir_immediate(&dir);
         }
         app
+    }
+
+    fn set_status(&mut self, msg: impl Into<String>, is_err: bool) {
+        let s = msg.into();
+        self.toasts.push(
+            s.clone(),
+            if is_err { ToastKind::Error } else { ToastKind::Success },
+        );
+        self.status_message = s;
+        self.status_is_error = is_err;
     }
 
     fn request_open_course_dir(&mut self, dir: PathBuf) {
@@ -193,21 +221,24 @@ impl TurnaEditorApp {
     }
 
     fn do_save(&mut self) -> bool {
-        let auto = run_soft_autopilot(&mut self.store);
+        let auto = if self.settings.experience_soft_autopilot_on_save {
+            Some(run_soft_autopilot(&mut self.store))
+        } else {
+            None
+        };
         let res = match (&self.cli_validator, self.use_cli_validator) {
             (Some(v), true) => self.store.save_with_validator(v),
             _ => self.store.save_with_validator(&NativeCourseValidator),
         };
         let ok = res.ok;
-        let auto_suffix = if auto.total_changes() > 0 {
-            format!("（{}）", auto.human_summary())
-        } else {
-            String::new()
+        let auto_suffix = match auto {
+            Some(a) if a.total_changes() > 0 => format!("（{}）", a.human_summary()),
+            _ => String::new(),
         };
         self.status_message = format!("{}{auto_suffix}", res.message);
         self.status_is_error = !ok;
         if !ok || !res.warnings.is_empty() {
-            self.validation_drawer_open = true;
+            self.workspace.focus_or_open(Pane::Validation);
         }
         self.copilot_state.refresh(&self.store);
         self.op_log.record(
@@ -222,7 +253,7 @@ impl TurnaEditorApp {
             (Some(v), true) => self.store.run_validation(v),
             _ => self.store.run_validation(&NativeCourseValidator),
         };
-        self.validation_drawer_open = true;
+        self.workspace.focus_or_open(Pane::Validation);
         self.status_is_error = !errs.is_empty();
         self.status_message = format!("校验完成：{} 个错误，{} 条警告", errs.len(), warns.len());
         self.op_log
@@ -231,11 +262,20 @@ impl TurnaEditorApp {
 
     fn execute_palette_action(&mut self, ctx: &Context, action: PaletteAction) {
         match action {
-            PaletteAction::SwitchEditor => self.active_view = ActiveView::Editor,
-            PaletteAction::SwitchWorkshop => self.active_view = ActiveView::Workshop,
-            PaletteAction::SwitchOverview => self.active_view = ActiveView::Overview,
-            PaletteAction::SwitchResources => self.active_view = ActiveView::Resources,
-            PaletteAction::SwitchTeacher => self.active_view = ActiveView::Teacher,
+            PaletteAction::SwitchEditor => self.workspace.focus_or_open(Pane::Editor),
+            PaletteAction::SwitchWorkshop => self.workspace.focus_or_open(Pane::Workshop),
+            PaletteAction::SwitchOverview => self.workspace.focus_or_open(Pane::Overview),
+            PaletteAction::SwitchResources => self.workspace.focus_or_open(Pane::Resources),
+            PaletteAction::SwitchTeacher => self.workspace.focus_or_open(Pane::Teacher),
+            PaletteAction::ToggleValidationPane => self.workspace.toggle_pane(Pane::Validation),
+            PaletteAction::ApplyWorkspacePreset(preset) => {
+                self.workspace.apply_preset(preset);
+                self.set_status(format!("已切换工作区布局：{}", preset.short_label()), false);
+            }
+            PaletteAction::ResetWorkspaceLayout => {
+                self.workspace.reset_layout();
+                self.set_status("已重置当前工作区布局", false);
+            }
             PaletteAction::OpenCoursePlan => self.course_plan_state.open = true,
             PaletteAction::OpenDeliveryCheck => {
                 if self.store.is_loaded() {
@@ -255,7 +295,8 @@ impl TurnaEditorApp {
                 }
             }
             PaletteAction::ToggleCopilot => {
-                self.copilot_state.open = !self.copilot_state.open;
+                self.workspace.toggle_pane(Pane::Copilot);
+                self.copilot_state.open = self.workspace.is_open(Pane::Copilot);
                 if self.copilot_state.open {
                     self.copilot_state.refresh(&self.store);
                 }
@@ -286,7 +327,7 @@ impl TurnaEditorApp {
             }
             PaletteAction::RunHealthAudit => {
                 if self.store.is_loaded() {
-                    self.active_view = ActiveView::Overview;
+                    self.workspace.focus_or_open(Pane::Overview);
                     self.overview_state.show_health = true;
                     self.overview_state.health.refresh(&self.store);
                     self.op_log.record(
@@ -302,12 +343,11 @@ impl TurnaEditorApp {
                 self.settings.save();
             }
             PaletteAction::ToggleSidebar => {
-                self.settings.sidebar_visible = !self.settings.sidebar_visible;
-                self.settings.save();
+                self.workspace.toggle_pane(Pane::CourseTree);
             }
             PaletteAction::SelectNode(node) => {
                 self.selected = node;
-                self.active_view = ActiveView::Editor;
+                self.workspace.focus_or_open(Pane::Editor);
             }
         }
     }
@@ -315,7 +355,8 @@ impl TurnaEditorApp {
     fn handle_shortcuts(&mut self, ctx: &Context) {
         ctx.input_mut(|i| {
             if i.consume_key(Modifiers::COMMAND, Key::J) {
-                self.copilot_state.open = !self.copilot_state.open;
+                self.workspace.toggle_pane(Pane::Copilot);
+                self.copilot_state.open = self.workspace.is_open(Pane::Copilot);
                 if self.copilot_state.open {
                     self.copilot_state.refresh(&self.store);
                 }
@@ -337,23 +378,25 @@ impl TurnaEditorApp {
                 self.status_message = "已撤销".to_string();
             }
             if i.consume_key(Modifiers::COMMAND, Key::Num1) {
-                self.active_view = ActiveView::Editor;
+                self.workspace.focus_or_open(Pane::Editor);
             }
             if i.consume_key(Modifiers::COMMAND, Key::Num2) {
-                self.active_view = ActiveView::Workshop;
+                self.workspace.focus_or_open(Pane::Workshop);
             }
             if i.consume_key(Modifiers::COMMAND, Key::Num3) {
-                self.active_view = ActiveView::Overview;
+                self.workspace.focus_or_open(Pane::Overview);
             }
             if i.consume_key(Modifiers::COMMAND, Key::Num4) {
-                self.active_view = ActiveView::Resources;
+                self.workspace.focus_or_open(Pane::Resources);
             }
             if i.consume_key(Modifiers::COMMAND, Key::Num5) {
-                self.active_view = ActiveView::Teacher;
+                self.workspace.focus_or_open(Pane::Teacher);
             }
             if i.consume_key(Modifiers::COMMAND, Key::B) {
-                self.settings.sidebar_visible = !self.settings.sidebar_visible;
-                self.settings.save();
+                self.workspace.toggle_pane(Pane::CourseTree);
+            }
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::M) {
+                self.workspace.toggle_pane(Pane::Validation);
             }
             if i.consume_key(Modifiers::COMMAND, Key::D) {
                 if let SelectedNode::Lesson {
@@ -394,205 +437,319 @@ impl eframe::App for TurnaEditorApp {
             .filter(|p| p.level == ProblemLevel::Error)
             .count();
 
-        // Top action bar
-        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Turna GUI · Rust").strong().color(BRAND_TEAL));
-                ui.separator();
+        let p = palette(ctx);
 
-                if ui.button("📂 打开").on_hover_text("打开本地课程目录").clicked() {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        self.request_open_course_dir(dir);
+        // Top IDE Toolbar — grouped into clean pill clusters on a distinct chrome bar
+        egui::TopBottomPanel::top("top_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.bg_chrome)
+                    .stroke(egui::Stroke::new(1.0_f32, p.border))
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+
+                    pill_badge(ui, "TURNA STUDIO", p.accent, egui::Color32::WHITE);
+                    if self.store.is_loaded() {
+                        let lang = self.store.bundle.index.language.to_uppercase();
+                        soft_badge(ui, &lang, p.accent_text);
+                        if self.store.is_dirty() {
+                            soft_badge(ui, "● 未保存", p.warn);
+                        }
                     }
-                }
 
-                if ui.button("✨ 新建").on_hover_text("初始化新课程目录").clicked() {
-                    self.request_new_course_dialog();
-                }
-
-                if !self.settings.recent_dirs.is_empty() {
-                    let recent_clone = self.settings.recent_dirs.clone();
-                    ui.menu_button("🕒 最近", |ui| {
-                        for dir_str in recent_clone {
-                            if ui.button(&dir_str).clicked() {
-                                self.request_open_course_dir(PathBuf::from(&dir_str));
-                                ui.close_menu();
+                    // Group 1: File & History
+                    toolbar_group(ui, |ui| {
+                        if ghost_button(ui, Some(Icon::FolderOpen), "打开")
+                            .on_hover_text("打开本地课程目录")
+                            .clicked()
+                        {
+                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                self.request_open_course_dir(dir);
                             }
                         }
-                    });
-                }
 
-                ui.separator();
+                        if ghost_button(ui, Some(Icon::Plus), "新建")
+                            .on_hover_text("初始化新课程目录")
+                            .clicked()
+                        {
+                            self.request_new_course_dialog();
+                        }
 
-                let dirty_mark = if self.store.is_dirty() { " *" } else { "" };
-                if ui
-                    .add_enabled(
-                        self.store.is_loaded(),
-                        egui::Button::new(format!("💾 保存{dirty_mark}")),
-                    )
-                    .on_hover_text("Ctrl+S：暂存 → course_cli validate → 失败自动回滚")
-                    .clicked()
-                {
-                    self.do_save();
-                }
+                        if !self.settings.recent_dirs.is_empty() {
+                            let recent_clone = self.settings.recent_dirs.clone();
+                            ui.menu_button("最近 ▾", |ui| {
+                                for dir_str in recent_clone {
+                                    if ui.button(&dir_str).clicked() {
+                                        self.request_open_course_dir(PathBuf::from(&dir_str));
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                        }
 
-                if ui
-                    .add_enabled(self.store.can_undo(), egui::Button::new("↩"))
-                    .on_hover_text("撤销 (Ctrl+Z)")
-                    .clicked()
-                {
-                    self.store.undo();
-                }
-                if ui
-                    .add_enabled(self.store.can_redo(), egui::Button::new("↪"))
-                    .on_hover_text("重做 (Ctrl+Shift+Z)")
-                    .clicked()
-                {
-                    self.store.redo();
-                }
+                        ui.separator();
 
-                if ui
-                    .add_enabled(self.store.is_loaded(), egui::Button::new("🛡 校验"))
-                    .on_hover_text("运行 course_cli validate & lint")
-                    .clicked()
-                {
-                    self.do_validate();
-                }
-
-                if ui
-                    .button("🗺 规划")
-                    .on_hover_text("打开整门课程规划窗口")
-                    .clicked()
-                {
-                    self.course_plan_state.open = true;
-                }
-
-                ui.menu_button("🚀 发布", |ui| {
-                    if ui
-                        .add_enabled(self.store.is_loaded(), egui::Button::new("📋 定稿与媒体硬门检查"))
-                        .clicked()
-                    {
-                        self.delivery_dialog.run_check(&self.store);
-                        self.delivery_dialog.open = true;
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add_enabled(self.store.is_loaded(), egui::Button::new("🔊 生成听力音频 (MiniMax TTS)"))
-                        .clicked()
-                    {
-                        self.audio_dialog.scan(&self.store);
-                        self.audio_dialog.open = true;
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add_enabled(self.store.is_loaded(), egui::Button::new("🌐 网页预览与发布"))
-                        .clicked()
-                    {
-                        self.preview_dialog.open = true;
-                        ui.close_menu();
-                    }
-                });
-
-                if ui
-                    .button("⌘ 命令")
-                    .on_hover_text("打开命令面板 (Ctrl+K)")
-                    .clicked()
-                {
-                    self.palette_state.trigger_open();
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .button("⚙ 设置")
-                        .on_hover_text("偏好与设置 (Ctrl+,)")
-                        .clicked()
-                    {
-                        self.settings_dialog.open = true;
-                    }
-                    let theme_label = if self.settings.dark_mode {
-                        "☀ 浅色"
-                    } else {
-                        "🌙 深色"
-                    };
-                    if ui.button(theme_label).clicked() {
-                        self.settings.dark_mode = !self.settings.dark_mode;
-                        apply_theme(ctx, self.settings.theme_mode());
-                        self.settings.save();
-                    }
-                    if let Some(dir) = &self.store.course_dir {
-                        ui.label(RichText::new(dir.display().to_string()).small().weak());
-                    }
-                });
-            });
-        });
-
-        // Bottom status bar + optional PreviewHost strip + optional validation drawer
-        let mut problem_jump: Option<SelectedNode> = None;
-        let mut confirmed_action: Option<SuggestionAction> = None;
-        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
-            if let Some(act) = show_preview_host_strip(ui, &mut self.copilot_state) {
-                confirmed_action = Some(act);
-            }
-            if self.validation_drawer_open {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "校验与 Lint 问题 ({} 条) — 点击可定位节点",
-                            self.store.last_problems.len()
-                        ))
-                        .strong(),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("收起 ✕").clicked() {
-                            self.validation_drawer_open = false;
+                        if ui
+                            .add_enabled(self.store.can_undo(), egui::Button::new("↩"))
+                            .on_hover_text("撤销 (Ctrl+Z)")
+                            .clicked()
+                        {
+                            self.store.undo();
+                        }
+                        if ui
+                            .add_enabled(self.store.can_redo(), egui::Button::new("↪"))
+                            .on_hover_text("重做 (Ctrl+Shift+Z)")
+                            .clicked()
+                        {
+                            self.store.redo();
                         }
                     });
-                });
-                ScrollArea::vertical()
-                    .max_height(150.0)
-                    .id_salt("validation_drawer_scroll")
-                    .show(ui, |ui| {
-                        if self.store.last_problems.is_empty() {
-                            ui.colored_label(SUCCESS_GREEN, "✓ 无校验错误或警告");
-                        } else {
-                            for p in &self.store.last_problems {
-                                let (badge, color) = match p.level {
-                                    ProblemLevel::Error => ("ERROR", DANGER_RED),
-                                    ProblemLevel::Warning => ("WARN", WARN_AMBER),
-                                };
+
+                    // Group 2: Workspace Layout & Windows
+                    toolbar_group(ui, |ui| {
+                        ui.menu_button("窗口 ▾", |ui| {
+                            ui.set_min_width(220.0);
+                            for pane in Pane::ALL {
+                                let is_open = self.workspace.is_open(pane);
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(color, format!("[{badge}]"));
-                                    if !p.path.is_empty() {
-                                        ui.monospace(&p.path);
-                                    }
-                                    let lookup = format!("{} {}", p.path, p.message);
-                                    if ui
-                                        .add(egui::Label::new(&p.message).sense(egui::Sense::click()))
-                                        .on_hover_text("点击尝试定位到课程树")
-                                        .clicked()
-                                    {
-                                        if let Some((sid, uid, lid)) =
-                                            self.store.locate_node_by_path(&lookup)
+                                    let label = match pane.shortcut_hint() {
+                                        Some(sc) => format!("{}  ({})", pane.title(), sc),
+                                        None => pane.title().to_string(),
+                                    };
+                                    let mut checked = is_open;
+                                    if ui.checkbox(&mut checked, label).changed() {
+                                        self.workspace.toggle_pane(pane);
+                                        if pane == Pane::Copilot
+                                            && self.workspace.is_open(Pane::Copilot)
                                         {
-                                            problem_jump = Some(match (uid, lid) {
-                                                (Some(u), Some(l)) => SelectedNode::Lesson {
-                                                    section_id: sid,
-                                                    unit_id: u,
-                                                    lesson_id: l,
-                                                },
-                                                (Some(u), None) => SelectedNode::Unit {
-                                                    section_id: sid,
-                                                    unit_id: u,
-                                                },
-                                                _ => SelectedNode::Section(sid),
-                                            });
+                                            self.copilot_state.refresh(&self.store);
                                         }
+                                        self.workspace.save();
                                     }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .small_button("↗")
+                                                .on_hover_text("以独立浮窗打开")
+                                                .clicked()
+                                            {
+                                                self.workspace.open_floating(pane);
+                                                if pane == Pane::Copilot {
+                                                    self.copilot_state.refresh(&self.store);
+                                                }
+                                                self.workspace.save();
+                                                ui.close_menu();
+                                            }
+                                        },
+                                    );
                                 });
                             }
+                        });
+
+                        ui.menu_button(
+                            format!("布局: {} ▾", self.workspace.active_preset.short_label()),
+                            |ui| {
+                                ui.set_min_width(250.0);
+                                for preset in WorkspacePreset::ALL {
+                                    let selected = self.workspace.active_preset == preset;
+                                    if ui.selectable_label(selected, preset.label()).clicked() {
+                                        self.workspace.apply_preset(preset);
+                                        self.set_status(
+                                            format!("已切换工作区布局：{}", preset.short_label()),
+                                            false,
+                                        );
+                                        ui.close_menu();
+                                    }
+                                }
+                                ui.separator();
+                                if ui.button("↺ 重置当前布局").clicked() {
+                                    self.workspace.reset_layout();
+                                    self.set_status("已重置当前工作区布局", false);
+                                    ui.close_menu();
+                                }
+                            },
+                        );
+                    });
+
+                    // Group 3: Authoring, AI & Publishing Tools
+                    toolbar_group(ui, |ui| {
+                        if self.store.is_loaded() {
+                            if ghost_button(ui, Some(Icon::CheckCircle), "校验")
+                                .on_hover_text("运行原生 Schema 校验与 Lint")
+                                .clicked()
+                            {
+                                self.do_validate();
+                            }
+                        }
+
+                        if ghost_button(ui, Some(Icon::Map), "规划")
+                            .on_hover_text("整门课程规划窗口")
+                            .clicked()
+                        {
+                            self.course_plan_state.open = true;
+                        }
+
+                        ui.menu_button("AI 工具 ▾", |ui| {
+                            if ui
+                                .add_enabled(
+                                    self.store.is_loaded(),
+                                    egui::Button::new("✏ 单节点 AI 局部编辑..."),
+                                )
+                                .clicked()
+                            {
+                                let target = self.selected.clone();
+                                self.ai_tools.open_node_edit(target, "");
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.store.is_loaded(),
+                                    egui::Button::new("🎯 质量专项战役 (最差 N 章)"),
+                                )
+                                .clicked()
+                            {
+                                self.ai_tools.open_quality_campaign(&self.store);
+                                ui.close_menu();
+                            }
+                            if ui.button("🩺 AI 错误诊断分析器").clicked() {
+                                let sample = self
+                                    .store
+                                    .last_problems
+                                    .iter()
+                                    .take(5)
+                                    .map(|p| format!("[{}] {}", p.path, p.message))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                self.ai_tools.open_error_analyzer(
+                                    sample,
+                                    "Turna 课程校验/加载诊断".to_string(),
+                                );
+                                ui.close_menu();
+                            }
+                        });
+
+                        ui.menu_button("发布 ▾", |ui| {
+                            if ui
+                                .add_enabled(
+                                    self.store.is_loaded(),
+                                    egui::Button::new("📋 定稿、确认与 App 交付"),
+                                )
+                                .clicked()
+                            {
+                                self.delivery_dialog.run_check(&self.store);
+                                self.delivery_dialog.open = true;
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.store.is_loaded(),
+                                    egui::Button::new("🖼 媒体与音频清单审校"),
+                                )
+                                .clicked()
+                            {
+                                self.manifest_dialog.open_and_load(&self.store);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.store.is_loaded(),
+                                    egui::Button::new("🔊 生成听力音频 (MiniMax TTS)"),
+                                )
+                                .clicked()
+                            {
+                                self.audio_dialog.scan(&self.store);
+                                self.audio_dialog.open = true;
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.store.is_loaded(),
+                                    egui::Button::new("🌐 网页预览、审校留言与发布"),
+                                )
+                                .clicked()
+                            {
+                                self.preview_dialog.refresh_feedback(&self.store);
+                                self.preview_dialog.open = true;
+                                ui.close_menu();
+                            }
+                        });
+                    });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        toolbar_group(ui, |ui| {
+                            if icon_only_button(
+                                ui,
+                                Icon::Settings,
+                                16.0,
+                                self.settings_dialog.open,
+                            )
+                            .on_hover_text("偏好与设置 (Ctrl+,)")
+                            .clicked()
+                            {
+                                self.settings_dialog.open = true;
+                            }
+                            let next_theme = if self.settings.theme_mode().is_dark() {
+                                ThemeMode::Light
+                            } else {
+                                ThemeMode::Dark
+                            };
+                            if ghost_button(
+                                ui,
+                                Some(Icon::Eye),
+                                if self.settings.theme_mode().is_dark() {
+                                    "浅色"
+                                } else {
+                                    "深色"
+                                },
+                            )
+                            .on_hover_text("快速切换深浅主题")
+                            .clicked()
+                            {
+                                self.settings.set_theme_mode(next_theme);
+                                apply_theme(ctx, next_theme);
+                                self.settings.save();
+                            }
+                        });
+
+                        if secondary_button(ui, Some(Icon::Search), "命令 Ctrl+K")
+                            .on_hover_text("打开命令面板 (Ctrl+K)")
+                            .clicked()
+                        {
+                            self.palette_state.trigger_open();
+                        }
+                        if self.store.is_loaded() {
+                            let save_resp = if self.store.is_dirty() {
+                                primary_button(ui, Some(Icon::Save), "保存 *")
+                            } else {
+                                secondary_button(ui, Some(Icon::Save), "保存")
+                            };
+                            if save_resp
+                                .on_hover_text("Ctrl+S：原子暂存 → 原生校验 → 失败自动回滚")
+                                .clicked()
+                            {
+                                self.do_save();
+                            }
                         }
                     });
-                ui.separator();
+                });
+            });
+
+        // Bottom status bar + optional PreviewHost strip on distinct chrome surface
+        let mut confirmed_action: Option<SuggestionAction> = None;
+        egui::TopBottomPanel::bottom("status_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.bg_chrome)
+                    .stroke(egui::Stroke::new(1.0_f32, p.border))
+                    .inner_margin(egui::Margin::symmetric(14, 6)),
+            )
+            .show(ctx, |ui| {
+            if let Some(act) = show_preview_host_strip(ui, &mut self.copilot_state) {
+                confirmed_action = Some(act);
             }
 
             ui.horizontal(|ui| {
@@ -616,213 +773,297 @@ impl eframe::App for TurnaEditorApp {
                     } else {
                         format!("校验面板 ({})", self.store.last_problems.len())
                     };
-                    if ui.small_button(label).clicked() {
-                        self.validation_drawer_open = !self.validation_drawer_open;
+                    if ui
+                        .small_button(label)
+                        .on_hover_text("打开或聚焦校验问题窗口 (Ctrl+Shift+M)")
+                        .clicked()
+                    {
+                        self.workspace.focus_or_open(Pane::Validation);
                     }
                 });
             });
         });
 
-        if let Some(node) = problem_jump {
-            self.selected = node;
-            self.active_view = ActiveView::Editor;
-        }
         if let Some(act) = confirmed_action {
             self.apply_suggestion_action(act);
         }
 
-        // Right-side Copilot Dock (`Ctrl+J`)
-        if self.copilot_state.open {
-            if !ctx.wants_keyboard_input() {
-                if ctx.input(|i| i.key_pressed(Key::OpenBracket)) {
-                    self.copilot_state.select_prev();
-                }
-                if ctx.input(|i| i.key_pressed(Key::CloseBracket)) {
-                    self.copilot_state.select_next();
-                }
+        // Sync Copilot open state & handle quick `[` / `]` suggestion navigation
+        self.copilot_state.open = self.workspace.is_open(Pane::Copilot);
+        if self.copilot_state.open && !ctx.wants_keyboard_input() {
+            if ctx.input(|i| i.key_pressed(Key::OpenBracket)) {
+                self.copilot_state.select_prev();
             }
-            let mut dock_out = CopilotOutput::None;
-            egui::SidePanel::right("copilot_dock")
-                .default_width(300.0)
-                .min_width(240.0)
-                .show(ctx, |ui| {
-                    dock_out = show_copilot_dock(ui, &self.store, &mut self.copilot_state);
-                });
-            match dock_out {
-                CopilotOutput::Routed(intent) => self.handle_routed_intent(intent),
-                CopilotOutput::None => {}
+            if ctx.input(|i| i.key_pressed(Key::CloseBracket)) {
+                self.copilot_state.select_next();
             }
         }
 
-        // Left 54px Activity Bar
-        egui::SidePanel::left("activity_bar")
-            .resizable(false)
-            .exact_width(54.0)
+        // Sync ContextBus focus snapshot for Editor / Copilot
+        let (fs, fu, fl) = match &self.selected {
+            SelectedNode::Section(s) => (Some(s.clone()), None, None),
+            SelectedNode::Unit { section_id, unit_id } => {
+                (Some(section_id.clone()), Some(unit_id.clone()), None)
+            }
+            SelectedNode::Lesson {
+                section_id,
+                unit_id,
+                lesson_id,
+            } => (
+                Some(section_id.clone()),
+                Some(unit_id.clone()),
+                Some(lesson_id.clone()),
+            ),
+            SelectedNode::None => (None, None, None),
+        };
+        self.copilot_state.ambient_enabled = self.settings.experience_ambient_enabled;
+        self.copilot_state.bus.update_focus("editor", fs, fu, fl);
+
+        // Main dockable multi-window workspace (or Welcome screen when no course is loaded and Workshop isn't open)
+        let mut deferred_actions: Vec<DeferredAppAction> = Vec::new();
+        let show_welcome = !self.store.is_loaded() && !self.workspace.is_open(Pane::Workshop);
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.bg_canvas))
             .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(6.0);
-                    if ui
-                        .selectable_label(self.active_view == ActiveView::Editor, "📁\n编辑")
-                        .on_hover_text("编辑视图 (Ctrl+1)")
-                        .clicked()
-                    {
-                        self.active_view = ActiveView::Editor;
-                    }
-                    ui.add_space(8.0);
-                    if ui
-                        .selectable_label(self.active_view == ActiveView::Workshop, "✨\n工坊")
-                        .on_hover_text("AI 课程工坊 (Ctrl+2)")
-                        .clicked()
-                    {
-                        self.active_view = ActiveView::Workshop;
-                    }
-                    ui.add_space(8.0);
-                    let ov_label = if err_count > 0 {
-                        format!("🗺\n总览\n({err_count})")
-                    } else {
-                        "🗺\n总览".to_string()
-                    };
-                    if ui
-                        .selectable_label(self.active_view == ActiveView::Overview, ov_label)
-                        .on_hover_text("课程总览与体检 (Ctrl+3)")
-                        .clicked()
-                    {
-                        self.active_view = ActiveView::Overview;
-                    }
-                    ui.add_space(8.0);
-                    if ui
-                        .selectable_label(self.active_view == ActiveView::Resources, "📚\n资源")
-                        .on_hover_text("语言资源库 (Ctrl+4)")
-                        .clicked()
-                    {
-                        self.active_view = ActiveView::Resources;
-                    }
-                    ui.add_space(8.0);
-                    if ui
-                        .selectable_label(self.active_view == ActiveView::Teacher, "🎓\n教师")
-                        .on_hover_text("教师试做模式 (Ctrl+5)")
-                        .clicked()
-                    {
-                        self.active_view = ActiveView::Teacher;
-                    }
-                    ui.add_space(12.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    let copilot_label = if self.copilot_state.unread_count > 0 && !self.copilot_state.open {
-                        format!("🤖\n助手\n({})", self.copilot_state.unread_count)
-                    } else {
-                        "🤖\n助手".to_string()
-                    };
-                    if ui
-                        .selectable_label(self.copilot_state.open, copilot_label)
-                        .on_hover_text("右侧 Copilot 建议面板 (Ctrl+J)")
-                        .clicked()
-                    {
-                        self.copilot_state.open = !self.copilot_state.open;
-                        if self.copilot_state.open {
-                            self.copilot_state.refresh(&self.store);
-                        }
-                    }
-                });
+                if show_welcome {
+                    ScrollArea::vertical().show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(48.0);
+                            pill_badge(
+                                ui,
+                                "TURNA COURSE STUDIO · NATIVE RUST",
+                                p.accent,
+                                egui::Color32::WHITE,
+                            );
+                            ui.add_space(12.0);
+                            ui.label(
+                                RichText::new("欢迎使用 Turna 课程创作工作台")
+                                    .size(24.0)
+                                    .strong()
+                                    .color(p.text),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(
+                                    "零 Python 依赖 · 可停靠多窗口工作区 · 17 种互动题型 · AI 工坊与定稿交付",
+                                )
+                                .size(13.5)
+                                .color(p.text_secondary),
+                            );
+                            ui.add_space(28.0);
+
+                            // 3 Hero Action Cards
+                            let max_w = ui.available_width().min(780.0);
+                            ui.allocate_ui(egui::vec2(max_w, 150.0), |ui| {
+                                ui.columns(3, |cols| {
+                                    elevated_card(&mut cols[0], |ui| {
+                                        ui.add(Icon::FolderOpen.widget(24.0, p.accent_text));
+                                        ui.add_space(8.0);
+                                        ui.label(RichText::new("打开本地课程").size(15.0).strong());
+                                        ui.label(
+                                            RichText::new("选择含 index.json 的课程目录")
+                                                .size(12.0)
+                                                .color(p.text_secondary),
+                                        );
+                                        ui.add_space(10.0);
+                                        if primary_button(
+                                            ui,
+                                            Some(Icon::FolderOpen),
+                                            "打开目录...",
+                                        )
+                                        .clicked()
+                                        {
+                                            if let Some(dir) = rfd::FileDialog::new().pick_folder()
+                                            {
+                                                self.request_open_course_dir(dir);
+                                            }
+                                        }
+                                    });
+                                    elevated_card(&mut cols[1], |ui| {
+                                        ui.add(Icon::Plus.widget(24.0, p.accent_text));
+                                        ui.add_space(8.0);
+                                        ui.label(
+                                            RichText::new("新建课程脚手架").size(15.0).strong(),
+                                        );
+                                        ui.label(
+                                            RichText::new("一键初始化标准目录与示例课")
+                                                .size(12.0)
+                                                .color(p.text_secondary),
+                                        );
+                                        ui.add_space(10.0);
+                                        if secondary_button(ui, Some(Icon::Plus), "新建课程...")
+                                            .clicked()
+                                        {
+                                            self.request_new_course_dialog();
+                                        }
+                                    });
+                                    elevated_card(&mut cols[2], |ui| {
+                                        ui.add(Icon::Sparkles.widget(24.0, p.accent_text));
+                                        ui.add_space(8.0);
+                                        ui.label(RichText::new("AI 课程工坊").size(15.0).strong());
+                                        ui.label(
+                                            RichText::new("导入教材抽取知识点并生成草稿")
+                                                .size(12.0)
+                                                .color(p.text_secondary),
+                                        );
+                                        ui.add_space(10.0);
+                                        if secondary_button(ui, Some(Icon::Sparkles), "进入工坊")
+                                            .clicked()
+                                        {
+                                            self.workspace.focus_or_open(Pane::Workshop);
+                                        }
+                                    });
+                                });
+                            });
+
+                            if !self.settings.recent_dirs.is_empty() {
+                                ui.add_space(24.0);
+                                let recent = self.settings.recent_dirs.clone();
+                                ui.allocate_ui(egui::vec2(max_w, 240.0), |ui| {
+                                    surface_card(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.add(Icon::Clock.widget(15.0, p.accent_text));
+                                            ui.label(
+                                                RichText::new("最近打开的课程仓库")
+                                                    .size(14.0)
+                                                    .strong()
+                                                    .color(p.text),
+                                            );
+                                        });
+                                        ui.add_space(6.0);
+                                        for d in recent.into_iter().take(6) {
+                                            let name = Path::new(&d)
+                                                .file_name()
+                                                .and_then(|s| s.to_str())
+                                                .unwrap_or(&d)
+                                                .to_string();
+                                            ui.horizontal(|ui| {
+                                                ui.add(Icon::Folder.widget(14.0, p.text_muted));
+                                                if ui
+                                                    .selectable_label(
+                                                        false,
+                                                        RichText::new(&name).strong(),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.request_open_course_dir(PathBuf::from(&d));
+                                                }
+                                                ui.label(
+                                                    RichText::new(&d)
+                                                        .size(11.5)
+                                                        .color(p.text_muted),
+                                                );
+                                            });
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                    });
+                    return;
+                }
+
+                let ai_cfg = self.settings.to_ai_config();
+                let dock_style = build_dock_style(ctx);
+                let mut viewer = TurnaDockViewer {
+                    ctx,
+                    rt: &self.rt,
+                    ai_client: &self.ai_client,
+                    ai_cfg: &ai_cfg,
+                    store: &mut self.store,
+                    selected: &mut self.selected,
+                    tree_state: &mut self.tree_state,
+                    editor_state: &mut self.editor_state,
+                    workshop_state: &mut self.workshop_state,
+                    overview_state: &mut self.overview_state,
+                    resources_state: &mut self.resources_state,
+                    teacher_state: &mut self.teacher_state,
+                    copilot_state: &mut self.copilot_state,
+                    err_count,
+                    deferred: &mut deferred_actions,
+                };
+
+                DockArea::new(&mut self.workspace.dock_state)
+                    .style(dock_style)
+                    .draggable_tabs(true)
+                    .show_close_buttons(true)
+                    .show_leaf_collapse_buttons(true)
+                    .show_leaf_close_all_buttons(false)
+                    .show_add_buttons(true)
+                    .show_add_popup(true)
+                    .show_inside(ui, &mut viewer);
             });
 
-        // Course tree sidebar (only in Editor view when loaded)
-        if self.active_view == ActiveView::Editor
-            && self.settings.sidebar_visible
-            && self.store.is_loaded()
-        {
-            egui::SidePanel::left("course_tree_panel")
-                .default_width(290.0)
-                .min_width(200.0)
-                .show(ctx, |ui| {
-                    show_course_tree(ui, &mut self.store, &mut self.selected, &mut self.tree_state);
-                });
+        for action in deferred_actions {
+            self.handle_deferred_action(action);
         }
 
-        // Main content area
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if self.active_view == ActiveView::Workshop {
-                let ai_cfg = self.settings.to_ai_config();
-                if let Some(target) = show_workshop_view(
-                    ctx,
-                    ui,
-                    &mut self.store,
-                    &mut self.workshop_state,
-                    &self.ai_client,
-                    &ai_cfg,
-                    &self.rt,
-                ) {
-                    self.selected = target;
-                    self.active_view = ActiveView::Editor;
+        // Modals: Delivery, Audio TTS, Web Preview, Course Plan, Settings, Command Palette, New Course, New Lesson, Unsaved
+        match show_new_lesson_dialog(ctx, &mut self.store, &mut self.new_lesson_dialog) {
+            NewLessonOutcome::None => {}
+            NewLessonOutcome::Created {
+                section_id,
+                unit_id,
+                lesson_id,
+                trigger_ai,
+            } => {
+                self.selected = SelectedNode::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                };
+                if trigger_ai {
+                    self.workspace.focus_or_open(Pane::Workshop);
+                } else {
+                    self.workspace.focus_or_open(Pane::Editor);
                 }
-                return;
+                self.set_status("已创建新课时", false);
             }
-
-            if !self.store.is_loaded() {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(100.0);
-                    ui.heading("欢迎使用 Turna Course Editor (Rust)");
-                    ui.add_space(10.0);
-                    ui.label("请选择一个本地课程目录（包含 index.json），例如 assets/courses/nouveau-turkish");
-                    ui.add_space(16.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(ui.available_width() * 0.35);
-                        if ui.button("📂 打开课程目录...").clicked() {
-                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                self.request_open_course_dir(dir);
-                            }
-                        }
-                        if ui.button("✨ 新建课程目录...").clicked() {
-                            self.request_new_course_dialog();
-                        }
-                    });
-                    if !self.settings.recent_dirs.is_empty() {
-                        ui.add_space(20.0);
-                        ui.label(RichText::new("最近打开的仓库").strong().color(BRAND_TEAL));
-                        let recent = self.settings.recent_dirs.clone();
-                        for d in recent.into_iter().take(5) {
-                            if ui.link(&d).clicked() {
-                                self.request_open_course_dir(PathBuf::from(&d));
-                            }
-                        }
-                    }
-                });
-                return;
+        }
+        match show_delivery_dialog(ctx, &mut self.delivery_dialog, &mut self.store) {
+            DeliveryDialogAction::None => {}
+            DeliveryDialogAction::OpenManifestEditor => {
+                self.manifest_dialog.open_and_load(&self.store);
             }
-
-            match self.active_view {
-                ActiveView::Editor => {
-                    show_editor_panel(ui, &mut self.store, &mut self.selected, &mut self.editor_state);
-                }
-                ActiveView::Workshop => {}
-                ActiveView::Overview => {
-                    if let Some(target) =
-                        show_overview_view(ui, &self.store, &mut self.overview_state)
-                    {
-                        self.selected = target;
-                        self.active_view = ActiveView::Editor;
-                    }
-                }
-                ActiveView::Resources => {
-                    show_resources_view(ui, &mut self.store, &mut self.resources_state, &self.rt);
-                }
-                ActiveView::Teacher => {
-                    show_teacher_view(
-                        ui,
-                        &self.store,
-                        &mut self.selected,
-                        &mut self.teacher_state,
-                    );
-                }
+        }
+        show_manifest_dialog(ctx, &mut self.manifest_dialog, &self.store);
+        show_audio_dialog(ctx, &mut self.audio_dialog, &mut self.store, &self.rt);
+        match show_preview_dialog(ctx, &mut self.preview_dialog, &self.store, &self.rt) {
+            PreviewDialogAction::None => {}
+            PreviewDialogAction::RequestAiRevisionFromFeedback {
+                section_id,
+                prompt,
+                feedback_ids,
+            } => {
+                self.selected = SelectedNode::Section(section_id.clone());
+                self.ai_tools.open_node_edit(SelectedNode::Section(section_id), &prompt);
+                self.set_status(
+                    format!("已载入 {} 条审校批注至 AI 局部编辑器", feedback_ids.len()),
+                    false,
+                );
             }
-        });
-
-        // Modals: Delivery, Audio TTS, Web Preview, Course Plan, Settings, Command Palette, New Course, Unsaved
-        show_delivery_dialog(ctx, &mut self.delivery_dialog, &self.store);
-        show_audio_dialog(ctx, &mut self.audio_dialog, &self.store, &self.rt);
-        show_preview_dialog(ctx, &mut self.preview_dialog, &self.store);
+        }
 
         let ai_cfg = self.settings.to_ai_config();
+        match show_ai_tools_dialogs(
+            ctx,
+            &mut self.ai_tools,
+            &mut self.store,
+            &self.ai_client,
+            &ai_cfg,
+            &self.rt,
+        ) {
+            AiToolsExternalAction::None => {}
+            AiToolsExternalAction::JumpToNode(node) => {
+                self.selected = node;
+                self.workspace.focus_or_open(Pane::Editor);
+            }
+            AiToolsExternalAction::Applied(msg) => {
+                self.set_status(msg, false);
+                self.copilot_state.refresh(&self.store);
+            }
+        }
         if let Some(target) = show_course_plan_window(
             ctx,
             &mut self.course_plan_state,
@@ -832,7 +1073,12 @@ impl eframe::App for TurnaEditorApp {
             &self.rt,
         ) {
             self.selected = target;
-            self.active_view = ActiveView::Editor;
+            self.workspace.focus_or_open(Pane::Editor);
+        }
+
+        if let Some(msg) = show_goal_sandbox_dialog(ctx, &mut self.copilot_state, &mut self.store) {
+            self.set_status(msg, false);
+            self.copilot_state.refresh(&self.store);
         }
 
         if show_settings_dialog(
@@ -840,8 +1086,11 @@ impl eframe::App for TurnaEditorApp {
             &mut self.settings_dialog,
             &mut self.settings,
             &mut self.op_log,
+            &self.ai_client,
+            &self.rt,
         ) {
             self.store.max_undo = self.settings.max_undo;
+            self.copilot_state.ambient_enabled = self.settings.experience_ambient_enabled;
         }
 
         if let Some(action) = show_command_palette(ctx, &mut self.palette_state, &self.store) {
@@ -870,6 +1119,12 @@ impl eframe::App for TurnaEditorApp {
                 }
             }
         }
+        // Render non-blocking Toast notification overlay
+        self.toasts.show(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.workspace.save();
     }
 }
 
@@ -912,7 +1167,7 @@ impl TurnaEditorApp {
                         unit_id,
                         lesson_id,
                     };
-                    self.active_view = ActiveView::Editor;
+                    self.workspace.focus_or_open(Pane::Editor);
                     self.status_message = "已套用预设骨架（可 Ctrl+Z 撤销）".to_string();
                     self.copilot_state.last_feedback = Some(self.status_message.clone());
                     self.copilot_state.refresh(&self.store);
@@ -935,13 +1190,13 @@ impl TurnaEditorApp {
                     },
                     _ => SelectedNode::Section(section_id),
                 };
-                self.active_view = ActiveView::Editor;
+                self.workspace.focus_or_open(Pane::Editor);
             }
             SuggestionAction::OpenResourcesTab => {
-                self.active_view = ActiveView::Resources;
+                self.workspace.focus_or_open(Pane::Resources);
             }
             SuggestionAction::OpenWorkshop => {
-                self.active_view = ActiveView::Workshop;
+                self.workspace.focus_or_open(Pane::Workshop);
             }
         }
     }
@@ -953,7 +1208,7 @@ impl TurnaEditorApp {
             }
             RoutedIntent::RunHealthAudit => {
                 if self.store.is_loaded() {
-                    self.active_view = ActiveView::Overview;
+                    self.workspace.focus_or_open(Pane::Overview);
                     self.overview_state.show_health = true;
                     self.overview_state.health.refresh(&self.store);
                     self.copilot_state.last_feedback = Some("已展开课程体检工作单".to_string());
@@ -964,7 +1219,7 @@ impl TurnaEditorApp {
                     self.do_validate();
                 }
             }
-            RoutedIntent::OpenWorkshop => self.active_view = ActiveView::Workshop,
+            RoutedIntent::OpenWorkshop => self.workspace.focus_or_open(Pane::Workshop),
             RoutedIntent::OpenCoursePlan => self.course_plan_state.open = true,
             RoutedIntent::OpenDelivery => {
                 if self.store.is_loaded() {
@@ -972,7 +1227,89 @@ impl TurnaEditorApp {
                     self.delivery_dialog.open = true;
                 }
             }
-            RoutedIntent::OpenResources => self.active_view = ActiveView::Resources,
+            RoutedIntent::OpenResources => self.workspace.focus_or_open(Pane::Resources),
+            RoutedIntent::OpenQualityCampaign => {
+                if self.store.is_loaded() {
+                    self.ai_tools.open_quality_campaign(&self.store);
+                }
+            }
+            RoutedIntent::ExplainValidationWhy(msg) => {
+                self.copilot_state.last_feedback = Some(msg);
+            }
+            RoutedIntent::TriggerAiNodeEdit(instr) => {
+                if self.store.is_loaded() {
+                    let target = if matches!(self.selected, SelectedNode::None) {
+                        self.store
+                            .bundle
+                            .sections
+                            .first()
+                            .map(|s| SelectedNode::Section(s.id.clone()))
+                            .unwrap_or(SelectedNode::None)
+                    } else {
+                        self.selected.clone()
+                    };
+                    self.ai_tools.open_node_edit(target, &instr);
+                }
+            }
+            RoutedIntent::TriggerAiFix => {
+                if self.store.is_loaded() {
+                    self.do_validate();
+                    let sid = match &self.selected {
+                        SelectedNode::Section(s)
+                        | SelectedNode::Unit { section_id: s, .. }
+                        | SelectedNode::Lesson { section_id: s, .. } => Some(s.clone()),
+                        SelectedNode::None => self.store.bundle.sections.first().map(|s| s.id.clone()),
+                    };
+                    if let Some(sec_id) = sid {
+                        let probs = self.store.last_problems.clone();
+                        let ai_cfg = self.settings.to_ai_config();
+                        self.ai_tools.start_fix_problems(
+                            &self.store,
+                            sec_id,
+                            probs,
+                            &self.ai_client,
+                            &ai_cfg,
+                            &self.rt,
+                        );
+                    }
+                }
+            }
+            RoutedIntent::PlanGoal(goal) => {
+                if self.store.is_loaded() {
+                    self.copilot_state.open_goal_sandbox(&goal, &self.store);
+                }
+            }
+            RoutedIntent::CompareSections(summary) => {
+                self.copilot_state.last_feedback = Some(summary);
+            }
+            RoutedIntent::PinCurrent => {
+                let label = match &self.selected {
+                    SelectedNode::Section(s) => Some(s.clone()),
+                    SelectedNode::Unit { unit_id, .. } => Some(unit_id.clone()),
+                    SelectedNode::Lesson { lesson_id, .. } => Some(lesson_id.clone()),
+                    SelectedNode::None => None,
+                };
+                self.copilot_state.bus.pinned_node = label.clone();
+                self.copilot_state.last_feedback = Some(match label {
+                    Some(l) => format!("📌 已钉住节点 {l}"),
+                    None => "当前未选中节点，无法钉住".to_string(),
+                });
+            }
+            RoutedIntent::UnpinCurrent => {
+                self.copilot_state.bus.pinned_node = None;
+                self.copilot_state.last_feedback = Some("已取消钉住".to_string());
+            }
+            RoutedIntent::MuteSuggestions(hours) => {
+                self.copilot_state.bus.mute_for_hours(hours);
+                self.copilot_state.refresh(&self.store);
+                self.copilot_state.last_feedback = Some(format!("🔇 已静音主动建议 {hours} 小时"));
+            }
+            RoutedIntent::UnmuteSuggestions => {
+                self.copilot_state.bus.unmute();
+                self.copilot_state.bus.clear_deferred();
+                self.copilot_state.refresh(&self.store);
+                self.copilot_state.last_feedback = Some("🔊 已恢复主动建议并清空暂缓列表".to_string());
+            }
             RoutedIntent::JumpToLesson {
                 section_id,
                 unit_id,
@@ -984,12 +1321,419 @@ impl TurnaEditorApp {
                     unit_id,
                     lesson_id,
                 };
-                self.active_view = ActiveView::Editor;
+                self.workspace.focus_or_open(Pane::Editor);
                 self.copilot_state.last_feedback = Some(format!("已定位至课时：{name}"));
             }
             RoutedIntent::Unknown(raw) => {
-                self.copilot_state.last_feedback =
-                    Some(format!("未匹配快捷指令「{raw}」，可试「体检 / 规范化 / 工坊 / 课时名」"));
+                self.copilot_state.last_feedback = Some(format!(
+                    "未匹配指令「{raw}」，可输入 `/` 查看全部斜杠命令或试「/why /fix /edit /goal /campaign」"
+                ));
+            }
+        }
+    }
+
+    fn handle_deferred_action(&mut self, action: DeferredAppAction) {
+        match action {
+            DeferredAppAction::JumpToEditor(node) => {
+                self.selected = node;
+                self.workspace.focus_or_open(Pane::Editor);
+            }
+            DeferredAppAction::OpenNewLessonWizard {
+                section_id,
+                unit_id,
+            } => {
+                self.new_lesson_dialog.open_for(section_id, unit_id, true);
+            }
+            DeferredAppAction::RequestAiEdit(node) => {
+                self.selected = node.clone();
+                self.ai_tools.open_node_edit(node, "");
+            }
+            DeferredAppAction::RequestAiFixNode(node) => {
+                self.selected = node.clone();
+                self.do_validate();
+                let sid = match &node {
+                    SelectedNode::Section(s)
+                    | SelectedNode::Unit { section_id: s, .. }
+                    | SelectedNode::Lesson { section_id: s, .. } => Some(s.clone()),
+                    SelectedNode::None => None,
+                };
+                if let Some(sec_id) = sid {
+                    let probs: Vec<_> = self
+                        .store
+                        .last_problems
+                        .iter()
+                        .filter(|p| p.path.contains(&sec_id))
+                        .cloned()
+                        .collect();
+                    let ai_cfg = self.settings.to_ai_config();
+                    if probs.is_empty() {
+                        self.ai_tools.open_node_edit(
+                            node,
+                            "检查并修复当前节点潜在的校验或内容规范问题",
+                        );
+                    } else {
+                        self.ai_tools.start_fix_problems(
+                            &self.store,
+                            sec_id,
+                            probs,
+                            &self.ai_client,
+                            &ai_cfg,
+                            &self.rt,
+                        );
+                    }
+                }
+            }
+            DeferredAppAction::RequestAiFixCurrentSection => {
+                let sec_id = match &self.selected {
+                    SelectedNode::Section(s)
+                    | SelectedNode::Unit { section_id: s, .. }
+                    | SelectedNode::Lesson { section_id: s, .. } => Some(s.clone()),
+                    SelectedNode::None => {
+                        self.store.bundle.sections.first().map(|s| s.id.clone())
+                    }
+                };
+                if let Some(sid) = sec_id {
+                    let probs = self.store.last_problems.clone();
+                    let ai_cfg = self.settings.to_ai_config();
+                    self.ai_tools.start_fix_problems(
+                        &self.store,
+                        sid,
+                        probs,
+                        &self.ai_client,
+                        &ai_cfg,
+                        &self.rt,
+                    );
+                }
+            }
+            DeferredAppAction::RequestItemAiRewrite {
+                section_id,
+                unit_id,
+                lesson_id,
+                item_index,
+                instruction,
+            } => {
+                self.selected = SelectedNode::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                };
+                self.workspace.focus_or_open(Pane::Copilot);
+                self.copilot_state.open = true;
+                self.copilot_state.intent_input =
+                    format!("/item.rewrite #{item_index} {instruction}");
+                self.set_status(
+                    format!(
+                        "已就绪单题 AI 改写指令（第 {} 题），请在助手或 AI 节点编辑器执行",
+                        item_index + 1
+                    ),
+                    false,
+                );
+            }
+            DeferredAppAction::RoutedIntent(intent) => {
+                self.handle_routed_intent(intent);
+            }
+            DeferredAppAction::ClosePane(pane) => {
+                if self.workspace.is_open(pane) {
+                    self.workspace.toggle_pane(pane);
+                    if pane == Pane::Copilot {
+                        self.copilot_state.open = false;
+                    }
+                    self.workspace.save();
+                }
+            }
+            DeferredAppAction::AddPaneToLeaf {
+                surface,
+                node,
+                pane,
+            } => {
+                self.workspace.add_pane_to_leaf(surface, node, pane);
+                if pane == Pane::Copilot {
+                    self.copilot_state.refresh(&self.store);
+                }
+                self.workspace.save();
+            }
+            DeferredAppAction::PickAndOpenCourseDir => {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.request_open_course_dir(dir);
+                }
+            }
+        }
+    }
+}
+
+enum DeferredAppAction {
+    JumpToEditor(SelectedNode),
+    OpenNewLessonWizard {
+        section_id: String,
+        unit_id: String,
+    },
+    RequestAiEdit(SelectedNode),
+    RequestAiFixNode(SelectedNode),
+    RequestAiFixCurrentSection,
+    RequestItemAiRewrite {
+        section_id: String,
+        unit_id: String,
+        lesson_id: String,
+        item_index: usize,
+        instruction: String,
+    },
+    RoutedIntent(RoutedIntent),
+    ClosePane(Pane),
+    AddPaneToLeaf {
+        surface: SurfaceIndex,
+        node: NodeIndex,
+        pane: Pane,
+    },
+    PickAndOpenCourseDir,
+}
+
+struct TurnaDockViewer<'a> {
+    ctx: &'a Context,
+    rt: &'a Runtime,
+    ai_client: &'a Arc<AiClient>,
+    ai_cfg: &'a turna_ai::AiConfig,
+    store: &'a mut CourseStore,
+    selected: &'a mut SelectedNode,
+    tree_state: &'a mut TreeState,
+    editor_state: &'a mut EditorState,
+    workshop_state: &'a mut WorkshopState,
+    overview_state: &'a mut OverviewState,
+    resources_state: &'a mut ResourcesState,
+    teacher_state: &'a mut TeacherViewState,
+    copilot_state: &'a mut CopilotState,
+    err_count: usize,
+    deferred: &'a mut Vec<DeferredAppAction>,
+}
+
+impl<'a> TabViewer for TurnaDockViewer<'a> {
+    type Tab = Pane;
+
+    fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
+        tab.id()
+    }
+
+    fn scroll_bars(&self, _tab: &Self::Tab) -> [bool; 2] {
+        [false, true]
+    }
+
+    fn tab_style_override(
+        &self,
+        tab: &Self::Tab,
+        global_style: &egui_dock::TabStyle,
+    ) -> Option<egui_dock::TabStyle> {
+        let p = palette(self.ctx);
+        let fill = tab.body_fill(&p);
+        let mut style = global_style.clone();
+        style.tab_body.bg_fill = fill;
+        style.active.bg_fill = fill;
+        Some(style)
+    }
+
+    fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
+        match tab {
+            Pane::Validation if self.err_count > 0 => {
+                format!("校验问题 ({})", self.err_count).into()
+            }
+            Pane::Copilot if !self.copilot_state.open && self.copilot_state.unread_count > 0 => {
+                format!("助手 ({})", self.copilot_state.unread_count).into()
+            }
+            _ => tab.title().into(),
+        }
+    }
+
+    fn add_popup(&mut self, ui: &mut egui::Ui, surface: SurfaceIndex, node: NodeIndex) {
+        ui.set_min_width(150.0);
+        for pane in Pane::ALL {
+            if ui.button(pane.title()).clicked() {
+                self.deferred.push(DeferredAppAction::AddPaneToLeaf {
+                    surface,
+                    node,
+                    pane,
+                });
+                ui.close_menu();
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
+        if tab.requires_loaded_course() && !self.store.is_loaded() {
+            let p = palette(ui.ctx());
+            ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(24.0);
+                    ui.label(
+                        RichText::new(format!("「{}」需要先打开本地课程目录", tab.title()))
+                            .size(14.0)
+                            .color(p.text_secondary),
+                    );
+                    ui.add_space(10.0);
+                    if primary_button(ui, Some(Icon::FolderOpen), "打开课程目录...").clicked() {
+                        self.deferred.push(DeferredAppAction::PickAndOpenCourseDir);
+                    }
+                });
+            });
+            return;
+        }
+
+        match tab {
+            Pane::CourseTree => {
+                match show_course_tree(ui, self.store, self.selected, self.tree_state) {
+                    TreeExternalAction::None => {}
+                    TreeExternalAction::OpenNewLessonWizard {
+                        section_id,
+                        unit_id,
+                    } => {
+                        self.deferred.push(DeferredAppAction::OpenNewLessonWizard {
+                            section_id,
+                            unit_id,
+                        });
+                    }
+                    TreeExternalAction::RequestAiEdit(node) => {
+                        self.deferred.push(DeferredAppAction::RequestAiEdit(node));
+                    }
+                    TreeExternalAction::RequestAiFix(node) => {
+                        self.deferred
+                            .push(DeferredAppAction::RequestAiFixNode(node));
+                    }
+                }
+            }
+            Pane::Editor => {
+                show_ambient_banner(ui, self.copilot_state);
+                match show_editor_panel(ui, self.store, self.selected, self.editor_state) {
+                    EditorExternalAction::None => {}
+                    EditorExternalAction::RequestAiEdit(node) => {
+                        self.deferred.push(DeferredAppAction::RequestAiEdit(node));
+                    }
+                    EditorExternalAction::OpenNewLessonWizard {
+                        section_id,
+                        unit_id,
+                    } => {
+                        self.deferred.push(DeferredAppAction::OpenNewLessonWizard {
+                            section_id,
+                            unit_id,
+                        });
+                    }
+                }
+            }
+            Pane::Workshop => {
+                if let Some(target) = show_workshop_view(
+                    self.ctx,
+                    ui,
+                    self.store,
+                    self.workshop_state,
+                    self.ai_client,
+                    self.ai_cfg,
+                    self.rt,
+                ) {
+                    self.deferred.push(DeferredAppAction::JumpToEditor(target));
+                }
+            }
+            Pane::Overview => {
+                if let Some(target) = show_overview_view(ui, self.store, self.overview_state) {
+                    self.deferred.push(DeferredAppAction::JumpToEditor(target));
+                }
+            }
+            Pane::Resources => {
+                show_resources_view(ui, self.store, self.resources_state, self.rt);
+            }
+            Pane::Teacher => {
+                match show_teacher_view(ui, self.store, self.selected, self.teacher_state) {
+                    TeacherAction::None => {}
+                    TeacherAction::RequestItemAiRewrite {
+                        section_id,
+                        unit_id,
+                        lesson_id,
+                        item_index,
+                        instruction,
+                    } => {
+                        self.deferred.push(DeferredAppAction::RequestItemAiRewrite {
+                            section_id,
+                            unit_id,
+                            lesson_id,
+                            item_index,
+                            instruction,
+                        });
+                    }
+                }
+            }
+            Pane::Copilot => match show_copilot_dock(ui, self.store, self.copilot_state) {
+                CopilotOutput::None => {}
+                CopilotOutput::Close => {
+                    self.deferred.push(DeferredAppAction::ClosePane(Pane::Copilot));
+                }
+                CopilotOutput::Routed(intent) => {
+                    self.deferred.push(DeferredAppAction::RoutedIntent(intent));
+                }
+            },
+            Pane::Validation => {
+                inset_panel(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "校验与 Lint 问题 ({} 条) — 点击可定位节点",
+                                self.store.last_problems.len()
+                            ))
+                            .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !self.store.last_problems.is_empty()
+                                && ui.small_button("🔧 AI 自动修正当前章节错误").clicked()
+                            {
+                                self.deferred
+                                    .push(DeferredAppAction::RequestAiFixCurrentSection);
+                            }
+                        });
+                    });
+                });
+                ui.add_space(6.0);
+                ScrollArea::vertical()
+                    .id_salt("validation_pane_scroll")
+                    .show(ui, |ui| {
+                        if self.store.last_problems.is_empty() {
+                            ui.colored_label(SUCCESS_GREEN, "✓ 无校验错误或警告");
+                        } else {
+                            for p in &self.store.last_problems {
+                                let (badge, color) = match p.level {
+                                    ProblemLevel::Error => ("ERROR", DANGER_RED),
+                                    ProblemLevel::Warning => ("WARN", WARN_AMBER),
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(color, format!("[{badge}]"));
+                                    if !p.path.is_empty() {
+                                        ui.monospace(&p.path);
+                                    }
+                                    let lookup = format!("{} {}", p.path, p.message);
+                                    if ui
+                                        .add(
+                                            egui::Label::new(&p.message)
+                                                .sense(egui::Sense::click()),
+                                        )
+                                        .on_hover_text("点击定位到课程树与编辑器")
+                                        .clicked()
+                                    {
+                                        if let Some((sid, uid, lid)) =
+                                            self.store.locate_node_by_path(&lookup)
+                                        {
+                                            let target = match (uid, lid) {
+                                                (Some(u), Some(l)) => SelectedNode::Lesson {
+                                                    section_id: sid,
+                                                    unit_id: u,
+                                                    lesson_id: l,
+                                                },
+                                                (Some(u), None) => SelectedNode::Unit {
+                                                    section_id: sid,
+                                                    unit_id: u,
+                                                },
+                                                _ => SelectedNode::Section(sid),
+                                            };
+                                            self.deferred
+                                                .push(DeferredAppAction::JumpToEditor(target));
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    });
             }
         }
     }

@@ -1,15 +1,44 @@
 //! Modal dialogs: Command Palette, New Course scaffold wizard, and Unsaved Changes guard.
 
+pub mod ai_tools;
 pub mod audio;
 pub mod command_palette;
 pub mod course_plan;
 pub mod delivery;
+pub mod diff_view;
+pub mod manifest;
+pub mod new_lesson;
 pub mod preview;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use egui::Context;
-use turna_course_core::NewCourseConfig;
+use turna_course_core::{copy_into_course_media, MediaKind, NewCourseConfig};
+
+/// Open a native file dialog, copy the chosen file into `<course_dir>/media/<subdir>/`,
+/// and return the validated relative path (`media/...`).
+pub fn pick_course_media_file(
+    course_dir: Option<&Path>,
+    kind: MediaKind,
+    subdir: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(dir) = course_dir else {
+        return Err("请先打开课程目录后再选择媒体文件".to_string());
+    };
+    let exts = kind.allowed_extensions();
+    let label = match kind {
+        MediaKind::Image => "图片文件",
+        MediaKind::Audio => "音频文件",
+        MediaKind::Any => "媒体文件",
+    };
+    let Some(src) = rfd::FileDialog::new()
+        .add_filter(label, &exts)
+        .pick_file()
+    else {
+        return Ok(None);
+    };
+    copy_into_course_media(dir, &src, kind, subdir).map(Some)
+}
 
 pub struct NewCourseDialogState {
     pub open: bool,

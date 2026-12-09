@@ -120,6 +120,146 @@ pub async fn start_lan_share(cfg: LanShareConfig) -> Result<LanShareHandle, Stri
     })
 }
 
+/// Enumerate best-effort local LAN IPv4 addresses for sharing URLs.
+pub fn get_local_ips() -> Vec<String> {
+    let mut ips = Vec::new();
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                let ip = addr.ip().to_string();
+                if !ips.contains(&ip) {
+                    ips.push(ip);
+                }
+            }
+        }
+    }
+    if !ips.iter().any(|x| x == "127.0.0.1") {
+        ips.push("127.0.0.1".to_string());
+    }
+    ips
+}
+
+/// Read full HTTP request headers and body (supporting both `Content-Length` and `Transfer-Encoding: chunked`).
+async fn read_full_http_request(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+    const MAX_BODY_BYTES: usize = 64 * 1024 * 1024; // 64 MiB packfile limit
+    let mut raw = Vec::with_capacity(8192);
+    let mut chunk = [0u8; 8192];
+    let header_end = loop {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if raw.len() > 128 * 1024 {
+            return None;
+        }
+    };
+
+    let header_str = String::from_utf8_lossy(&raw[..header_end]).to_string();
+    let mut body_buf = raw[header_end + 4..].to_vec();
+
+    let mut content_length: Option<usize> = None;
+    let mut is_chunked = false;
+    for line in header_str.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            let kl = k.trim().to_ascii_lowercase();
+            let vl = v.trim();
+            if kl == "content-length" {
+                content_length = vl.parse::<usize>().ok();
+            } else if kl == "transfer-encoding" && vl.to_ascii_lowercase().contains("chunked") {
+                is_chunked = true;
+            }
+        }
+    }
+
+    if is_chunked {
+        // Read until terminating `0\r\n\r\n` and decode chunks
+        loop {
+            if let Some(decoded) = try_decode_chunked(&body_buf) {
+                return Some((header_str, decoded));
+            }
+            if body_buf.len() >= MAX_BODY_BYTES {
+                return None;
+            }
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            body_buf.extend_from_slice(&chunk[..n]);
+        }
+        let decoded = try_decode_chunked(&body_buf).unwrap_or(body_buf);
+        Some((header_str, decoded))
+    } else if let Some(expected) = content_length {
+        let target = expected.min(MAX_BODY_BYTES);
+        while body_buf.len() < target {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            body_buf.extend_from_slice(&chunk[..n]);
+        }
+        body_buf.truncate(target);
+        Some((header_str, body_buf))
+    } else {
+        Some((header_str, body_buf))
+    }
+}
+
+fn try_decode_chunked(buf: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    loop {
+        let line_end = buf[pos..].windows(2).position(|w| w == b"\r\n")?;
+        let size_str = std::str::from_utf8(&buf[pos..pos + line_end]).ok()?.trim();
+        let size_hex = size_str.split(';').next().unwrap_or(size_str).trim();
+        let size = usize::from_str_radix(size_hex, 16).ok()?;
+        pos += line_end + 2;
+        if size == 0 {
+            if buf.len() >= pos + 2 {
+                return Some(out);
+            }
+            return None;
+        }
+        if buf.len() < pos + size + 2 {
+            return None;
+        }
+        out.extend_from_slice(&buf[pos..pos + size]);
+        pos += size + 2; // skip trailing \r\n
+    }
+}
+
+/// Format `git http-backend` CGI output into a valid HTTP/1.1 response, honoring any `Status:` header.
+fn format_cgi_http_response(cgi_stdout: &[u8]) -> Vec<u8> {
+    let sep_pos = cgi_stdout
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|p| (p, 4))
+        .or_else(|| cgi_stdout.windows(2).position(|w| w == b"\n\n").map(|p| (p, 2)));
+    let Some((hdr_end, sep_len)) = sep_pos else {
+        let mut resp = b"HTTP/1.1 200 OK\r\n".to_vec();
+        resp.extend_from_slice(cgi_stdout);
+        return resp;
+    };
+    let hdr_str = String::from_utf8_lossy(&cgi_stdout[..hdr_end]);
+    let body = &cgi_stdout[hdr_end + sep_len..];
+    let mut status_line = "200 OK".to_string();
+    let mut filtered_headers = String::new();
+    for line in hdr_str.lines() {
+        if let Some(rest) = line.strip_prefix("Status:").or_else(|| line.strip_prefix("status:")) {
+            status_line = rest.trim().to_string();
+        } else if !line.trim().is_empty() {
+            filtered_headers.push_str(line.trim_end());
+            filtered_headers.push_str("\r\n");
+        }
+    }
+    let mut out = format!("HTTP/1.1 {status_line}\r\n{filtered_headers}\r\n").into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
 async fn handle_connection(
     mut stream: TcpStream,
     peer_addr: SocketAddr,
@@ -139,22 +279,9 @@ async fn handle_connection(
         g.insert(ip.clone(), Instant::now());
     }
 
-    let mut req_buf = vec![0u8; 64 * 1024];
-    let Ok(n) = stream.read(&mut req_buf).await else {
+    let Some((header_str, body)) = read_full_http_request(&mut stream).await else {
         return;
     };
-    if n == 0 {
-        return;
-    }
-    let req_bytes = &req_buf[..n];
-    let Some(header_end) = req_bytes
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-    else {
-        return;
-    };
-    let header_str = String::from_utf8_lossy(&req_bytes[..header_end]);
-    let body = &req_bytes[header_end + 4..];
 
     let mut lines = header_str.lines();
     let first_line = lines.next().unwrap_or("");
@@ -212,7 +339,7 @@ async fn handle_connection(
 
     if let Ok(mut child) = cmd.spawn() {
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(body).await;
+            let _ = stdin.write_all(&body).await;
         }
         if let Ok(out) = child.wait_with_output().await {
             if let Ok(mut lg) = logs.lock() {
@@ -221,8 +348,8 @@ async fn handle_connection(
                     lg.remove(0);
                 }
             }
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n").await;
-            let _ = stream.write_all(&out.stdout).await;
+            let http_resp = format_cgi_http_response(&out.stdout);
+            let _ = stream.write_all(&http_resp).await;
             return;
         }
     }

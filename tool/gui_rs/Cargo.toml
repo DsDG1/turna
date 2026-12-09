@@ -24,9 +24,15 @@ chrono = "0.4"
 csv = "1"
 encoding_rs = "0.8"
 uuid = { version = "1", features = ["v4"] }
-eframe = "0.31"
+# Disable `accesskit` on eframe 0.31: `accesskit_consumer 0.26.0` panics at `tree.rs:306`
+# (`Option::unwrap()` on `None`) when a node is both updated and orphaned in the same frame
+# (common on Windows when UI Automation is active and dock tabs/menus switch).
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 egui = "0.31"
-egui_extras = "0.31"
+egui_dock = { version = "0.16", features = ["serde"] }
+egui_extras = { version = "0.31", features = ["file", "image", "svg"] }
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 rfd = "0.15"
 directories = "6"
 toml = "0.8"

@@ -458,25 +458,34 @@ pub async fn extract_chapter_knowledge(
     target_lang: &str,
     source_lang: &str,
     doc_kind: DocumentKind,
+    custom_prompt: Option<&str>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(Vec<KnowledgeItem>, bool), AiError> {
     let windows = slice_chapter_windows(&chapter.markdown, 3500, 300);
     let mut all_items = Vec::new();
     let mut cascaded = false;
 
     for win in &windows {
-        let sys = format!(
-            "You are a language textbook knowledge extractor ({target_lang} <-> {source_lang}, document kind: {}). \
-             Output ONLY valid JSON with keys `vocab` (array of {{term, translation, notes}}), \
-             `expressions` (array of {{term, translation, notes}}), and \
-             `grammar` (array of {{title, summary}}). Never fabricate target forms not grounded in text.",
-            doc_kind.as_str()
-        );
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(AiError::Cancelled);
+        }
+        let sys = match custom_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(p) => p.to_string(),
+            None => format!(
+                "You are a language textbook knowledge extractor ({target_lang} <-> {source_lang}, document kind: {}). \
+                 Output ONLY valid JSON with keys `vocab` (array of {{term, translation, notes}}), \
+                 `expressions` (array of {{term, translation, notes}}), and \
+                 `grammar` (array of {{title, summary}}). Never fabricate target forms not grounded in text.",
+                doc_kind.as_str()
+            ),
+        };
         let msgs = vec![
             ChatMessage::system(sys),
             ChatMessage::user(format!("Chapter: {}\n\n{}", chapter.title, win)),
         ];
-        let val = match client.chat_json(cfg, &msgs, None, None).await {
+        let val = match client.chat_json(cfg, &msgs, None, cancel).await {
             Ok(v) => v,
+            Err(AiError::Cancelled) => return Err(AiError::Cancelled),
             Err(_) => {
                 // Cascade fallback: vocab_only
                 cascaded = true;
@@ -486,13 +495,89 @@ pub async fn extract_chapter_knowledge(
                     )),
                     ChatMessage::user(win.clone()),
                 ];
-                client.chat_json(cfg, &fallback_msgs, None, None).await?
+                client.chat_json(cfg, &fallback_msgs, None, cancel).await?
             }
         };
         all_items.extend(parse_knowledge_json(&val, chapter.idx));
     }
 
     Ok((merge_extracted_knowledge(chapter, all_items), cascaded))
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtractionQualitySummary {
+    pub total_items: usize,
+    pub vocab_count: usize,
+    pub expression_count: usize,
+    pub grammar_count: usize,
+    pub missing_translation: usize,
+    pub duplicate_terms: usize,
+    pub course_collisions: Vec<String>,
+}
+
+/// Evaluate extracted knowledge quality and cross-course vocabulary/expression collisions
+/// (mirrors `extraction_quality.py` + `knowledge_merger.py`).
+pub fn analyze_extraction_quality(
+    project: &TextbookProject,
+    bundle: Option<&turna_course_core::CourseBundle>,
+) -> ExtractionQualitySummary {
+    let mut vocab_count = 0usize;
+    let mut expression_count = 0usize;
+    let mut grammar_count = 0usize;
+    let mut missing_translation = 0usize;
+    let mut seen_terms = std::collections::HashSet::new();
+    let mut duplicate_terms = 0usize;
+    let mut course_collisions = Vec::new();
+
+    let existing_terms: std::collections::HashMap<String, String> = bundle
+        .map(|b| {
+            b.vocab
+                .iter()
+                .map(|v| (v.term.trim().to_lowercase(), v.translation.clone()))
+                .chain(
+                    b.expressions
+                        .iter()
+                        .map(|e| (e.term.trim().to_lowercase(), e.translation.clone())),
+                )
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for it in &project.knowledge {
+        match it.kind.as_str() {
+            "vocab" => vocab_count += 1,
+            "expression" => expression_count += 1,
+            "grammar" => grammar_count += 1,
+            _ => {}
+        }
+        if it.translation.trim().is_empty() {
+            missing_translation += 1;
+        }
+        let norm = it.term.trim().to_lowercase();
+        if !norm.is_empty() {
+            if !seen_terms.insert(norm.clone()) {
+                duplicate_terms += 1;
+            }
+            if let Some(ex_trans) = existing_terms.get(&norm) {
+                if ex_trans.trim() != it.translation.trim() {
+                    course_collisions.push(format!(
+                        "{}: 教材「{}」 vs 现有课程「{}」",
+                        it.term, it.translation, ex_trans
+                    ));
+                }
+            }
+        }
+    }
+
+    ExtractionQualitySummary {
+        total_items: project.knowledge.len(),
+        vocab_count,
+        expression_count,
+        grammar_count,
+        missing_translation,
+        duplicate_terms,
+        course_collisions,
+    }
 }
 
 fn parse_knowledge_json(val: &Value, chapter_idx: usize) -> Vec<KnowledgeItem> {

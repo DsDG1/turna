@@ -1,11 +1,23 @@
 pub mod autopilot;
 pub mod context_bus;
+pub mod goal;
 pub mod intent;
 pub mod suggestions;
 
-pub use autopilot::{normalize_bundle_in_place, run_soft_autopilot, AutopilotSummary};
-pub use context_bus::{ContextBus, ContextEvent, FocusSnapshot};
-pub use intent::{route_user_intent, RoutedIntent};
+pub use autopilot::{
+    normalize_bundle_in_place, preview_soft_autopilot, run_soft_autopilot, AutopilotSummary,
+    SoftFixPreview,
+};
+pub use context_bus::{
+    BackgroundJobInfo, ContextBus, ContextEvent, ExperienceMetrics, FocusSnapshot,
+};
+pub use goal::{
+    build_goal_plan, run_goal_in_sandbox, GoalPlan, GoalSandboxPreview, GoalStep, GoalStepKind,
+};
+pub use intent::{
+    compare_sections_summary, explain_validation_why, route_user_intent, RoutedIntent,
+    SLASH_COMMANDS,
+};
 pub use suggestions::{compute_proactive_suggestions, Priority, Suggestion, SuggestionAction};
 
 #[cfg(test)]
@@ -79,5 +91,38 @@ mod tests {
         assert!(bus.is_circuit_open("skill.x"));
         bus.record_skill_success("skill.x");
         assert!(!bus.is_circuit_open("skill.x"));
+    }
+
+    #[test]
+    fn soft_autopilot_new_hygiene_rules_slash_commands_and_goal_sandbox() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _ = init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
+        let mut store = CourseStore::new();
+        store.load(tmp.path()).unwrap();
+
+        store.bundle.vocab[0].term = "\"\u{200B}Merhaba   dünya\"".to_string();
+        store.bundle.vocab[0].tags = vec!["greeting".to_string(), "   ".to_string()];
+
+        let summary = run_soft_autopilot(&mut store);
+        assert_eq!(store.bundle.vocab[0].term, "Merhaba dünya");
+        assert_eq!(store.bundle.vocab[0].tags, vec!["greeting".to_string()]);
+        assert!(summary.cleaned_zero_width >= 1);
+        assert!(summary.stripped_quotes >= 1);
+        assert!(summary.collapsed_spaces >= 1);
+        assert!(summary.dropped_empty_tags >= 1);
+
+        assert!(matches!(
+            route_user_intent("/why", &store),
+            RoutedIntent::ExplainValidationWhy(_)
+        ));
+        assert_eq!(
+            route_user_intent("/campaign", &store),
+            RoutedIntent::OpenQualityCampaign
+        );
+
+        let plan = build_goal_plan("补齐空课并规范化", &store);
+        assert!(!plan.steps.is_empty());
+        let preview = run_goal_in_sandbox(&store, &plan);
+        assert!(preview.summary.contains("沙箱预演完成"));
     }
 }

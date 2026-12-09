@@ -25,6 +25,45 @@ pub const SUPPORTED_MODELS: &[&str] = &[
     "speech-01-turbo",
 ];
 
+pub const TTS_VOICE_CHOICES: &[(&str, &str)] = &[
+    ("English_Graceful_Lady", "优雅女声 (Graceful Lady)"),
+    ("English_Gentle-voiced_man", "温和男声 (Gentle Man)"),
+    ("English_Expressive_Narrator", "表现力旁白 (Narrator)"),
+    ("English_CalmWoman", "沉稳女声 (Calm Woman)"),
+    ("English_magnetic_voiced_man", "磁性男声 (Magnetic Man)"),
+    ("English_FriendlyPerson", "亲切人声 (Friendly)"),
+    ("Turkish_calm_woman", "土耳其语女声 (Turkish Calm)"),
+    ("Turkish_trustworthyman", "土耳其语男声 (Turkish Man)"),
+];
+
+pub const TTS_LANGUAGE_BOOSTS: &[&str] = &[
+    "",
+    "Turkish",
+    "English",
+    "Chinese",
+    "Spanish",
+    "French",
+    "German",
+    "Arabic",
+    "Russian",
+    "Japanese",
+    "Korean",
+    "Italian",
+    "Portuguese",
+    "Dutch",
+    "auto",
+];
+
+pub const TTS_EMOTIONS: &[(&str, &str)] = &[
+    ("", "（由模型决定）"),
+    ("neutral", "中性 (neutral)"),
+    ("happy", "愉悦 (happy)"),
+    ("calm", "平静 (calm)"),
+    ("sad", "悲伤 (sad)"),
+    ("angry", "生气 (angry)"),
+    ("surprised", "惊讶 (surprised)"),
+];
+
 #[derive(Debug, Error)]
 pub enum TtsError {
     #[error("未提供 MiniMax API Key（可在弹窗中填入或设置环境变量 MINIMAX_API_KEY）")]
@@ -62,7 +101,7 @@ impl Default for TtsRequestConfig {
             model: "speech-2.8-hd".to_string(),
             voice_id: "English_Graceful_Lady".to_string(),
             language_boost: String::new(),
-            emotion: "neutral".to_string(),
+            emotion: String::new(),
             speed: 0.9,
             quality_normalization: true,
         }
@@ -216,18 +255,22 @@ pub async fn synthesize_minimax_mp3(
         url = format!("{url}{sep}GroupId={}", cfg.group_id.trim());
     }
 
+    let mut voice_setting = json!({
+        "voice_id": cfg.voice_id,
+        "speed": cfg.speed,
+        "vol": 1.0,
+        "pitch": 0,
+    });
+    if !cfg.emotion.trim().is_empty() {
+        voice_setting["emotion"] = Value::String(cfg.emotion.trim().to_string());
+    }
+
     let mut body = json!({
         "model": cfg.model,
         "text": text,
         "stream": false,
         "language_boost": boost,
-        "voice_setting": {
-            "voice_id": cfg.voice_id,
-            "speed": cfg.speed,
-            "vol": 1.0,
-            "pitch": 0,
-            "emotion": cfg.emotion,
-        },
+        "voice_setting": voice_setting,
         "audio_setting": {
             "sample_rate": 32000,
             "bitrate": 128000,
@@ -271,19 +314,30 @@ pub async fn synthesize_minimax_mp3(
         });
     }
 
-    let hex_str = val
+    let raw_audio = val
         .pointer("/data/audio")
         .and_then(Value::as_str)
         .ok_or_else(|| TtsError::Api {
             code: -1,
             msg: "响应缺少 data.audio 字段".to_string(),
         })?;
-    let bytes = decode_hex(hex_str)?;
+    let bytes = decode_audio_hex_or_base64(raw_audio)?;
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;
     }
     fs::write(output_path, &bytes)?;
     Ok(bytes.len())
+}
+
+/// Decode MiniMax audio payload: try hex first, fall back to base64 (matches `tool/generate_audio.py`).
+pub fn decode_audio_hex_or_base64(raw: &str) -> Result<Vec<u8>, TtsError> {
+    if let Ok(bytes) = decode_hex(raw) {
+        return Ok(bytes);
+    }
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(raw.trim())
+        .map_err(|e| TtsError::HexDecode(format!("Hex 与 Base64 解码均失败: {e}")))
 }
 
 pub fn decode_hex(hex: &str) -> Result<Vec<u8>, TtsError> {

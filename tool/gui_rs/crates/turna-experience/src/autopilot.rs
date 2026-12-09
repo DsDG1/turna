@@ -16,11 +16,29 @@ pub struct AutopilotSummary {
     pub trimmed_fields: usize,
     pub filled_missing_ids: usize,
     pub deduped_refs: usize,
+    pub cleaned_zero_width: usize,
+    pub collapsed_spaces: usize,
+    pub stripped_quotes: usize,
+    pub dropped_empty_tags: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoftFixPreview {
+    pub rule: &'static str,
+    pub location: String,
+    pub before: String,
+    pub after: String,
 }
 
 impl AutopilotSummary {
     pub fn total_changes(&self) -> usize {
-        self.trimmed_fields + self.filled_missing_ids + self.deduped_refs
+        self.trimmed_fields
+            + self.filled_missing_ids
+            + self.deduped_refs
+            + self.cleaned_zero_width
+            + self.collapsed_spaces
+            + self.stripped_quotes
+            + self.dropped_empty_tags
     }
 
     pub fn human_summary(&self) -> String {
@@ -28,11 +46,20 @@ impl AutopilotSummary {
             "Soft Autopilot：未发现需要规范化的卫生问题".to_string()
         } else {
             format!(
-                "Soft Autopilot 已规范化：修剪空白 {} 处、补齐缺失 ID {} 处、去重引用 {} 处",
-                self.trimmed_fields, self.filled_missing_ids, self.deduped_refs
+                "Soft Autopilot 已规范化：空白/引号/零宽 {} 处、补齐 ID {} 处、去重引用 {} 处、清理空标签 {} 处",
+                self.trimmed_fields + self.cleaned_zero_width + self.collapsed_spaces + self.stripped_quotes,
+                self.filled_missing_ids,
+                self.deduped_refs,
+                self.dropped_empty_tags
             )
         }
     }
+}
+
+/// Preview what Soft Autopilot would normalize without mutating `bundle`.
+pub fn preview_soft_autopilot(bundle: &CourseBundle) -> AutopilotSummary {
+    let mut clone = bundle.clone();
+    normalize_bundle_in_place(&mut clone)
 }
 
 /// Apply Soft Autopilot onto `store` as a single Undo-able transaction (no-op if 0 changes).
@@ -50,24 +77,27 @@ pub fn normalize_bundle_in_place(bundle: &mut CourseBundle) -> AutopilotSummary 
     let mut summary = AutopilotSummary::default();
 
     for v in &mut bundle.vocab {
-        trim_string(&mut v.term, &mut summary.trimmed_fields);
-        trim_string(&mut v.translation, &mut summary.trimmed_fields);
+        clean_text_field(&mut v.term, &mut summary);
+        clean_text_field(&mut v.translation, &mut summary);
+        let before_tags = v.tags.len();
+        v.tags.retain(|t| !t.trim().is_empty());
+        summary.dropped_empty_tags += before_tags.saturating_sub(v.tags.len());
     }
     for e in &mut bundle.expressions {
-        trim_string(&mut e.term, &mut summary.trimmed_fields);
-        trim_string(&mut e.translation, &mut summary.trimmed_fields);
+        clean_text_field(&mut e.term, &mut summary);
+        clean_text_field(&mut e.translation, &mut summary);
     }
     for g in &mut bundle.grammar_points {
-        trim_string(&mut g.title, &mut summary.trimmed_fields);
-        trim_string(&mut g.summary, &mut summary.trimmed_fields);
+        clean_text_field(&mut g.title, &mut summary);
+        clean_text_field(&mut g.summary, &mut summary);
     }
 
     for sec in &mut bundle.sections {
-        trim_string(&mut sec.name, &mut summary.trimmed_fields);
+        clean_text_field(&mut sec.name, &mut summary);
         for unit in &mut sec.units {
-            trim_string(&mut unit.name, &mut summary.trimmed_fields);
+            clean_text_field(&mut unit.name, &mut summary);
             for lesson in &mut unit.lessons {
-                trim_string(&mut lesson.name, &mut summary.trimmed_fields);
+                clean_text_field(&mut lesson.name, &mut summary);
 
                 // Deduplicate prerequisiteLessonIds while preserving order
                 let before = lesson.prerequisite_lesson_ids.len();
@@ -124,11 +154,52 @@ pub fn normalize_bundle_in_place(bundle: &mut CourseBundle) -> AutopilotSummary 
     summary
 }
 
-fn trim_string(s: &mut String, counter: &mut usize) {
+fn clean_text_field(s: &mut String, summary: &mut AutopilotSummary) {
+    // 1. Strip zero-width chars and BOM
+    if s.chars()
+        .any(|c| matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}'))
+    {
+        *s = s
+            .chars()
+            .filter(|c| !matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}'))
+            .collect();
+        summary.cleaned_zero_width += 1;
+    }
+    // 2. Trim leading/trailing whitespace
     let trimmed = s.trim();
     if trimmed.len() != s.len() {
         *s = trimmed.to_string();
-        *counter += 1;
+        summary.trimmed_fields += 1;
+    }
+    // 3. Strip paired surrounding quotes `"..."` or `'...'`
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        let inner = s[1..s.len() - 1].trim();
+        if !inner.is_empty() {
+            *s = inner.to_string();
+            summary.stripped_quotes += 1;
+        }
+    }
+    // 4. Collapse repeated internal spaces
+    if s.contains("  ") {
+        let mut collapsed = String::with_capacity(s.len());
+        let mut prev_space = false;
+        for ch in s.chars() {
+            if ch == ' ' {
+                if !prev_space {
+                    collapsed.push(' ');
+                }
+                prev_space = true;
+            } else {
+                collapsed.push(ch);
+                prev_space = false;
+            }
+        }
+        if collapsed != *s {
+            *s = collapsed;
+            summary.collapsed_spaces += 1;
+        }
     }
 }
 
@@ -154,13 +225,13 @@ fn normalize_items(items: &mut [Value], summary: &mut AutopilotSummary) {
         if let Some(map) = item.as_object_mut() {
             for field in ["prompt", "sentence", "answer", "expected", "targetText"] {
                 if let Some(Value::String(s)) = map.get_mut(field) {
-                    trim_string(s, &mut summary.trimmed_fields);
+                    clean_text_field(s, summary);
                 }
             }
             if let Some(opts) = map.get_mut("options").and_then(Value::as_array_mut) {
                 for o in opts {
                     if let Value::String(s) = o {
-                        trim_string(s, &mut summary.trimmed_fields);
+                        clean_text_field(s, summary);
                     }
                 }
             }
