@@ -1003,9 +1003,29 @@ impl CoursePlanStore {
     }
 
     pub fn delete_plan(&self, plan_id: &str) -> Result<(), AiError> {
-        let dir = self.root.join(plan_id);
+        let trimmed = plan_id.trim();
+        if trimmed.is_empty()
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+            || trimmed.contains("..")
+            || trimmed.contains('\0')
+        {
+            return Err(AiError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("非法规划 ID，拒绝删除: {plan_id}"),
+            )));
+        }
+        let dir = self.root.join(trimmed);
         if dir.exists() {
-            fs::remove_dir_all(dir)?;
+            let canon_root = fs::canonicalize(&self.root)?;
+            let canon_dir = fs::canonicalize(&dir)?;
+            if !canon_dir.starts_with(&canon_root) || canon_dir == canon_root {
+                return Err(AiError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("规划路径越界，拒绝删除: {plan_id}"),
+                )));
+            }
+            fs::remove_dir_all(&canon_dir)?;
         }
         Ok(())
     }

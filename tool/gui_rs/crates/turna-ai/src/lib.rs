@@ -61,7 +61,8 @@ pub use pipeline::{
     find_deleted_node_ids, initial_pipeline_steps, llm_edit_deleted_nodes,
     run_generation_pipeline, run_generation_pipeline_resumable,
     run_generation_pipeline_with_progress, score_section_quality,
-    score_section_quality_with_errors, section_json_schema, validate_section_with_native,
+    score_section_quality_with_errors, section_json_schema,
+    template_and_interaction_schema_block, validate_section_with_native,
     ContentQualityIssue, DeletedNodeIds, DraftGenerationRequest, GenerationMode, GenerationSummary,
     LessonBalanceReport, ListeningGap, PipelineResult, PipelineResumeState, PipelineStep,
     QualityDimensionScore, QualityReport, StepStatus, UnitSpiralReport, UnsurfacedWord,
@@ -73,7 +74,8 @@ pub use prompt_library::{
 pub use textbook::{
     analyze_extraction_quality, build_section_from_chapter, classify_document_with_ai,
     convert_chapters_to_sections, default_workshop_root, extract_chapter_knowledge,
-    extract_chapter_knowledge_with_preset, extract_chapters_concurrent, load_last_project_id,
+    extract_chapter_knowledge_with_preset, extract_chapters_concurrent,
+    extract_chapters_concurrent_with_progress, load_last_project_id,
     load_source_text, merge_extracted_knowledge, profile_document, promote_plain_headings,
     reextract_chapter_by_quality, reextract_knowledge_targeted, save_last_project_id,
     slice_chapter_windows, slugify, split_chapters_auto, Chapter, ChapterExtractionQuality,
@@ -81,8 +83,9 @@ pub use textbook::{
     TextbookPreset, TextbookPresetSpec, TextbookProject, WorkshopStage,
 };
 pub use usage::{
-    estimate_tokens_from_text, price_per_million_cny, price_per_million_usd, pricing_for_model,
-    ModelPricing, UsageSnapshot, UsageSummary, UsageTracker, USD_TO_CNY,
+    estimate_cost, estimate_cost_cny_usd, estimate_tokens_from_text, price_per_million_cny,
+    price_per_million_usd, pricing_for_model, ModelPricing, UsageSnapshot, UsageSummary,
+    UsageTracker, USD_TO_CNY,
 };
 
 #[cfg(test)]
@@ -132,7 +135,7 @@ mod tests {
 
         let mut p2 = json!({"model": "deepseek-v4.1-pro"});
         apply_reasoning_payload(&mut p2, &cfg, "deepseek-v4.1-pro");
-        assert_eq!(p2["reasoning_effort"], "medium");
+        assert_eq!(p2["reasoning_effort"], "high");
 
         let msg = friendly_http_error(429, r#"{"error":{"message":"rate limit"}}"#);
         assert!(msg.contains("限流") && msg.contains("rate limit"));

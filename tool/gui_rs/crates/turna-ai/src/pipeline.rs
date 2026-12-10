@@ -26,15 +26,26 @@ use crate::ai_bench::{count_mcq_duplicate_options, probe_section_hygiene_with_er
 use crate::client::AiClient;
 use crate::config::{AiConfig, AiError, ChatMessage};
 
-/// Rich JSON Schema object passed to OpenAI-compatible `response_format: json_schema`,
+/// Rich strict JSON Schema object passed to OpenAI-compatible `response_format: json_schema`,
 /// including optional embedded `words`, `expressions`, and `grammarPoints`.
 pub fn section_json_schema() -> Value {
     json!({
         "name": "turna_section",
-        "strict": false,
+        "strict": true,
         "schema": {
             "type": "object",
-            "required": ["id", "name", "units"],
+            "additionalProperties": false,
+            "required": [
+                "id",
+                "name",
+                "description",
+                "level",
+                "prerequisiteSectionIds",
+                "words",
+                "expressions",
+                "grammarPoints",
+                "units"
+            ],
             "properties": {
                 "id": { "type": "string" },
                 "name": { "type": "string" },
@@ -72,6 +83,94 @@ pub fn section_json_schema() -> Value {
             }
         }
     })
+}
+
+/// Port of Python `ai/prompts.py` template content shapes, all 17 interaction type specs
+/// (excluding `ankiCard` / `ankiHtmlCard` from AI generation), and resource self-consistency rules.
+pub fn template_and_interaction_schema_block(
+    template: &str,
+    target_lang: &str,
+    source_lang: &str,
+) -> String {
+    let tpl_example = match template.trim().to_ascii_lowercase().as_str() {
+        "listening" => r#""content": { "listeningPhases": [{ "id": "lp1", "name": "Phase 1", "type": "wordPairing", "audioAsset": "", "transcript": "...", "items": [{ "runtimeType": "listenAndPick", "id": "...", "audioAsset": "", "prompt": "...", "options": ["A","B","C","D"], "correctIndex": 0 }] }] }"#,
+        "reading" => r#""content": { "readingPassage": { "title": "...", "paragraphs": ["..."], "difficulty": 1, "linkedWordIds": [], "linkedExpressionIds": [] }, "stages": [{ "id": "st1", "name": "Reading Check", "items": [{ "runtimeType": "readingMcq", "id": "...", "prompt": "...", "options": ["A","B","C","D"], "correctIndex": 0 }] }] }"#,
+        "dialogue" => r#""content": { "dialogueScene": { "id": "scene1", "title": "...", "characters": [{ "id": "host", "name": "Ayşe" }, { "id": "learner", "name": "你" }], "turns": [{ "id": "t1", "speakerId": "host", "text": "..." }, { "id": "t2", "speakerId": "learner", "interactionId": "i1" }] }, "stages": [{ "id": "st1", "name": "Dialogue Response", "items": [{ "runtimeType": "multipleChoice", "id": "i1", "prompt": "...", "options": ["A","B","C","D"], "correctIndex": 0 }] }] }"#,
+        "guide" => r#""content": { "pages": [{ "id": "gp1", "title": "...", "kicker": "", "intro": "...", "blocks": [{ "runtimeType": "text", "id": "gb1", "title": "...", "body": "..." }] }] } (block types: text | terms | classification | suffixBuilder | wordOrder)"#,
+        "review" => r#""content": { "reviewPolicy": { "minItems": 8, "maxItems": 14 }, "stages": [{ "id": "st1", "name": "Review Pool", "items": [{ "runtimeType": "fillBlank", "id": "...", "sentence": "_____, ...", "answer": "...", "choices": ["..."], "hint": "..." }] }] }"#,
+        "mastery" => r#""content": { "stages": [{ "id": "st1", "name": "Mastery Quiz", "items": [{ "runtimeType": "multipleChoice", "id": "...", "prompt": "...", "options": ["A","B","C","D"], "correctIndex": 0 }] }] }"#,
+        _ => r#""content": { "subLessons": [{ "id": "sl1", "name": "New Words & Practice", "stages": [{ "id": "st1", "name": "Stage 1", "items": [{ "runtimeType": "showWord", "id": "...", "wordId": "w-...", "context": "..." }, { "runtimeType": "translateSentence", "id": "...", "source": "...", "expected": "...", "hints": [] }, { "runtimeType": "fillBlank", "id": "...", "sentence": "_____, ...", "answer": "...", "hint": "..." }] }] }] }"#,
+    };
+
+    format!(
+        "【Turna 课型模板与 17 种交互题型契约（{target_lang} <-> {source_lang}）】：\n\
+         当前主模板（{template}）典型结构：{tpl_example}\n\
+         全部 17 种交互 runtimeType 规范：\n\
+         - showWord: {{ wordId, term?, translation?, context? }}（新词引入，必须引用顶层 words.id）\n\
+         - multipleChoice: {{ prompt, options(4), correctIndex(0..3) }}\n\
+         - multiSelect: {{ prompt, options(>=3), correctIndices([int]), minSelections?, maxSelections? }}\n\
+         - fillBlank: {{ sentence(含单个___), answer, choices?, hint? }}\n\
+         - translateSentence: {{ source({source_lang}), expected({target_lang}), hints? }}\n\
+         - listenAndPick: {{ audioAsset, transcript?, prompt, options(4), correctIndex }}\n\
+         - typeTheWord: {{ audioAsset, transcript?, prompt, expected }}\n\
+         - listenOnly: {{ audioAsset?, transcript?, prompt? }}\n\
+         - reorderSentence: {{ scrambled([str]), correct([str]), prompt?, acceptedAnswers? }}\n\
+         - readingMcq: {{ prompt, options(4), correctIndex }}\n\
+         - readingTrueFalse: {{ statement, answer(bool) }}\n\
+         - readingShortAnswer: {{ prompt, expectedAnswer, acceptedAnswers? }}\n\
+         - readAloud: {{ targetText({target_lang}), prompt? }}\n\
+         - dictation: {{ audioAsset?, prompt, expected }}\n\
+         - imageRecall: {{ prompt, imageAsset, answerText }}\n\
+         - ankiCard / ankiHtmlCard: 仅限设备端 Anki 导入，AI 生成课程时严禁输出这两种类型！\n\
+         自洽硬规则：\n\
+         1. 顶层先定义 words / expressions / grammarPoints，再在 units/lessons 中引用，禁止悬空外键 ID；\n\
+         2. 任何 word/expression 必须有非空 term 与 translation（禁止空串或占位符）；\n\
+         3. 非 guide/review/dialogue/listening/reading/mastery 课程至少 1 个 subLesson/stage，且有 >=3 道非空题。"
+    )
+}
+
+fn summarize_existing_course_resources(existing: Option<&Value>) -> String {
+    let Some(val) = existing else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for (key, label) in [
+        ("vocab", "已有课程词汇"),
+        ("expressions", "已有课程表达"),
+        ("grammarPoints", "已有课程语法"),
+    ] {
+        if let Some(arr) = val.get(key).and_then(Value::as_array) {
+            if !arr.is_empty() {
+                let sample: Vec<String> = arr
+                    .iter()
+                    .take(40)
+                    .filter_map(|item| {
+                        let id = item.get("id").and_then(Value::as_str)?;
+                        let name = item
+                            .get("term")
+                            .or_else(|| item.get("title"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        Some(if name.is_empty() {
+                            id.to_string()
+                        } else {
+                            format!("{id}:{name}")
+                        })
+                    })
+                    .collect();
+                parts.push(format!(
+                    "- {label}（共 {} 条，示例，禁止 ID 冲突可优先复现）：{}",
+                    arr.len(),
+                    sample.join("、")
+                ));
+            }
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n【现有课程资源上下文】：\n{}", parts.join("\n"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2365,6 +2464,7 @@ pub struct DraftGenerationRequest {
     pub extra_prompt: String,
     pub target_lang: String,
     pub grounded_pool: Value,
+    pub existing_course_resources: Option<Value>,
     pub chat_context: Vec<ChatMessage>,
     pub skip_fix: bool,
     pub skip_explain: bool,
@@ -2519,12 +2619,23 @@ pub async fn run_generation_pipeline_resumable(
     }
 
     let pool_str = serde_json::to_string(&req.grounded_pool).unwrap_or_default();
+    let existing_resources_block =
+        summarize_existing_course_resources(req.existing_course_resources.as_ref());
     let section_pedagogy = pedagogy_prompt_block(&req.level, &req.target_lang, &req.template);
+    let schema_contract =
+        template_and_interaction_schema_block(&req.template, &req.target_lang, "Chinese");
+    let genre_block = crate::ai_genre::genre_prompt_block();
+    let genre_plan = crate::ai_genre::plan_genre_batches(
+        &format!("{} {}", req.topic, req.extra_prompt),
+        &req.template,
+    );
+    let planned_templates = genre_plan
+        .lesson_templates_for_count((req.unit_count.max(1) * req.lessons_per_unit.max(1)).max(1));
     let sys = format!(
         "你是 Turna 语言课程设计师。请严格输出合法的 Turna Section JSON 对象，\
-         包含 id、name、description、level、words、expressions、grammarPoints、units\
+         包含 id、name、description、level、prerequisiteSectionIds、words、expressions、grammarPoints、units\
          （每个 unit 含 id/name/description/lessons，每个 lesson 含 id/name/template/content）。\
-         目标语言：{}，CEFR 等级：{}，默认课型模板：{}。\n\n{section_pedagogy}",
+         目标语言：{}，CEFR 等级：{}，默认课型模板：{}。\n\n{schema_contract}\n\n{genre_block}\n\n{section_pedagogy}{existing_resources_block}",
         req.target_lang, req.level, req.template
     );
 
@@ -2543,13 +2654,13 @@ pub async fn run_generation_pipeline_resumable(
 
             let outline_prompt = format!(
                 "请为以下主题规划章节教学大纲 JSON（只输出结构与词表，不写完整题目 content）：\n\
-                 输出结构：{{\"id\":\"sec-xxx\",\"name\":\"...\",\"description\":\"...\",\"level\":\"{}\",\
+                 输出结构：{{\"id\":\"sec-xxx\",\"name\":\"...\",\"description\":\"...\",\"level\":\"{}\",\"prerequisiteSectionIds\":[],\
                  \"words\":[{{\"id\":\"w-...\",\"term\":\"...\",\"translation\":\"...\",\"tags\":[]}}],\
                  \"expressions\":[],\"grammarPoints\":[],\
                  \"units\":[{{\"id\":\"sec-xxx-u1\",\"name\":\"...\",\"description\":\"...\",\
                  \"lessons\":[{{\"id\":\"sec-xxx-u1-l1\",\"name\":\"...\",\"template\":\"{}\",\"goal\":\"...\"}}]}}]}}。\n\
                  要求：{} 个 Unit，每 Unit {} 节课时。\n\
-                 主题：{}\n额外要求：{}\n参考知识点池：{}\n{}\n\n{}",
+                 主题：{}\n额外要求：{}\n参考知识点池：{}\n{}\n\n{}\n\n{}{}",
                 req.level,
                 req.template,
                 req.unit_count,
@@ -2558,7 +2669,9 @@ pub async fn run_generation_pipeline_resumable(
                 req.extra_prompt,
                 pool_str,
                 chat_summary,
+                genre_block,
                 section_pedagogy,
+                existing_resources_block,
             );
 
             let mut ol = client
@@ -2711,6 +2824,10 @@ pub async fn run_generation_pipeline_resumable(
                     .unwrap_or_default();
                 let mut lessons = Vec::new();
                 for (li, lval) in raw_lessons.iter().enumerate() {
+                    let fallback_tpl = planned_templates
+                        .get(total_lessons)
+                        .map(String::as_str)
+                        .unwrap_or(&req.template);
                     total_lessons += 1;
                     let lid = lval
                         .get("id")
@@ -2723,12 +2840,17 @@ pub async fn run_generation_pipeline_resumable(
                         .and_then(Value::as_str)
                         .unwrap_or("新课时")
                         .to_string();
-                    let tpl = lval
+                    let raw_tpl = lval
                         .get("template")
                         .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or(&req.template)
-                        .to_string();
+                        .filter(|s| !s.trim().is_empty());
+                    let tpl = match raw_tpl {
+                        Some("mixed") | None if !genre_plan.directives.is_empty() => {
+                            fallback_tpl.to_string()
+                        }
+                        Some(t) => t.to_string(),
+                        None => req.template.clone(),
+                    };
 
                     if let Some(prev_l) = prev_lessons_by_id.remove(&lid) {
                         lessons.push(prev_l);
@@ -2772,10 +2894,15 @@ pub async fn run_generation_pipeline_resumable(
                             return (ui, li, Err(AiError::Cancelled));
                         }
                         let ped = pedagogy_prompt_block(&level, &target_lang, &lesson_tpl);
+                        let l_schema = template_and_interaction_schema_block(
+                            &lesson_tpl,
+                            &target_lang,
+                            "Chinese",
+                        );
                         let l_sys = format!(
                             "你是 Turna 单课教研作者（目标语言：{target_lang}，CEFR：{level}）。\
                              仅输出一个合法的 Lesson JSON 对象：{{\"id\":\"{lid}\",\"name\":\"...\",\
-                             \"template\":\"{lesson_tpl}\",\"content\":{{...}}}}。\n\n{ped}"
+                             \"template\":\"{lesson_tpl}\",\"content\":{{...}}}}。\n\n{l_schema}\n\n{ped}"
                         );
                         let l_user = format!(
                             "所属单元：{uname}\n课时大纲规格：{}\n参考知识点池：{pool_ref}\n额外要求：{extra_prompt}",
@@ -2868,7 +2995,7 @@ pub async fn run_generation_pipeline_resumable(
         emit_progress(progress_tx.as_ref(), &steps);
         let user = format!(
             "主题：{}\n要求：生成 {} 个 Unit，每个 Unit 含 {} 节课时，主课型模板 {}。\n\
-             额外要求：{}\n参考知识点池（如非空请优先覆盖）：{}\n{}",
+             额外要求：{}\n参考知识点池（如非空请优先覆盖）：{}\n{}{}",
             req.topic,
             req.unit_count,
             req.lessons_per_unit,
@@ -2876,6 +3003,7 @@ pub async fn run_generation_pipeline_resumable(
             req.extra_prompt,
             pool_str,
             chat_summary,
+            existing_resources_block,
         );
         let out = client
             .chat_json(
@@ -3061,25 +3189,49 @@ pub async fn run_generation_pipeline_resumable(
     } else {
         steps[4].status = StepStatus::Skipped;
     }
-    let mut quality = parsed_sec
-        .as_ref()
-        .map(|s| score_section_quality_with_errors(s, &val_errors));
+    let (mut quality, mut spiral_report) = if let Some(ref sec) = parsed_sec {
+        let mut q = score_section_quality_with_errors(sec, &val_errors);
+        let sp = evaluate_unit_spiral(sec);
+        if !sp.unsurfaced.is_empty() {
+            let preview: Vec<String> = sp.unsurfaced.iter().take(6).map(|w| w.term.clone()).collect();
+            q.notes.push(format!(
+                "词汇螺旋缺口（{} 个词引入后未复现）：{}",
+                sp.unsurfaced.len(),
+                preview.join("、")
+            ));
+        }
+        (Some(q), sp)
+    } else {
+        (None, UnitSpiralReport::default())
+    };
     emit_progress(progress_tx.as_ref(), &steps);
 
-    // Step 6: Targeted dimension-driven refine (if score < 0.80 and not skipped, with ID-deletion rollback guard)
+    // Step 6: Targeted dimension-driven refine (if score < 0.80 or spiral gaps exist and not skipped, with ID-deletion rollback guard)
     if steps[5].status == StepStatus::Pending {
         if let Some(ref q) = quality {
-            if q.mean < 0.80 {
+            if q.mean < 0.80 || !spiral_report.unsurfaced.is_empty() {
                 steps[5].status = StepStatus::Running;
                 emit_progress(progress_tx.as_ref(), &steps);
-                let hints: Vec<String> = q
+                let mut hints: Vec<String> = q
                     .dimensions
                     .iter()
                     .filter(|d| d.fix_hint.is_some())
                     .map(|d| build_quality_fix_hint_for_report_dimension(q, &d.dimension))
                     .collect();
+                if !spiral_report.unsurfaced.is_empty() {
+                    let terms: Vec<String> = spiral_report
+                        .unsurfaced
+                        .iter()
+                        .take(8)
+                        .map(|w| format!("{}({})", w.term, w.word_id))
+                        .collect();
+                    hints.push(format!(
+                        "【螺旋复现补齐】：以下词汇仅首次引入而后续课时未出现巩固练习，请在后续课时中补充复现题：{}",
+                        terms.join("、")
+                    ));
+                }
                 let fix_prompt = format!(
-                    "请针对以下 6 维质量评分暴露的短板定向精修 Section JSON\
+                    "请针对以下 6 维质量评分与螺旋复现暴露的短板定向精修 Section JSON\
                      （严格保留原有所有 unit/lesson/words/expressions/grammarPoints ID 与合法结构）：\n{}\n\n原 JSON：\n{}",
                     hints.join("\n\n"),
                     serde_json::to_string(&section_json).unwrap_or_default()
@@ -3109,7 +3261,17 @@ pub async fn run_generation_pipeline_resumable(
                             steps[5].note = "精修误删既有节点/资源 ID，已自动回滚保留初稿".to_string();
                         } else {
                             val_errors = validate_section_with_native(&sec2, &req.target_lang);
-                            let q2 = score_section_quality_with_errors(&sec2, &val_errors);
+                            let mut q2 = score_section_quality_with_errors(&sec2, &val_errors);
+                            spiral_report = evaluate_unit_spiral(&sec2);
+                            if !spiral_report.unsurfaced.is_empty() {
+                                let p: Vec<String> = spiral_report
+                                    .unsurfaced
+                                    .iter()
+                                    .take(6)
+                                    .map(|w| w.term.clone())
+                                    .collect();
+                                q2.notes.push(format!("仍有螺旋缺口：{}", p.join("、")));
+                            }
                             section_json = serde_json::to_value(&sec2).unwrap_or(refined);
                             parsed_sec = Some(sec2);
                             quality = Some(q2.clone());

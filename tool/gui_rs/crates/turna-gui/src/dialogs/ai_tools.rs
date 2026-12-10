@@ -14,8 +14,8 @@ use tokio::runtime::Runtime;
 use turna_ai::{
     ai_diagnose_error_stream, ai_edit_lesson, ai_edit_section, ai_edit_unit,
     ai_fix_node_problems_with_hint, ai_rewrite_item, build_quality_campaign_items_filtered,
-    group_problems_by_node, validate_section_with_native, AiClient, AiConfig, NodeProblemGroup,
-    QualityCampaignItem,
+    format_scope_resolution, group_problems_by_node, resolve_edit_scope_in_section,
+    validate_section_with_native, AiClient, AiConfig, NodeProblemGroup, QualityCampaignItem,
 };
 use turna_course_core::{
     diff_sections, iter_lesson_interactions, merge_section_resources_into_bundle,
@@ -926,6 +926,22 @@ pub fn show_ai_tools_dialogs(
                         .desired_rows(5)
                         .desired_width(f32::INFINITY),
                 );
+                if let SelectedNode::Section(ref sid) = state.node_edit_target {
+                    if !state.node_edit_prompt.trim().is_empty() {
+                        if let Some(sec) = store.bundle.sections.iter().find(|s| s.id == *sid) {
+                            let scope = resolve_edit_scope_in_section(&state.node_edit_prompt, sec);
+                            if !scope.targets.is_empty() {
+                                let summary = format_scope_resolution(&scope);
+                                let color = if scope.needs_confirm {
+                                    WARN_AMBER
+                                } else {
+                                    BRAND_TEAL
+                                };
+                                ui.colored_label(color, RichText::new(summary).small());
+                            }
+                        }
+                    }
+                }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui

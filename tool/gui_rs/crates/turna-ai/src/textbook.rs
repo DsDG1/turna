@@ -902,6 +902,44 @@ pub async fn extract_chapter_knowledge_with_preset(
     Ok((merge_extracted_knowledge(chapter, all_items), cascaded))
 }
 
+/// Concurrent batch chapter extraction bounded by `concurrency` using `tokio::sync::Semaphore`,
+/// optionally streaming each finished `(chapter_idx, result)` immediately over `progress_tx`.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub async fn extract_chapters_concurrent_with_progress(
+    client: &AiClient,
+    cfg: &AiConfig,
+    chapters: &[Chapter],
+    ctx: &ExtractionContext<'_>,
+    preset: TextbookPreset,
+    concurrency: usize,
+    cancel: Option<&AtomicBool>,
+    progress_tx: Option<std::sync::mpsc::Sender<(usize, Result<(Vec<KnowledgeItem>, bool), String>)>>,
+) -> Vec<(usize, Result<(Vec<KnowledgeItem>, bool), AiError>)> {
+    let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 8)));
+    let futs = chapters.iter().map(|ch| {
+        let sem = Arc::clone(&sem);
+        let ch_idx = ch.idx;
+        let ptx = progress_tx.clone();
+        async move {
+            let _permit = sem.acquire().await.ok();
+            let res = if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                Err(AiError::Cancelled)
+            } else {
+                extract_chapter_knowledge_with_preset(client, cfg, ch, ctx, preset, cancel).await
+            };
+            if let Some(tx) = ptx {
+                let msg = match &res {
+                    Ok(v) => Ok(v.clone()),
+                    Err(e) => Err(e.to_string()),
+                };
+                let _ = tx.send((ch_idx, msg));
+            }
+            (ch_idx, res)
+        }
+    });
+    join_all(futs).await
+}
+
 /// Concurrent batch chapter extraction bounded by `concurrency` using `tokio::sync::Semaphore`.
 /// Returns results in the same order as `chapters`, paired with each chapter's 1-based `chapter.idx`.
 #[allow(clippy::too_many_arguments)]
@@ -914,21 +952,7 @@ pub async fn extract_chapters_concurrent(
     concurrency: usize,
     cancel: Option<&AtomicBool>,
 ) -> Vec<(usize, Result<(Vec<KnowledgeItem>, bool), AiError>)> {
-    let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 8)));
-    let futs = chapters.iter().map(|ch| {
-        let sem = Arc::clone(&sem);
-        let ch_idx = ch.idx;
-        async move {
-            let _permit = sem.acquire().await.ok();
-            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                return (ch_idx, Err(AiError::Cancelled));
-            }
-            let res =
-                extract_chapter_knowledge_with_preset(client, cfg, ch, ctx, preset, cancel).await;
-            (ch_idx, res)
-        }
-    });
-    join_all(futs).await
+    extract_chapters_concurrent_with_progress(client, cfg, chapters, ctx, preset, concurrency, cancel, None).await
 }
 
 /// Targeted re-extraction of a single knowledge kind (`"vocab"` | `"expression"` | `"grammar"`)

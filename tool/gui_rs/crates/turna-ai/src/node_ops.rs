@@ -34,14 +34,50 @@ pub async fn ai_edit_section(
     let schema = section_json_schema();
     let level = section.level.as_deref().unwrap_or("A1");
     let pedagogy = pedagogy_prompt_block(level, language, "mixed");
+    let scope = crate::ai_scope::resolve_edit_scope_in_section(instruction, section);
+    let mut scope_hint = String::new();
+    if !scope.targets.is_empty() {
+        let target_ids: Vec<String> = scope
+            .targets
+            .iter()
+            .take(12)
+            .map(|t| format!("{} `{}` ({})", t.kind, t.id, t.label))
+            .collect();
+        scope_hint = format!(
+            "\n\n【解析作用域】：{}\n限定目标节点 ID：{}\n请仅针对以上限定目标实施修改，其余节点保持原封不动。",
+            crate::ai_scope::format_scope_resolution(&scope),
+            target_ids.join(", ")
+        );
+    }
+    let spiral = crate::pipeline::evaluate_unit_spiral(section);
+    let mut spiral_hint = String::new();
+    if !spiral.unsurfaced.is_empty()
+        && (instruction.contains("螺旋") || instruction.to_ascii_lowercase().contains("spiral"))
+    {
+        let terms: Vec<String> = spiral
+            .unsurfaced
+            .iter()
+            .take(8)
+            .map(|w| format!("{}({})", w.term, w.word_id))
+            .collect();
+        spiral_hint = format!(
+            "\n\n【螺旋复现检测】：以下词汇首次引入后尚未在后续课时复现：{}\n",
+            terms.join("、")
+        );
+    }
+    let genre_hint = if !crate::ai_genre::genre_tags_in_text(instruction).is_empty() {
+        format!("\n\n{}", crate::ai_genre::genre_prompt_block())
+    } else {
+        String::new()
+    };
     let sys = format!(
         "你是 Turna 课程局部精修专家（目标语言：{language}，CEFR：{level}）。\
          请按用户指令修改给定的 Section JSON，并严格遵守：\
          1. 必须原样保留原有 section.id 及未删除的 unit.id / lesson.id / 资源 id；\
-         2. 仅输出合法完整的 Section JSON 对象，不要附加任何解释。\n\n{pedagogy}"
+         2. 仅输出合法完整的 Section JSON 对象，不要附加任何解释。\n\n{pedagogy}{genre_hint}"
     );
     let user = format!(
-        "【修改指令】：{instruction}\n\n【原 Section JSON】：\n{}",
+        "【修改指令】：{instruction}{scope_hint}{spiral_hint}\n\n【原 Section JSON】：\n{}",
         serde_json::to_string_pretty(section).unwrap_or_default()
     );
     let val = client
@@ -69,11 +105,16 @@ pub async fn ai_edit_unit(
     cancel: Option<&AtomicBool>,
 ) -> Result<Unit, AiError> {
     let pedagogy = pedagogy_prompt_block("A1", language, "mixed");
+    let genre_hint = if !crate::ai_genre::genre_tags_in_text(instruction).is_empty() {
+        format!("\n\n{}", crate::ai_genre::genre_prompt_block())
+    } else {
+        String::new()
+    };
     let sys = format!(
         "你是 Turna 单元教研编辑专家（目标语言：{language}）。\
          请按用户指令修改或重生成给定 Unit JSON：\
          1. 严格保留 unit.id = \"{}\" 与既有课时的 id；\
-         2. 仅输出合法完整的 Unit JSON 对象，不要附加任何解释。\n\n{pedagogy}",
+         2. 仅输出合法完整的 Unit JSON 对象，不要附加任何解释。\n\n{pedagogy}{genre_hint}",
         unit.id
     );
     let user = format!(
@@ -112,11 +153,16 @@ pub async fn ai_edit_lesson(
 ) -> Result<Lesson, AiError> {
     let tpl = lesson.template.as_deref().unwrap_or("intro");
     let pedagogy = pedagogy_prompt_block("A1", language, tpl);
+    let genre_hint = if !crate::ai_genre::genre_tags_in_text(instruction).is_empty() {
+        format!("\n\n{}", crate::ai_genre::genre_prompt_block())
+    } else {
+        String::new()
+    };
     let sys = format!(
         "你是 Turna 单课教研编辑专家（目标语言：{language}，课型模板：{tpl}）。\
          请按用户指令修改或重生成给定 Lesson JSON：\
          1. 严格保留 lesson.id = \"{}\" 与 template = \"{tpl}\"；\
-         2. 仅输出合法完整的 Lesson JSON 对象。\n\n{pedagogy}",
+         2. 仅输出合法完整的 Lesson JSON 对象。\n\n{pedagogy}{genre_hint}",
         lesson.id
     );
     let user = format!(

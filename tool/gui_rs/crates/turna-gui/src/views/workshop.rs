@@ -25,22 +25,28 @@ use tokio::runtime::Runtime;
 use turna_ai::{
     ai_edit_section, ai_fill_needs_review, ai_fix_section_problems, analyze_extraction_quality,
     classify_document_with_ai, compute_draft_coverage, convert_chapters_to_sections,
-    count_pool_kinds, extract_chapter_knowledge_with_preset, extract_chapters_concurrent,
-    format_hygiene_line, load_last_project_id, load_source_text, probe_section_hygiene,
-    profile_document, reextract_chapter_by_quality, reextract_knowledge_targeted,
-    regenerate_lesson_in_section, regenerate_unit_in_section, run_generation_pipeline_resumable,
-    save_last_project_id, score_section_quality, split_chapters_auto, validate_section_with_native,
-    AiClient, AiConfig, ChatMessage, ContentPart, DocumentKind, DocumentProfile, DraftGenerationRequest,
-    ExtractionContext, GenerationMode, GenerationSummary, KnowledgeItem, KnowledgePromptTemplates,
-    ModelRole, PipelineResumeState, PipelineStep, PromptLibrary, QualityReport, StepStatus,
-    TextbookPreset, TextbookProject, WorkshopStage,
+    count_pool_kinds, evaluate_unit_spiral, extract_chapter_knowledge_with_preset,
+    extract_chapters_concurrent_with_progress, format_hygiene_line, load_last_project_id,
+    load_source_text, probe_section_hygiene, profile_document, reextract_chapter_by_quality,
+    reextract_knowledge_targeted, regenerate_lesson_in_section, regenerate_unit_in_section,
+    run_generation_pipeline_resumable, save_last_project_id, score_section_quality,
+    split_chapters_auto, validate_section_with_native, AiClient, AiConfig, ChatMessage,
+    ContentPart, DocumentKind, DocumentProfile, DraftGenerationRequest, ExtractionContext,
+    GenerationMode, GenerationSummary, KnowledgeItem, KnowledgePromptTemplates, ModelRole,
+    PipelineResumeState, PipelineStep, PromptLibrary, QualityReport, StepStatus, TextbookPreset,
+    TextbookProject, WorkshopStage,
 };
 use turna_course_core::{
     apply_bulk_import, apply_lessons_into_unit, apply_section_merge, apply_units_into_section,
-    diff_sections, merge_section_resources_into_bundle, parse_section_draft,
-    preview_section_merge, validate_section_for_merge, CourseStore, ImportStrategy, Problem,
-    ProblemLevel, Section,
+    build_section_merge_plan, diff_sections, merge_section_resources_into_bundle,
+    parse_section_draft, plan_bulk_import, preview_section_merge, validate_section_for_merge,
+    CourseStore, ImportStrategy, MergeItemAction, Problem, ProblemLevel, Section,
 };
+
+const MAX_ATTACHMENTS: usize = 50;
+const MAX_ATTACHMENT_TEXT_CHARS: usize = 12_000;
+const ATTACHMENT_IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+const ATTACHMENT_DOC_EXTS: &[&str] = &["pdf", "doc", "docx", "md", "txt", "csv", "json"];
 
 use crate::dialogs::diff_view::{show_diff_view_dialog, DiffDialogOutcome, DiffViewState};
 use crate::settings::AppSettings;
@@ -95,9 +101,16 @@ pub enum WorkshopEvent {
         eta_secs: u64,
         items: Vec<KnowledgeItem>,
     },
+    BatchChapterError {
+        chapter_idx: usize,
+        done: usize,
+        total: usize,
+        error: String,
+    },
     BatchAllDone {
         total: usize,
         total_items: usize,
+        error_count: usize,
     },
     PipelineProgress(Vec<PipelineStep>),
     PipelineFinished {
@@ -184,6 +197,7 @@ pub struct WorkshopState {
     pub import_strategy: ImportStrategy,
     pub target_section_id: String,
     pub target_unit_id: String,
+    pub show_bulk_preview: bool,
     pub draft_diff_modal: Option<String>,
     pub stage4_diff_state: DiffViewState,
     pending_stage4_update: Option<(Section, String)>,
@@ -193,6 +207,7 @@ pub struct WorkshopState {
     pub busy: bool,
     pub busy_label: String,
     pub status_notice: Option<(String, bool)>,
+    pub batch_errors: Vec<(usize, String)>,
     pub cancel_flag: Arc<AtomicBool>,
     rx: mpsc::Receiver<WorkshopEvent>,
     tx: mpsc::Sender<WorkshopEvent>,
@@ -255,6 +270,7 @@ impl WorkshopState {
             import_strategy: ImportStrategy::AppendAsNew,
             target_section_id: String::new(),
             target_unit_id: String::new(),
+            show_bulk_preview: false,
             draft_diff_modal: None,
             stage4_diff_state: DiffViewState::default(),
             pending_stage4_update: None,
@@ -263,6 +279,7 @@ impl WorkshopState {
             busy: false,
             busy_label: String::new(),
             status_notice: None,
+            batch_errors: Vec::new(),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             rx,
             tx,
@@ -387,16 +404,42 @@ impl WorkshopState {
                         "批量抽取中 [{done}/{total}] · 预计剩余 ~{eta_secs}s"
                     );
                 }
-                WorkshopEvent::BatchAllDone { total, total_items } => {
+                WorkshopEvent::BatchChapterError {
+                    chapter_idx,
+                    done,
+                    total,
+                    error,
+                } => {
+                    self.batch_errors.push((chapter_idx, error.clone()));
+                    self.busy_label = format!(
+                        "批量抽取中 [{done}/{total}] · {} 失败",
+                        self.batch_errors.len()
+                    );
+                }
+                WorkshopEvent::BatchAllDone {
+                    total,
+                    total_items,
+                    error_count,
+                } => {
                     self.busy = false;
                     if let Some(proj) = &mut self.active_project {
                         proj.stage = WorkshopStage::Knowledge;
                         let _ = proj.save_to_dir(&self.projects_root);
                     }
-                    self.status_notice = Some((
-                        format!("全部 {total} 章批量抽取完成：共 {total_items} 条知识点"),
-                        false,
-                    ));
+                    if error_count > 0 {
+                        self.status_notice = Some((
+                            format!(
+                                "批量抽取完成：{total} 章共 {total_items} 条（{error_count} 章失败，如第 {} 章）",
+                                self.batch_errors.first().map(|(c, _)| *c).unwrap_or(0)
+                            ),
+                            true,
+                        ));
+                    } else {
+                        self.status_notice = Some((
+                            format!("全部 {total} 章批量抽取完成：共 {total_items} 条知识点"),
+                            false,
+                        ));
+                    }
                 }
                 WorkshopEvent::PipelineProgress(steps) => {
                     self.pipeline_steps = steps;
@@ -532,11 +575,20 @@ pub fn show_workshop_view(
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+        if ATTACHMENT_IMAGE_EXTS.contains(&ext.as_str()) {
+            if state.attachments.len() >= MAX_ATTACHMENTS {
+                state.status_notice = Some((
+                    format!("附件已达上限 {MAX_ATTACHMENTS} 个"),
+                    true,
+                ));
+                continue;
+            }
             if let Ok(bytes) = std::fs::read(&path) {
                 let mime = match ext.as_str() {
                     "jpg" | "jpeg" => "image/jpeg",
                     "webp" => "image/webp",
+                    "gif" => "image/gif",
+                    "bmp" => "image/bmp",
                     _ => "image/png",
                 };
                 let name = path
@@ -553,7 +605,7 @@ pub fn show_workshop_view(
                 });
                 state.status_notice = Some((format!("已拖入图片附件：{name}"), false));
             }
-        } else if matches!(ext.as_str(), "md" | "txt" | "docx" | "pdf") {
+        } else if ATTACHMENT_DOC_EXTS.contains(&ext.as_str()) {
             if let Some(proj) = &mut state.active_project {
                 if let Ok(text) = load_source_text(&path) {
                     let prof = profile_document(&text);
@@ -641,7 +693,7 @@ pub fn show_workshop_view(
             show_knowledge_stage(ctx, ui, store, state, settings, ai_client, ai_cfg, rt);
         }
         WorkshopStage::Draft => {
-            action = show_draft_stage(ctx, ui, state, ai_client, ai_cfg, rt);
+            action = show_draft_stage(ctx, ui, store, state, ai_client, ai_cfg, rt);
         }
         WorkshopStage::Import => {
             action = show_import_stage(ctx, ui, store, state, ai_client, ai_cfg, rt);
@@ -1006,6 +1058,7 @@ fn show_materials_stage(
         let t_lang = proj.target_lang.clone();
         let s_lang = proj.source_lang.clone();
         state.cancel_flag.store(false, Ordering::Relaxed);
+        state.batch_errors.clear();
         let cancel = Arc::clone(&state.cancel_flag);
         state.busy = true;
         state.busy_label = format!("并发抽取 [0/{}] (并发 {concurrency})...", chapters.len());
@@ -1018,7 +1071,44 @@ fn show_materials_stage(
                 doc_kind,
                 custom_prompt: Some(&resolved_prompt),
             };
-            let results = extract_chapters_concurrent(
+            let (rtx, rrx) =
+                mpsc::channel::<(usize, Result<(Vec<KnowledgeItem>, bool), String>)>();
+            let tx_stream = tx.clone();
+            let ctx_stream = ctx_c.clone();
+            let bridge = std::thread::spawn(move || {
+                let mut done = 0usize;
+                let mut total_items = 0usize;
+                let mut error_count = 0usize;
+                while let Ok((ch_idx, res)) = rrx.recv() {
+                    done += 1;
+                    let avg = started.elapsed().as_secs_f64() / (done.max(1) as f64);
+                    let eta_secs = ((total.saturating_sub(done)) as f64 * avg).round() as u64;
+                    match res {
+                        Ok((items, _)) => {
+                            total_items += items.len();
+                            let _ = tx_stream.send(WorkshopEvent::BatchChapterDone {
+                                chapter_idx: ch_idx,
+                                done,
+                                total,
+                                eta_secs,
+                                items,
+                            });
+                        }
+                        Err(err) => {
+                            error_count += 1;
+                            let _ = tx_stream.send(WorkshopEvent::BatchChapterError {
+                                chapter_idx: ch_idx,
+                                done,
+                                total,
+                                error: err,
+                            });
+                        }
+                    }
+                    ctx_stream.request_repaint();
+                }
+                (total_items, error_count)
+            });
+            let _results = extract_chapters_concurrent_with_progress(
                 &client,
                 &cfg,
                 &chapters,
@@ -1026,26 +1116,15 @@ fn show_materials_stage(
                 preset,
                 concurrency,
                 Some(&cancel),
+                Some(rtx),
             )
             .await;
-            let mut done = 0usize;
-            let mut total_items = 0usize;
-            for (ch_idx, res) in results {
-                done += 1;
-                let avg = started.elapsed().as_secs_f64() / (done.max(1) as f64);
-                let eta_secs = ((total.saturating_sub(done)) as f64 * avg).round() as u64;
-                if let Ok((items, _)) = res {
-                    total_items += items.len();
-                    let _ = tx.send(WorkshopEvent::BatchChapterDone {
-                        chapter_idx: ch_idx,
-                        done,
-                        total,
-                        eta_secs,
-                        items,
-                    });
-                }
-            }
-            let _ = tx.send(WorkshopEvent::BatchAllDone { total, total_items });
+            let (total_items, error_count) = bridge.join().unwrap_or((0, 0));
+            let _ = tx.send(WorkshopEvent::BatchAllDone {
+                total,
+                total_items,
+                error_count,
+            });
             ctx_c.request_repaint();
         });
     } else if let Some(ch_idx) = trigger_extract {
@@ -1491,6 +1570,7 @@ fn show_knowledge_stage(
 fn show_draft_stage(
     ctx: &Context,
     ui: &mut Ui,
+    store: &CourseStore,
     state: &mut WorkshopState,
     ai_client: &Arc<AiClient>,
     ai_cfg: &AiConfig,
@@ -1719,6 +1799,13 @@ fn show_draft_stage(
                 ));
             }
         }
+        let existing_course_resources = store.is_loaded().then(|| {
+            json!({
+                "vocab": &store.bundle.vocab,
+                "expressions": &store.bundle.expressions,
+                "grammarPoints": &store.bundle.grammar_points,
+            })
+        });
         let req = DraftGenerationRequest {
             topic: state.topic.clone(),
             level: state.level.clone(),
@@ -1729,6 +1816,7 @@ fn show_draft_stage(
             extra_prompt: combined_prompt,
             target_lang: proj.target_lang.clone(),
             grounded_pool: proj.grounded_pool_json(),
+            existing_course_resources,
             chat_context: proj.chat_history.clone(),
             skip_fix: state.skip_fix,
             skip_explain: state.skip_explain,
@@ -1977,13 +2065,21 @@ fn show_draft_stage(
         state.chat_expanded = exp_open;
     }
 
-    // AttachmentBar (images -> base64 multimodal + preview + OCR, PDF/DOCX/TXT -> extracted text)
+    // AttachmentBar (images -> base64 multimodal + preview + OCR, documents -> extracted text up to 12k chars, cap 50)
     ui.horizontal_wrapped(|ui| {
         if ui.small_button("📎 添加图片/文档附件").clicked() {
-            if let Some(path) = rfd::FileDialog::new()
+            if state.attachments.len() >= MAX_ATTACHMENTS {
+                state.status_notice = Some((
+                    format!("附件已达上限 {MAX_ATTACHMENTS} 个，请先移除部分附件。"),
+                    true,
+                ));
+            } else if let Some(path) = rfd::FileDialog::new()
                 .add_filter(
                     "图片或文档",
-                    &["png", "jpg", "jpeg", "webp", "pdf", "docx", "md", "txt"],
+                    &[
+                        "png", "jpg", "jpeg", "webp", "gif", "bmp", "pdf", "doc", "docx", "md",
+                        "txt", "csv", "json",
+                    ],
                 )
                 .pick_file()
             {
@@ -1997,11 +2093,13 @@ fn show_draft_stage(
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+                if ATTACHMENT_IMAGE_EXTS.contains(&ext.as_str()) {
                     if let Ok(bytes) = std::fs::read(&path) {
                         let mime = match ext.as_str() {
                             "jpg" | "jpeg" => "image/jpeg",
                             "webp" => "image/webp",
+                            "gif" => "image/gif",
+                            "bmp" => "image/bmp",
                             _ => "image/png",
                         };
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -2013,7 +2111,7 @@ fn show_draft_stage(
                         });
                     }
                 } else if let Ok(txt) = load_source_text(&path) {
-                    let excerpt: String = txt.chars().take(4000).collect();
+                    let excerpt: String = txt.chars().take(MAX_ATTACHMENT_TEXT_CHARS).collect();
                     state.attachments.push(WorkshopAttachment {
                         name,
                         is_image: false,
@@ -2067,8 +2165,9 @@ fn show_draft_stage(
                 .show(ctx, |ui| {
                     if att.is_image {
                         if let Some(ref sp) = att.source_path {
-                            let norm = crate::media_player::normalize_os_path_str(sp);
-                            let uri = format!("file:///{}", norm.replace('\\', "/"));
+                            let uri = crate::media_player::path_to_file_uri_encoded(
+                                &crate::media_player::normalize_os_path_str(sp),
+                            );
                             ui.add(
                                 egui::Image::new(uri)
                                     .max_size(egui::vec2(480.0, 300.0))
@@ -2293,31 +2392,8 @@ fn show_import_stage(
         ui.weak("尚未生成 AI 章节草稿，请先在「③ 草稿」阶段生成章节 JSON。");
         if has_chapters && store.is_loaded() {
             ui.add_space(6.0);
-            if ui
-                .button(format!(
-                    "📦 直接批量转换全部 {} 章教材并导入课程（单步 Undo）",
-                    proj.chapters.len()
-                ))
-                .clicked()
-            {
-                let sections = convert_chapters_to_sections(
-                    &proj_snapshot,
-                    &state.level,
-                    &state.template,
-                );
-                let results =
-                    apply_bulk_import(store, sections, state.import_strategy);
-                if let Some((first_sid, _)) = results.first() {
-                    state.last_imported_node = Some(SelectedNode::Section(first_sid.clone()));
-                    state.status_notice = Some((
-                        format!(
-                            "已批量转换并导入 {} 个教材章节（支持单步 Ctrl+Z 撤销）",
-                            results.len()
-                        ),
-                        false,
-                    ));
-                    action = WorkshopAction::JumpToEditor(SelectedNode::Section(first_sid.clone()));
-                }
+            if let Some(act) = render_bulk_import_controls(ui, store, state, &proj_snapshot) {
+                action = act;
             }
         }
         return action;
@@ -2503,7 +2579,8 @@ fn show_import_stage(
                     }
                 }
 
-                // 6-dimension drilldown
+                // 6-dimension drilldown + unit spiral report
+                let spiral = evaluate_unit_spiral(&sec);
                 egui::CollapsingHeader::new("6 维明细与教学法提示")
                     .id_salt("stage4_6dim_drill")
                     .show(&mut cols[0], |ui| {
@@ -2514,6 +2591,22 @@ fn show_import_stage(
                                     ui.colored_label(WARN_AMBER, h);
                                 }
                             });
+                        }
+                        if !spiral.unsurfaced.is_empty() {
+                            let prev: Vec<String> = spiral
+                                .unsurfaced
+                                .iter()
+                                .take(6)
+                                .map(|w| w.term.clone())
+                                .collect();
+                            ui.colored_label(
+                                WARN_AMBER,
+                                format!(
+                                    "螺旋复现缺口 ({} 词未复现)：{}",
+                                    spiral.unsurfaced.len(),
+                                    prev.join("、")
+                                ),
+                            );
                         }
                         for iss in q.issues.iter().take(10) {
                             ui.weak(format!("• [{}] {}", iss.lesson_id, iss.message));
@@ -2762,11 +2855,7 @@ fn show_import_stage(
                 ImportTargetMode::Section => {
                     let preview =
                         preview_section_merge(&store.bundle, &sec, state.import_strategy);
-                    let merge_errs = validate_section_for_merge(
-                        &store.bundle,
-                        &sec,
-                        false,
-                    );
+                    let merge_errs = validate_section_for_merge(&store.bundle, &sec, false);
                     cols[1].label(format!(
                         "合并预估：{} | Units +{} / 覆 {} / 跳 {} | Lessons +{} / 覆 {} / 跳 {}",
                         if preview.will_create_section {
@@ -2781,6 +2870,43 @@ fn show_import_stage(
                         preview.lessons_replaced,
                         preview.lessons_skipped
                     ));
+                    let detailed_plan =
+                        build_section_merge_plan(&store.bundle, &sec, state.import_strategy);
+                    if detailed_plan.target_section_id.is_some()
+                        && (!detailed_plan.unit_plans.is_empty())
+                    {
+                        egui::CollapsingHeader::new(format!(
+                            "🔍 单元 / 课时冲突明细（词+{} 表达+{} 语法+{}）",
+                            detailed_plan.words_to_add,
+                            detailed_plan.expressions_to_add,
+                            detailed_plan.grammar_to_add
+                        ))
+                        .id_salt("workshop_unit_lesson_conflict_plan")
+                        .show(&mut cols[1], |ui| {
+                            let badge = |act: MergeItemAction| -> (&'static str, Color32) {
+                                match act {
+                                    MergeItemAction::Add => ("新增", SUCCESS_GREEN),
+                                    MergeItemAction::Replace => ("覆盖", WARN_AMBER),
+                                    MergeItemAction::Skip => ("跳过", Color32::GRAY),
+                                }
+                            };
+                            for up in &detailed_plan.unit_plans {
+                                let (ulbl, ucol) = badge(up.action);
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(ucol, format!("[{ulbl}]"));
+                                    ui.strong(format!("{} ({})", up.unit_name, up.unit_id));
+                                });
+                                for lp in &up.lesson_plans {
+                                    let (llbl, lcol) = badge(lp.action);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(16.0);
+                                        ui.colored_label(lcol, format!("[{llbl}]"));
+                                        ui.weak(format!("{} ({})", lp.lesson_name, lp.lesson_id));
+                                    });
+                                }
+                            }
+                        });
+                    }
                     if !merge_errs.is_empty() {
                         cols[1].colored_label(
                             WARN_AMBER,
@@ -2815,32 +2941,8 @@ fn show_import_stage(
             if has_chapters {
                 cols[1].add_space(6.0);
                 cols[1].separator();
-                if cols[1]
-                    .small_button(format!(
-                        "📦 批量转换并导入全部 {} 章教材（单步 Undo）",
-                        proj_snapshot.chapters.len()
-                    ))
-                    .clicked()
-                {
-                    let sections = convert_chapters_to_sections(
-                        &proj_snapshot,
-                        &state.level,
-                        &state.template,
-                    );
-                    let results =
-                        apply_bulk_import(store, sections, state.import_strategy);
-                    if let Some((first_sid, _)) = results.first() {
-                        let node = SelectedNode::Section(first_sid.clone());
-                        state.last_imported_node = Some(node.clone());
-                        state.status_notice = Some((
-                            format!(
-                                "已批量导入 {} 个教材章节（支持单步 Ctrl+Z 撤销）",
-                                results.len()
-                            ),
-                            false,
-                        ));
-                        action = WorkshopAction::JumpToEditor(node);
-                    }
+                if let Some(act) = render_bulk_import_controls(&mut cols[1], store, state, &proj_snapshot) {
+                    action = act;
                 }
             }
         }
@@ -3036,5 +3138,116 @@ fn show_import_stage(
     }
 
     let _ = json!({});
+    action
+}
+
+fn render_bulk_import_controls(
+    ui: &mut Ui,
+    store: &mut CourseStore,
+    state: &mut WorkshopState,
+    proj_snapshot: &TextbookProject,
+) -> Option<WorkshopAction> {
+    let mut action = None;
+    let chap_count = proj_snapshot.chapters.len();
+    ui.horizontal(|ui| {
+        if ui
+            .small_button(if state.show_bulk_preview {
+                format!("▾ 隐藏批量预览 ({chap_count} 章)")
+            } else {
+                format!("▸ 预览批量转换与冲突 ({chap_count} 章)")
+            })
+            .clicked()
+        {
+            state.show_bulk_preview = !state.show_bulk_preview;
+        }
+        if !state.show_bulk_preview
+            && ui
+                .small_button(format!(
+                    "📦 直接批量导入全部 {chap_count} 章（单步 Undo）"
+                ))
+                .clicked()
+        {
+            let sections =
+                convert_chapters_to_sections(proj_snapshot, &state.level, &state.template);
+            let results = apply_bulk_import(store, sections, state.import_strategy);
+            if let Some((first_sid, _)) = results.first() {
+                let node = SelectedNode::Section(first_sid.clone());
+                state.last_imported_node = Some(node.clone());
+                state.status_notice = Some((
+                    format!(
+                        "已批量转换并导入 {} 个教材章节（支持单步 Ctrl+Z 撤销）",
+                        results.len()
+                    ),
+                    false,
+                ));
+                action = Some(WorkshopAction::JumpToEditor(node));
+            }
+        }
+    });
+
+    if state.show_bulk_preview {
+        let sections = convert_chapters_to_sections(proj_snapshot, &state.level, &state.template);
+        let plan = plan_bulk_import(&store.bundle, &sections, state.import_strategy);
+        let err_cnt = plan.total_errors();
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(format!(
+                "批量导入预演（{} 章 · 校验问题 {} 项）：",
+                plan.items.len(),
+                err_cnt
+            ));
+            ScrollArea::vertical()
+                .max_height(150.0)
+                .id_salt("workshop_bulk_preview_scroll")
+                .show(ui, |ui| {
+                    for it in &plan.items {
+                        let status = if !it.validation_errors.is_empty() {
+                            (DANGER_RED, format!("⚠ {} 错", it.validation_errors.len()))
+                        } else if it.preview.will_create_section {
+                            (
+                                SUCCESS_GREEN,
+                                format!("新建 → {}", it.preview.target_section_id),
+                            )
+                        } else {
+                            (
+                                WARN_AMBER,
+                                format!(
+                                    "并入 {} (U+{} / 覆{} / L+{})",
+                                    it.preview.target_section_id,
+                                    it.preview.units_added,
+                                    it.preview.units_replaced,
+                                    it.preview.lessons_added
+                                ),
+                            )
+                        };
+                        ui.horizontal(|ui| {
+                            ui.colored_label(status.0, status.1);
+                            ui.label(format!("{} ({})", it.incoming_name, it.incoming_id));
+                        });
+                    }
+                });
+            if ui
+                .button(format!(
+                    "✅ 确认导入全部 {} 章到当前课程（单步 Undo）",
+                    sections.len()
+                ))
+                .clicked()
+            {
+                let results = apply_bulk_import(store, sections, state.import_strategy);
+                if let Some((first_sid, _)) = results.first() {
+                    let node = SelectedNode::Section(first_sid.clone());
+                    state.last_imported_node = Some(node.clone());
+                    state.show_bulk_preview = false;
+                    state.status_notice = Some((
+                        format!(
+                            "已批量转换并导入 {} 个教材章节（支持单步 Ctrl+Z 撤销）",
+                            results.len()
+                        ),
+                        false,
+                    ));
+                    action = Some(WorkshopAction::JumpToEditor(node));
+                }
+            }
+        });
+    }
     action
 }

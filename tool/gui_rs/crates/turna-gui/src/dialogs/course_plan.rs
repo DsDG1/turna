@@ -61,6 +61,8 @@ enum PlanEvent {
         ok: usize,
         fail: usize,
         budget_stopped: bool,
+        cancelled: bool,
+        errors: Vec<String>,
     },
     Error(String),
 }
@@ -187,16 +189,22 @@ impl CoursePlanWindowState {
                     ok,
                     fail,
                     budget_stopped,
+                    cancelled,
+                    errors,
                 } => {
                     self.busy = false;
-                    let suffix = if budget_stopped {
-                        "（已触发 Token 预算上限，提前停止）"
-                    } else {
-                        ""
-                    };
+                    let mut suffix = String::new();
+                    if cancelled {
+                        suffix.push_str("（用户已手动取消）");
+                    } else if budget_stopped {
+                        suffix.push_str("（已触发 Token 预算上限，提前停止）");
+                    }
+                    if !errors.is_empty() {
+                        suffix.push_str(&format!(" · 示例错误: {}", errors[0]));
+                    }
                     self.notice = Some((
                         format!("批量生成结束：成功 {ok} 章，失败 {fail} 章{suffix}"),
-                        fail > 0 || budget_stopped,
+                        fail > 0 || budget_stopped || cancelled,
                     ));
                 }
                 PlanEvent::Error(e) => {
@@ -300,6 +308,7 @@ fn build_section_generation_request(
         extra_prompt: prompt_parts.join("\n"),
         target_lang: target_lang.to_string(),
         grounded_pool: json!({ "vocab": vocab_pool }),
+        existing_course_resources: None,
         chat_context: Vec::new(),
         skip_fix: mode == GenerationMode::Fast,
         skip_explain: true,
@@ -585,8 +594,11 @@ pub fn show_course_plan_window(
                         let mut ok = 0usize;
                         let mut fail = 0usize;
                         let mut budget_stopped = false;
+                        let mut cancelled = false;
+                        let mut errors = Vec::new();
                         for (pos, (sec_idx, sec)) in pending_secs.into_iter().enumerate() {
                             if cancel.load(Ordering::Relaxed) {
+                                cancelled = true;
                                 break;
                             }
                             if token_budget > 0 && used_tokens >= token_budget {
@@ -622,13 +634,26 @@ pub fn show_course_plan_window(
                                         single_run: false,
                                     });
                                 }
-                                Err(_) => fail += 1,
+                                Err(turna_ai::AiError::Cancelled) => {
+                                    cancelled = true;
+                                    break;
+                                }
+                                Err(e) => {
+                                    fail += 1;
+                                    let msg = format!("{}: {e}", sec.title);
+                                    let _ = tx.send(PlanEvent::BatchProgress(format!(
+                                        "生成失败：{msg}"
+                                    )));
+                                    errors.push(msg);
+                                }
                             }
                         }
                         let _ = tx.send(PlanEvent::BatchFinished {
                             ok,
                             fail,
                             budget_stopped,
+                            cancelled,
+                            errors,
                         });
                     });
                 }
@@ -891,6 +916,8 @@ pub fn show_course_plan_window(
                                             ok: 1,
                                             fail: 0,
                                             budget_stopped: false,
+                                            cancelled: false,
+                                            errors: Vec::new(),
                                         });
                                     }
                                     Err(e) => {

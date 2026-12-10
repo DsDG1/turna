@@ -605,7 +605,7 @@ fn process_sse_line<F>(
 }
 
 pub fn apply_reasoning_payload(payload: &mut Value, cfg: &AiConfig, model: &str) {
-    if !cfg.reasoning {
+    if !cfg.should_send_reasoning() {
         return;
     }
     let prov = cfg.provider_id.to_ascii_lowercase();
@@ -619,10 +619,10 @@ pub fn apply_reasoning_payload(payload: &mut Value, cfg: &AiConfig, model: &str)
             "openai" | "moonshot" | "kimi" | "qwen" | "ollama"
         ) && cfg.is_deepseek_host())
     {
-        payload["reasoning_effort"] = Value::String("medium".to_string());
+        payload["reasoning_effort"] = Value::String("high".to_string());
         payload["thinking"] = json!({ "type": "enabled" });
     } else {
-        payload["reasoning_effort"] = Value::String("medium".to_string());
+        payload["reasoning_effort"] = Value::String("high".to_string());
     }
 }
 

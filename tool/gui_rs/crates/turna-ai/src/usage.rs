@@ -117,15 +117,12 @@ impl UsageTracker {
     }
 
     pub fn record(&self, model: &str, prompt_tokens: u64, completion_tokens: u64) {
-        let (cost_usd, cost_cny) = if let Some((in_cny, out_cny)) = price_per_million_cny(model) {
-            let cny = (prompt_tokens as f64 / 1_000_000.0) * in_cny
-                + (completion_tokens as f64 / 1_000_000.0) * out_cny;
-            (cny / USD_TO_CNY, cny)
+        let (cost_usd, cost_cny) = if let Some((cny, usd)) =
+            estimate_cost_cny_usd(model, prompt_tokens, completion_tokens)
+        {
+            (usd, Some(cny))
         } else {
-            let (in_per_m, out_per_m) = price_per_million_usd(model);
-            let usd = (prompt_tokens as f64 / 1_000_000.0) * in_per_m
-                + (completion_tokens as f64 / 1_000_000.0) * out_per_m;
-            (usd, usd * USD_TO_CNY)
+            (0.0, None)
         };
         let now = Local::now();
         let rec = UsageRecord {
@@ -135,7 +132,7 @@ impl UsageTracker {
             prompt_tokens,
             completion_tokens,
             cost_usd,
-            cost_cny: Some(cost_cny),
+            cost_cny,
             ok: true,
         };
         self.commit_record(rec);
@@ -263,8 +260,8 @@ pub fn pricing_for_model(model: &str) -> Option<ModelPricing> {
             currency: "CNY",
         }),
         "mimo-v2.6" | "mimo-v2.5" => Some(ModelPricing {
-            input_per_million: 0.8,
-            output_per_million: 3.2,
+            input_per_million: 0.5,
+            output_per_million: 2.0,
             currency: "CNY",
         }),
         "gpt-4o" => Some(ModelPricing {
@@ -293,6 +290,24 @@ pub fn pricing_for_model(model: &str) -> Option<ModelPricing> {
             currency: "USD",
         }),
         _ => None,
+    }
+}
+
+/// Native cost estimate `(amount, currency)` for a request, returning `None` for unknown models.
+pub fn estimate_cost(model: &str, prompt_tokens: u64, completion_tokens: u64) -> Option<(f64, &'static str)> {
+    let p = pricing_for_model(model)?;
+    let amount = (prompt_tokens as f64 / 1_000_000.0) * p.input_per_million
+        + (completion_tokens as f64 / 1_000_000.0) * p.output_per_million;
+    Some((amount, p.currency))
+}
+
+/// Estimated cost as `(cny, usd)` returning `None` when the model has no known pricing.
+pub fn estimate_cost_cny_usd(model: &str, prompt_tokens: u64, completion_tokens: u64) -> Option<(f64, f64)> {
+    let (amount, currency) = estimate_cost(model, prompt_tokens, completion_tokens)?;
+    if currency == "CNY" {
+        Some((amount, amount / USD_TO_CNY))
+    } else {
+        Some((amount * USD_TO_CNY, amount))
     }
 }
 
@@ -344,6 +359,6 @@ pub fn price_per_million_usd(model: &str) -> (f64, f64) {
     } else if m.contains("gpt-4o") {
         (2.50, 10.00)
     } else {
-        (0.50, 1.50)
+        (0.0, 0.0)
     }
 }

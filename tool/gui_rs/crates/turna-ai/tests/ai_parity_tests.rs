@@ -25,15 +25,27 @@ fn friendly_http_error_covers_common_status_codes() {
 
 #[test]
 fn reasoning_payload_disabled_leaves_payload_untouched() {
-    let cfg = AiConfig {
-        provider_id: "deepseek".to_string(),
+    let openai_cfg = AiConfig {
+        provider_id: "openai".to_string(),
+        base_url: "https://api.openai.com/v1".to_string(),
         reasoning: false,
         ..Default::default()
     };
-    let mut payload = json!({ "model": "deepseek-chat" });
-    apply_reasoning_payload(&mut payload, &cfg, "deepseek-chat");
+    let mut payload = json!({ "model": "gpt-4o-mini" });
+    apply_reasoning_payload(&mut payload, &openai_cfg, "gpt-4o-mini");
     assert!(payload.get("thinking").is_none());
     assert!(payload.get("reasoning_effort").is_none());
+
+    let ollama_cfg = AiConfig {
+        provider_id: "ollama".to_string(),
+        base_url: "http://127.0.0.1:11434/v1".to_string(),
+        reasoning: false,
+        ..Default::default()
+    };
+    let mut ollama_payload = json!({ "model": "qwen2.5" });
+    apply_reasoning_payload(&mut ollama_payload, &ollama_cfg, "qwen2.5");
+    assert!(ollama_payload.get("thinking").is_none());
+    assert!(ollama_payload.get("reasoning_effort").is_none());
 }
 
 #[test]
@@ -304,7 +316,7 @@ fn reasoning_payload_enabled_sets_provider_specific_fields() {
     };
     let mut p2 = json!({ "model": "o3-mini" });
     apply_reasoning_payload(&mut p2, &oai_cfg, "o3-mini");
-    assert_eq!(p2["reasoning_effort"], "medium");
+    assert_eq!(p2["reasoning_effort"], "high");
 }
 
 // ---------------------------------------------------------------------------
@@ -520,7 +532,7 @@ fn native_cny_pricing_and_ascii_non_ascii_token_estimation() {
     assert_eq!(price_per_million_cny("deepseek-v4.1-flash"), Some((0.5, 2.0)));
     assert_eq!(price_per_million_cny("deepseek-v4.1-pro"), Some((2.0, 8.0)));
     assert_eq!(price_per_million_cny("mimo-v2.6-pro"), Some((1.0, 4.0)));
-    assert_eq!(price_per_million_cny("mimo-v2.6"), Some((0.8, 3.2)));
+    assert_eq!(price_per_million_cny("mimo-v2.6"), Some((0.5, 2.0)));
     assert_eq!(price_per_million_cny("unknown-local-model"), None);
     assert_eq!(price_per_million_cny("ollama-qwen:7b"), None);
 
@@ -547,7 +559,7 @@ fn deepseek_reasoning_sends_both_fields_and_schema_off_sends_json_object() {
     };
     let mut payload = json!({ "model": "deepseek-v4.1-pro" });
     apply_reasoning_payload(&mut payload, &ds_cfg, "deepseek-v4.1-pro");
-    assert_eq!(payload["reasoning_effort"], "medium");
+    assert_eq!(payload["reasoning_effort"], "high");
     assert_eq!(payload["thinking"], json!({ "type": "enabled" }));
 
     let schema = section_json_schema();
@@ -1121,6 +1133,7 @@ async fn resumable_pipeline_preserves_outline_and_skip_fix_skips_step4_and_step6
         extra_prompt: String::new(),
         target_lang: "tr".to_string(),
         grounded_pool: json!({}),
+        existing_course_resources: None,
         chat_context: Vec::new(),
         skip_fix: true,
         skip_explain: true,
@@ -1780,4 +1793,107 @@ async fn node_ops_grouping_hints_rewrite_normalization_and_unit_regen() {
     let reqs = captured.lock().unwrap();
     assert!(reqs.iter().any(|r| r.contains("教学法与质量约束")));
     assert!(reqs.iter().any(|r| r.contains("使用咖啡馆场景")));
+}
+
+#[tokio::test]
+async fn batch4_strict_schema_pricing_delete_plan_streaming_and_prompt_contract() {
+    // 1. Strict JSON Schema with additionalProperties: false and closed required list
+    let schema = section_json_schema();
+    assert_eq!(schema["strict"], true);
+    assert_eq!(schema["schema"]["additionalProperties"], false);
+    let req_arr = schema["schema"]["required"].as_array().unwrap();
+    assert!(req_arr.iter().any(|v| v == "level"));
+    assert!(req_arr.iter().any(|v| v == "prerequisiteSectionIds"));
+
+    // 2. Auto-reasoning triggers `high` on DeepSeek host + unknown models yield None cost
+    let ds_auto = AiConfig {
+        provider_id: "custom".to_string(),
+        base_url: "https://api.deepseek.com/v1".to_string(),
+        api_key: "sk-test".to_string(),
+        model_chat: "deepseek-chat".to_string(),
+        model_json: "deepseek-chat".to_string(),
+        reasoning: false,
+        ..Default::default()
+    };
+    let mut ds_payload = json!({ "model": "deepseek-chat" });
+    apply_reasoning_payload(&mut ds_payload, &ds_auto, "deepseek-chat");
+    assert_eq!(ds_payload["reasoning_effort"], "high");
+
+    assert_eq!(estimate_cost("unknown-custom-model", 10_000, 10_000), None);
+    let tracker = UsageTracker::new_in_memory();
+    tracker.record("unknown-custom-model", 1000, 1000);
+    assert_eq!(tracker.snapshot().estimated_cost_usd, 0.0);
+    assert_eq!(tracker.snapshot().estimated_cost_cny, 0.0);
+
+    // 3. Template + 17 interaction schema prompt block covers all key rules
+    let contract = template_and_interaction_schema_block("dialogue", "tr", "Chinese");
+    assert!(contract.contains("ankiHtmlCard"));
+    assert!(contract.contains("dialogueScene"));
+    assert!(contract.contains("imageRecall"));
+
+    // 4. CoursePlanStore::delete_plan blocks path traversal outside store_root
+    let tmp = tempfile::tempdir().unwrap();
+    let victim = tmp.path().join("victim");
+    std::fs::create_dir_all(&victim).unwrap();
+    std::fs::write(victim.join("keep.txt"), "safe").unwrap();
+    let root = tmp.path().join("plans");
+    std::fs::create_dir_all(&root).unwrap();
+    let store = CoursePlanStore::new(&root);
+    assert!(store.delete_plan("../victim").is_err());
+    assert!(store.delete_plan("").is_err());
+    assert!(victim.join("keep.txt").exists());
+
+    // 5. Python 7-block key interop in KnowledgePromptTemplates
+    let py_blocks = json!({
+        "system": "PY_SYS",
+        "vocab_rules_block": "PY_VOCAB",
+        "intro": "PY_EXPR",
+        "rules_block": "PY_GRAMMAR",
+        "schema_block": "PY_DLG",
+        "vocab_intro": "PY_READ",
+        "vocab_schema_block": "PY_SYL"
+    });
+    let tpl = KnowledgePromptTemplates::from_json_compat(&py_blocks, "tr", "Chinese");
+    assert_eq!(tpl.system_role, "PY_SYS");
+    assert_eq!(tpl.to_python_blocks().get("rules_block").map(String::as_str), Some("PY_GRAMMAR"));
+
+    // 6. extract_chapters_concurrent_with_progress streams completion events
+    let (base_url, _) = spawn_mock_server(|_req_idx, _req_body| {
+        (
+            200,
+            "application/json",
+            json!({
+                "choices": [{ "message": { "content": r#"{"vocab":[{"term":"ev","translation":"家","notes":""}],"expressions":[],"grammar":[]}"# } }]
+            })
+            .to_string(),
+        )
+    })
+    .await;
+    let client = AiClient::new();
+    let cfg = mock_cfg(base_url);
+    let chs = vec![
+        Chapter { idx: 1, title: "Ch1".to_string(), markdown: "ev".to_string(), level: 1, slug: "ch1".to_string() },
+        Chapter { idx: 2, title: "Ch2".to_string(), markdown: "su".to_string(), level: 1, slug: "ch2".to_string() },
+    ];
+    let ectx = ExtractionContext {
+        target_lang: "tr",
+        source_lang: "Chinese",
+        doc_kind: DocumentKind::Textbook,
+        custom_prompt: None,
+    };
+    let (ptx, prx) = std::sync::mpsc::channel();
+    let res = extract_chapters_concurrent_with_progress(
+        &client,
+        &cfg,
+        &chs,
+        &ectx,
+        TextbookPreset::General,
+        2,
+        None,
+        Some(ptx),
+    )
+    .await;
+    assert_eq!(res.len(), 2);
+    let streamed: Vec<_> = prx.try_iter().collect();
+    assert_eq!(streamed.len(), 2);
 }
