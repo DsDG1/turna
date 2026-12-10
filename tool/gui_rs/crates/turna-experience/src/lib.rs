@@ -43,7 +43,8 @@ pub use policy::{
 };
 pub use skills::{
     ai_balance_lesson_skill, ai_batch_polish_resources, ai_batch_regenerate_lessons_skill,
-    ai_batch_regenerate_units_skill, ai_boost_distractors, ai_explain_git_diff,
+    ai_batch_regenerate_lessons_skill_cancellable, ai_batch_regenerate_units_skill,
+    ai_batch_regenerate_units_skill_cancellable, ai_boost_distractors, ai_explain_git_diff,
     ai_fill_listening_gaps_skill, ai_fill_listening_transcript_gap_skill,
     ai_fill_resource_stubs_batch, ai_generate_commit_message, ai_generate_reading_passage_skill,
     ai_generate_similar_item, ai_regenerate_lesson_skill, ai_regenerate_unit_skill,

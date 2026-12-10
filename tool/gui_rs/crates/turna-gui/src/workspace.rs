@@ -306,6 +306,27 @@ impl WorkspaceState {
         self.dock_state.find_tab(&pane).is_some()
     }
 
+    /// Return the semantic ContextBus surface id corresponding to the currently focused pane.
+    pub fn focused_surface_name(&self) -> &'static str {
+        if let Some((surf, node)) = self.dock_state.focused_leaf() {
+            if let egui_dock::Node::Leaf { tabs, active, .. } = &self.dock_state[surf][node] {
+                if let Some(pane) = tabs.get(active.0) {
+                    return match pane {
+                        Pane::CourseTree => "tree",
+                        Pane::Editor => "editor",
+                        Pane::Teacher => "teacher",
+                        Pane::Workshop => "workshop",
+                        Pane::Overview => "overview",
+                        Pane::Resources => "resources",
+                        Pane::Copilot => "copilot",
+                        Pane::Validation => "validation",
+                    };
+                }
+            }
+        }
+        "editor"
+    }
+
     /// Focuses `pane` if already present anywhere (docked or floating), otherwise opens it
     /// in a sensible default location.
     pub fn focus_or_open(&mut self, pane: Pane) {

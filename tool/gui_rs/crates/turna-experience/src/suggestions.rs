@@ -5,7 +5,8 @@
 use std::collections::HashSet;
 
 use turna_course_core::{
-    audit_course, compute_section_quality_mean, CourseStore, HealthSeverity, ProblemLevel,
+    audit_course, compute_section_quality_mean, iter_lesson_interactions, CourseStore,
+    HealthSeverity, ProblemLevel,
 };
 
 use crate::context_bus::ContextBus;
@@ -74,6 +75,12 @@ pub enum SuggestionAction {
     },
     /// P3: AI-weave spiral vocabulary reinforcement items in a unit (`unit.spiral_vocab`).
     SpiralVocabUnit { section_id: String, unit_id: String },
+    /// P3: Rebalance a lesson whose interaction types are monotonic (`lesson.balance`).
+    BalanceLesson {
+        section_id: String,
+        unit_id: String,
+        lesson_id: String,
+    },
     /// P3: Contextual AI edit for the currently focused tree node (`section.edit` / `unit.edit` / `lesson.edit`).
     EditFocusedNode { kind: String, node_id: String },
 }
@@ -95,6 +102,7 @@ pub struct Suggestion {
 #[derive(Debug, Clone)]
 pub struct SuggestionContext {
     pub workshop_unfinished_drafts: usize,
+    pub workshop_attachments: usize,
     pub workshop_image_attachments: usize,
     pub selected_resource_count: usize,
     /// Whether an AI provider key (or local Ollama) is configured.
@@ -106,6 +114,7 @@ impl Default for SuggestionContext {
     fn default() -> Self {
         Self {
             workshop_unfinished_drafts: 0,
+            workshop_attachments: 0,
             workshop_image_attachments: 0,
             selected_resource_count: 0,
             ai_configured: true,
@@ -364,7 +373,21 @@ pub fn compute_proactive_suggestions_with_ctx(
         });
     }
 
-    // 7. P2: Workshop image attachments ready for local OCR
+    // 7. P2: Workshop attachments & image attachments ready for local OCR
+    if ctx.workshop_attachments > 0 && !bus.is_deferred("p2-attachments") {
+        out.push(Suggestion {
+            id: "p2-attachments".to_string(),
+            priority: Priority::P2,
+            title: format!("工坊已有 {} 个附件可用于生成或参考", ctx.workshop_attachments),
+            why: "在 AI 课程工坊中可直接基于已导入附件执行有依据生成（grounded_fill）。"
+                .to_string(),
+            preview_summary: "打开 AI 课程工坊查看附件并生成课程内容".to_string(),
+            action: SuggestionAction::OpenWorkshop,
+            section_id: String::new(),
+            unit_id: String::new(),
+            lesson_id: String::new(),
+        });
+    }
     if ctx.workshop_image_attachments > 0
         && eff.allow_ocr_skill
         && !bus.is_deferred("p2-workshop-ocr")
@@ -483,7 +506,52 @@ pub fn compute_proactive_suggestions_with_ctx(
         });
     }
 
-    // 12. P3: Missing / invalid / conflicting POS tags
+    // 12. P3: Monotonic-interaction-type lessons -> `lesson.balance`
+    let mut imbalanced: Vec<(String, String, String, String)> = Vec::new();
+    for sec in &store.bundle.sections {
+        for u in &sec.units {
+            for l in &u.lessons {
+                let items = iter_lesson_interactions(l);
+                if items.len() >= 4 {
+                    let distinct: HashSet<&str> = items
+                        .iter()
+                        .filter_map(|it| it.get("runtimeType").and_then(|v| v.as_str()))
+                        .collect();
+                    if distinct.len() <= 1 {
+                        imbalanced.push((
+                            sec.id.clone(),
+                            u.id.clone(),
+                            l.id.clone(),
+                            l.name.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if let Some((sid, uid, lid, lname)) = imbalanced.first().cloned() {
+        if !bus.is_deferred("p3-lesson-balance") {
+            out.push(Suggestion {
+                id: "p3-lesson-balance".to_string(),
+                priority: Priority::P3,
+                title: format!("{} 节课时题型单一，建议调整配比（首节：{}）", imbalanced.len(), lname),
+                why: "连续使用单一互动题型会降低学习节奏变化，建议通过 `lesson.balance` 均衡题型。"
+                    .to_string(),
+                preview_summary: "调用 AI 调整当前课时的互动题型配比（支持 PreviewHost 确认与撤销）。"
+                    .to_string(),
+                action: SuggestionAction::BalanceLesson {
+                    section_id: sid.clone(),
+                    unit_id: uid.clone(),
+                    lesson_id: lid.clone(),
+                },
+                section_id: sid,
+                unit_id: uid,
+                lesson_id: lid,
+            });
+        }
+    }
+
+    // 13. P3: Missing / invalid / conflicting POS tags
     let pos_gaps = run_pos_skill(&store.bundle);
     if !pos_gaps.is_empty() && !bus.is_deferred("p3-pos-alignment") {
         out.push(Suggestion {

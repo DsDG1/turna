@@ -14,15 +14,16 @@ use turna_course_core::{
     NativeCourseValidator, NewCourseConfig, ProblemLevel, TemplateType,
 };
 use turna_experience::{
-    ai_balance_lesson_skill, ai_batch_polish_resources, ai_batch_regenerate_lessons_skill,
-    ai_batch_regenerate_units_skill, ai_boost_distractors, ai_explain_git_diff,
-    ai_fill_listening_gaps_skill, ai_fill_listening_transcript_gap_skill,
-    ai_fill_resource_stubs_batch, ai_generate_commit_message, ai_generate_reading_passage_skill,
-    ai_generate_similar_item, ai_regenerate_lesson_skill, ai_regenerate_unit_skill,
-    ai_spiral_vocab_unit_skill, batch_set_lesson_template, build_publish_brief, build_save_brief,
-    convert_item_to_listening, route_user_intent_meta, run_git_skill_summary, run_pos_skill,
-    run_save_pipeline, run_soft_autopilot, run_term_conflict_skill, CoursePatch, MemoryStore,
-    PolicyDecision, RoutedIntent, SuggestionAction,
+    ai_balance_lesson_skill, ai_batch_polish_resources,
+    ai_batch_regenerate_lessons_skill_cancellable, ai_batch_regenerate_units_skill_cancellable,
+    ai_boost_distractors, ai_explain_git_diff, ai_fill_listening_gaps_skill,
+    ai_fill_listening_transcript_gap_skill, ai_fill_resource_stubs_batch,
+    ai_generate_commit_message, ai_generate_reading_passage_skill, ai_generate_similar_item,
+    ai_regenerate_lesson_skill, ai_regenerate_unit_skill, ai_spiral_vocab_unit_skill,
+    batch_set_lesson_template, build_publish_brief, build_save_brief, convert_item_to_listening,
+    route_user_intent_meta, run_git_skill_summary, run_pos_skill, run_save_pipeline,
+    run_soft_autopilot, run_term_conflict_skill, CoursePatch, MemoryStore, PolicyDecision,
+    RoutedIntent, SuggestionAction,
 };
 
 use crate::dialogs::ai_tools::{show_ai_tools_dialogs, AiToolsExternalAction, AiToolsState};
@@ -101,13 +102,9 @@ pub struct TurnaEditorApp {
     pending_dirty_action: Option<PendingDirtyAction>,
     allow_close: bool,
     gallery_mode: bool,
-    #[allow(dead_code)]
     gallery_tab: u8,
-    #[allow(dead_code)]
     active_surface: &'static str,
-    #[allow(dead_code)]
     last_saved_hhmm: Option<String>,
-    #[allow(dead_code)]
     last_window_title: String,
     status_message: String,
     status_is_error: bool,
@@ -204,6 +201,187 @@ impl TurnaEditorApp {
         self.gallery_mode = true;
     }
 
+    fn today_spend_usd(&self) -> f64 {
+        self.ai_client.usage.snapshot().estimated_cost_usd
+    }
+
+    fn flush_experience_telemetry(&mut self) {
+        if self.settings.telemetry_enabled {
+            let payload = self.copilot_state.bus.metrics.to_telemetry_json();
+            self.op_log.record_with_telemetry(
+                "experience_telemetry",
+                payload.to_string(),
+                true,
+            );
+        }
+    }
+
+    fn style_hint_suffix(&self, lesson_id: Option<&str>) -> String {
+        let mut hints: Vec<String> = self.copilot_state.memory.author.style_hints.clone();
+        if let Some(lid) = lesson_id {
+            for h in self.copilot_state.memory.get_lesson_style_hints(lid) {
+                if !hints.contains(&h) {
+                    hints.push(h);
+                }
+            }
+        }
+        if hints.is_empty() {
+            String::new()
+        } else {
+            format!("\n[作者与课程风格偏好]: {}", hints.join("；"))
+        }
+    }
+
+    fn update_window_title(&mut self, ctx: &Context) {
+        let title = if self.gallery_mode {
+            "Turna UI Kit Gallery".to_string()
+        } else if self.store.is_loaded() {
+            let name = self
+                .store
+                .bundle
+                .index
+                .extra
+                .get("title")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    self.store
+                        .course_dir
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Turna")
+                        .to_string()
+                });
+            let dirty = if self.store.is_dirty() { "*" } else { "" };
+            let saved = self
+                .last_saved_hhmm
+                .as_ref()
+                .map(|hhmm| format!(" · 已保存 {hhmm}"))
+                .unwrap_or_default();
+            format!("Turna Course Editor — {name}{dirty}{saved}")
+        } else {
+            "Turna Course Editor".to_string()
+        };
+        if title != self.last_window_title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.last_window_title = title;
+        }
+    }
+
+    fn render_ui_kit_gallery(&mut self, ctx: &Context) {
+        let p = palette(ctx);
+        egui::TopBottomPanel::top("gallery_top_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.bg_chrome)
+                    .stroke(egui::Stroke::new(1.0_f32, p.border))
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    pill_badge(ui, "TURNA UI KIT GALLERY", p.accent, egui::Color32::WHITE);
+                    ui.separator();
+                    for (idx, lbl) in [
+                        (0_u8, "按钮与徽章"),
+                        (1_u8, "卡片与面板"),
+                        (2_u8, "输入框与控制"),
+                        (3_u8, "主题与图标"),
+                    ] {
+                        if ui.selectable_label(self.gallery_tab == idx, lbl).clicked() {
+                            self.gallery_tab = idx;
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let next_theme = if self.settings.theme_mode().is_dark() {
+                            ThemeMode::Light
+                        } else {
+                            ThemeMode::Dark
+                        };
+                        if secondary_button(
+                            ui,
+                            Some(Icon::Eye),
+                            if self.settings.theme_mode().is_dark() {
+                                "切换浅色"
+                            } else {
+                                "切换深色"
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.settings.set_theme_mode(next_theme);
+                            apply_theme_with_density(ctx, next_theme, self.settings.is_compact());
+                        }
+                        if ui.button("返回工作台").clicked() {
+                            self.gallery_mode = false;
+                        }
+                    });
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.bg_canvas))
+            .show(ctx, |ui| {
+                ScrollArea::vertical().show(ui, |ui| match self.gallery_tab {
+                    0 => {
+                        surface_card(ui, |ui| {
+                            ui.heading("Buttons & Badges");
+                            ui.horizontal_wrapped(|ui| {
+                                let _ = primary_button(ui, Some(Icon::Save), "Primary 保存");
+                                let _ = secondary_button(ui, Some(Icon::Sparkles), "Secondary 润色");
+                                let _ = ghost_button(ui, Some(Icon::FolderOpen), "Ghost 打开");
+                                let _ = icon_only_button(ui, Icon::RefreshCw, 18.0, false);
+                                pill_badge(ui, "P0 阻断", DANGER_RED, egui::Color32::WHITE);
+                                pill_badge(ui, "P1 空课", WARN_AMBER, egui::Color32::WHITE);
+                                soft_badge(ui, "CEFR A1", p.accent_text);
+                            });
+                        });
+                    }
+                    1 => {
+                        elevated_card(ui, |ui| {
+                            ui.heading("Elevated Card");
+                            ui.weak("用于 Welcome Hero 与 Teacher 试做舞台卡片。");
+                            inset_panel(ui, |ui| {
+                                ui.label("Inset Panel 内部嵌套容器示例");
+                            });
+                        });
+                    }
+                    2 => {
+                        surface_card(ui, |ui| {
+                            ui.heading("Typography & Hierarchy Labels");
+                            ui.horizontal_wrapped(|ui| {
+                                for k in ["section", "unit", "lesson", "subLessons", "stages", "items"] {
+                                    soft_badge(ui, crate::i18n::layer_label(k), p.accent_text);
+                                }
+                                for lv in ["A1", "A2", "B1", "B2", "C1"] {
+                                    pill_badge(ui, crate::i18n::level_label(lv), p.accent, egui::Color32::WHITE);
+                                }
+                            });
+                        });
+                    }
+                    _ => {
+                        surface_card(ui, |ui| {
+                            ui.heading("Icons & Palette Swatches");
+                            ui.horizontal_wrapped(|ui| {
+                                for ic in [
+                                    Icon::FolderOpen,
+                                    Icon::Plus,
+                                    Icon::Save,
+                                    Icon::Sparkles,
+                                    Icon::BookOpen,
+                                    Icon::GraduationCap,
+                                    Icon::Check,
+                                ] {
+                                    ui.add(ic.widget(20.0, p.accent_text));
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+    }
+
     fn is_ai_configured(&self) -> bool {
         let cfg = self.settings.to_ai_config();
         !cfg.api_key.trim().is_empty()
@@ -232,6 +410,11 @@ impl TurnaEditorApp {
     }
 
     fn request_new_course_dialog(&mut self) {
+        if self.new_course_dialog.target_dir.trim().is_empty()
+            && !self.settings.last_init_dir.trim().is_empty()
+        {
+            self.new_course_dialog.target_dir = self.settings.last_init_dir.clone();
+        }
         if self.store.is_dirty() {
             self.pending_dirty_action = Some(PendingDirtyAction::OpenNewCourseDialog);
         } else {
@@ -312,6 +495,7 @@ impl TurnaEditorApp {
     }
 
     fn do_save(&mut self) -> bool {
+        self.teacher_state.flush_pending_undo(&mut self.store);
         let eff = self.copilot_state.policy.effective_flags();
         let include_brief = self.copilot_state.policy.config.flags.auto_save_brief;
         let run_auto = eff.soft_autopilot_on_save;
@@ -362,6 +546,7 @@ impl TurnaEditorApp {
             self.status_message.clone(),
             self.settings.telemetry_enabled,
         );
+        self.flush_experience_telemetry();
         ok
     }
 
@@ -693,7 +878,17 @@ impl eframe::App for TurnaEditorApp {
         }
 
         self.handle_shortcuts(ctx);
-        self.copilot_state.poll_bg_events(&mut self.store);
+        let today_spend_usd = self.today_spend_usd();
+        self.copilot_state
+            .poll_bg_events(&mut self.store, today_spend_usd);
+        if let Some(routed_from_llm) = self.copilot_state.pending_llm_routed_intent.take() {
+            self.handle_routed_intent(routed_from_llm);
+        }
+        self.update_window_title(ctx);
+        if self.gallery_mode {
+            self.render_ui_kit_gallery(ctx);
+            return;
+        }
 
         // Capture completed viewport screenshot for Experience OS `screenshot_skill`
         if self.copilot_state.pending_screenshot_question.is_some() {
@@ -789,7 +984,12 @@ impl eframe::App for TurnaEditorApp {
                             let recent_clone = self.settings.recent_dirs.clone();
                             ui.menu_button("最近 ▾", |ui| {
                                 for dir_str in recent_clone {
-                                    if ui.button(&dir_str).clicked() {
+                                    let rel = self
+                                        .settings
+                                        .recent_dir_relative_time(&dir_str)
+                                        .map(|r| format!(" ({r})"))
+                                        .unwrap_or_default();
+                                    if ui.button(format!("{dir_str}{rel}")).clicked() {
                                         self.request_open_course_dir(PathBuf::from(&dir_str));
                                         ui.close_menu();
                                     }
@@ -1068,6 +1268,10 @@ impl eframe::App for TurnaEditorApp {
                 ui.colored_label(color, &self.status_message);
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(ref hhmm) = self.last_saved_hhmm {
+                        ui.label(RichText::new(format!("已保存 {hhmm}")).small().weak());
+                        ui.separator();
+                    }
                     let cli_state = if self.use_cli_validator && self.cli_validator.is_some() {
                         "校验引擎: course_cli (对比模式)"
                     } else {
@@ -1162,9 +1366,21 @@ impl eframe::App for TurnaEditorApp {
         self.copilot_state.ambient_enabled = self.settings.experience_ambient_enabled;
         self.copilot_state.suggestion_ctx.workshop_unfinished_drafts =
             usize::from(self.workshop_state.has_unfinished_draft());
+        self.copilot_state.suggestion_ctx.workshop_attachments =
+            self.workshop_state.attachments.len();
+        self.copilot_state.suggestion_ctx.workshop_image_attachments =
+            self.workshop_state.image_attachment_count();
         self.copilot_state.suggestion_ctx.selected_resource_count =
             self.resources_state.selected_ids.len();
-        self.copilot_state.bus.update_focus("editor", fs, fu, fl);
+        self.active_surface = self.workspace.focused_surface_name();
+        self.copilot_state.bus.update_focus_full(
+            self.active_surface,
+            self.active_surface,
+            fs,
+            fu,
+            fl,
+            Vec::new(),
+        );
 
         // Main dockable multi-window workspace (or Welcome screen when no course is loaded and Workshop isn't open)
         let mut deferred_actions: Vec<DeferredAppAction> = Vec::new();
@@ -1296,8 +1512,13 @@ impl eframe::App for TurnaEditorApp {
                                                 {
                                                     self.request_open_course_dir(PathBuf::from(&d));
                                                 }
+                                                let rel = self
+                                                    .settings
+                                                    .recent_dir_relative_time(&d)
+                                                    .map(|r| format!(" ({r})"))
+                                                    .unwrap_or_default();
                                                 ui.label(
-                                                    RichText::new(&d)
+                                                    RichText::new(format!("{d}{rel}"))
                                                         .size(11.5)
                                                         .color(p.text_muted),
                                                 );
@@ -1485,6 +1706,7 @@ impl eframe::App for TurnaEditorApp {
             &self.ai_client,
             &ai_cfg,
             &self.rt,
+            today_spend_usd,
         ) {
             self.set_status(msg, false);
             self.copilot_state.refresh(&self.store);
@@ -1530,6 +1752,8 @@ impl eframe::App for TurnaEditorApp {
             &self.rt,
         ) {
             self.store.max_undo = self.settings.max_undo;
+            self.teacher_state.preview_fix_suggest_enabled =
+                self.settings.experience_preview_fix_suggest;
             self.copilot_state.ambient_enabled = self.settings.experience_ambient_enabled;
             self.copilot_state.policy.config = self.settings.to_policy_config();
             self.copilot_state.refresh(&self.store);
@@ -1581,6 +1805,7 @@ impl eframe::App for TurnaEditorApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         crate::media_player::stop_audio();
+        self.flush_experience_telemetry();
         self.settings.save();
         self.workspace.save();
     }
@@ -1605,6 +1830,11 @@ impl TurnaEditorApp {
         match act {
             PendingDirtyAction::OpenDir(dir) => self.open_course_dir_immediate(&dir),
             PendingDirtyAction::OpenNewCourseDialog => {
+                if self.new_course_dialog.target_dir.trim().is_empty()
+                    && !self.settings.last_init_dir.trim().is_empty()
+                {
+                    self.new_course_dialog.target_dir = self.settings.last_init_dir.clone();
+                }
                 self.new_course_dialog.open = true;
                 self.new_course_dialog.error = None;
             }
@@ -1731,6 +1961,18 @@ impl TurnaEditorApp {
                 };
                 self.handle_routed_intent(RoutedIntent::SpiralVocabUnit);
             }
+            SuggestionAction::BalanceLesson {
+                section_id,
+                unit_id,
+                lesson_id,
+            } => {
+                self.selected = SelectedNode::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                };
+                self.handle_routed_intent(RoutedIntent::BalanceLesson);
+            }
             SuggestionAction::EditFocusedNode { kind, node_id } => {
                 if let Some((sid, uid, lid)) = self.store.locate_node_by_path(&node_id) {
                     self.selected = match (kind.as_str(), uid, lid) {
@@ -1834,7 +2076,17 @@ impl TurnaEditorApp {
                     } else {
                         self.selected.clone()
                     };
-                    self.ai_tools.open_node_edit(target, &instr);
+                    let lid = match &target {
+                        SelectedNode::Lesson { lesson_id, .. } => Some(lesson_id.as_str()),
+                        _ => None,
+                    };
+                    let suffix = self.style_hint_suffix(lid);
+                    let full_instr = if suffix.is_empty() {
+                        instr
+                    } else {
+                        format!("{instr}{suffix}")
+                    };
+                    self.ai_tools.open_node_edit(target, &full_instr);
                 }
             }
             RoutedIntent::TriggerAiUnitEdit(instr) => {
@@ -1874,17 +2126,19 @@ impl TurnaEditorApp {
                 } = self.selected.clone()
                 {
                     let ai_cfg = self.settings.to_ai_config();
+                    let base = if instr.is_empty() {
+                        "优化题干与选项质量，使其更符合 CEFR 等级".to_string()
+                    } else {
+                        instr
+                    };
+                    let full_instr = format!("{base}{}", self.style_hint_suffix(Some(&lesson_id)));
                     self.ai_tools.start_item_rewrite(
                         &self.store,
                         section_id,
                         unit_id,
                         lesson_id,
                         0,
-                        if instr.is_empty() {
-                            "优化题干与选项质量，使其更符合 CEFR 等级".to_string()
-                        } else {
-                            instr
-                        },
+                        full_instr,
                         &self.ai_client,
                         &ai_cfg,
                         &self.rt,
@@ -2648,14 +2902,20 @@ impl TurnaEditorApp {
                         let lang = self.store.bundle.index.language.clone();
                         let tx = self.copilot_state.bg_tx.clone();
                         self.copilot_state.preview_busy = true;
-                        let _ = self.copilot_state.register_cancellable_job(
+                        let cancel_flag = self.copilot_state.register_cancellable_job(
                             "skill.batch_regen_lessons",
                             "AI 批量重生成课时",
                             Some(sid),
                         );
                         self.rt.spawn(async move {
-                            match ai_batch_regenerate_lessons_skill(
-                                &client, &cfg, &sec, &targets, &instr, &lang,
+                            match ai_batch_regenerate_lessons_skill_cancellable(
+                                &client,
+                                &cfg,
+                                &sec,
+                                &targets,
+                                &instr,
+                                &lang,
+                                Some(&cancel_flag),
                             )
                             .await
                             {
@@ -2705,14 +2965,20 @@ impl TurnaEditorApp {
                         let lang = self.store.bundle.index.language.clone();
                         let tx = self.copilot_state.bg_tx.clone();
                         self.copilot_state.preview_busy = true;
-                        let _ = self.copilot_state.register_cancellable_job(
+                        let cancel_flag = self.copilot_state.register_cancellable_job(
                             "skill.batch_regen_units",
                             "AI 批量重生成单元",
                             Some(section_id),
                         );
                         self.rt.spawn(async move {
-                            match ai_batch_regenerate_units_skill(
-                                &client, &cfg, &sec, &unit_ids, &instr, &lang,
+                            match ai_batch_regenerate_units_skill_cancellable(
+                                &client,
+                                &cfg,
+                                &sec,
+                                &unit_ids,
+                                &instr,
+                                &lang,
+                                Some(&cancel_flag),
                             )
                             .await
                             {
@@ -3050,10 +3316,34 @@ impl TurnaEditorApp {
                 self.copilot_state.last_feedback = Some(format!("已定位至课时：{name}"));
             }
             RoutedIntent::Unknown(raw) => {
-                self.copilot_state.last_feedback = Some(format!(
-                    "未匹配指令「{raw}」，可输入 `/help` 查看全部 {} 条斜杠命令",
-                    turna_experience::SLASH_COMMANDS.len()
-                ));
+                let allow_llm = self.copilot_state.policy.effective_flags().allow_llm_intent;
+                if allow_llm && self.is_ai_configured() {
+                    let spend = self.today_spend_usd();
+                    match self
+                        .copilot_state
+                        .policy
+                        .evaluate("intent.llm", true, false, spend)
+                    {
+                        PolicyDecision::Allow | PolicyDecision::AutoApply(_) => {
+                            let ai_cfg = self.settings.to_ai_config();
+                            self.copilot_state.start_llm_intent_fallback(
+                                raw,
+                                &self.store,
+                                Arc::clone(&self.ai_client),
+                                ai_cfg,
+                                &self.rt,
+                            );
+                        }
+                        PolicyDecision::Deny(msg) | PolicyDecision::ConfirmRequired(msg) => {
+                            self.copilot_state.last_feedback = Some(msg);
+                        }
+                    }
+                } else {
+                    self.copilot_state.last_feedback = Some(format!(
+                        "未匹配指令「{raw}」，可输入 `/help` 查看全部 {} 条斜杠命令",
+                        turna_experience::SLASH_COMMANDS.len()
+                    ));
+                }
             }
         }
     }

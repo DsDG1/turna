@@ -305,7 +305,6 @@ impl AppSettings {
         self.save();
     }
 
-    #[allow(dead_code)]
     pub fn recent_dir_relative_time(&self, dir: &str) -> Option<String> {
         let ts = *self.recent_dir_timestamps.get(dir)?;
         let now = chrono::Utc::now().timestamp();

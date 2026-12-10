@@ -128,11 +128,6 @@ pub enum WorkshopEvent {
         after: Section,
         notice: String,
     },
-    #[allow(dead_code)]
-    DraftUpdated {
-        section_json: Value,
-        notice: String,
-    },
     ChatDelta(String),
     ChatDone,
     Error(String),
@@ -171,7 +166,6 @@ pub struct WorkshopState {
     pub skip_fix: bool,
     pub skip_explain: bool,
     pub resume_state: Option<PipelineResumeState>,
-    #[allow(dead_code)]
     pub raw_json_open: bool,
     pub raw_json_buf: String,
 
@@ -286,7 +280,6 @@ impl WorkshopState {
         }
     }
 
-    #[allow(dead_code)]
     pub fn image_attachment_count(&self) -> usize {
         self.attachments.iter().filter(|a| a.is_image).count()
     }
@@ -495,20 +488,6 @@ impl WorkshopState {
                         true,
                     );
                     self.pending_stage4_update = Some((after, notice));
-                }
-                WorkshopEvent::DraftUpdated {
-                    section_json,
-                    notice,
-                } => {
-                    self.busy = false;
-                    if let Ok(sec) = parse_section_draft(&section_json) {
-                        self.last_quality = Some(score_section_quality(&sec));
-                    }
-                    if let Some(proj) = &mut self.active_project {
-                        proj.set_draft_preserving_previous(section_json);
-                        let _ = proj.save_to_dir(&self.projects_root);
-                    }
-                    self.status_notice = Some((notice, false));
                 }
                 WorkshopEvent::ChatDelta(delta) => {
                     self.streaming_reply.push_str(&delta);
@@ -1576,6 +1555,7 @@ fn show_draft_stage(
     ai_cfg: &AiConfig,
     rt: &Runtime,
 ) -> WorkshopAction {
+    let img_cnt = state.image_attachment_count();
     let Some(proj) = &mut state.active_project else {
         return WorkshopAction::None;
     };
@@ -1960,14 +1940,17 @@ fn show_draft_stage(
 
     // Collapsible raw Draft JSON editor
     if proj.draft_section_json.is_some() {
-        egui::CollapsingHeader::new("📝 原始草稿 JSON 审阅与手改")
-            .id_salt("ws_raw_draft_json_hdr")
-            .show(ui, |ui| {
-                if state.raw_json_buf.is_empty() {
-                    if let Some(ref d) = proj.draft_section_json {
-                        state.raw_json_buf = serde_json::to_string_pretty(d).unwrap_or_default();
+        ui.toggle_value(&mut state.raw_json_open, "📝 展开/收起原始草稿 JSON 编辑器");
+        if state.raw_json_open {
+            egui::CollapsingHeader::new("📝 原始草稿 JSON 审阅与手改")
+                .id_salt("ws_raw_draft_json_hdr")
+                .default_open(true)
+                .show(ui, |ui| {
+                    if state.raw_json_buf.is_empty() {
+                        if let Some(ref d) = proj.draft_section_json {
+                            state.raw_json_buf = serde_json::to_string_pretty(d).unwrap_or_default();
+                        }
                     }
-                }
                 ui.horizontal(|ui| {
                     if ui.small_button("🔄 从草稿重载").clicked() {
                         if let Some(ref d) = proj.draft_section_json {
@@ -2001,6 +1984,7 @@ fn show_draft_stage(
                         );
                     });
             });
+        }
     }
 
     ui.separator();
@@ -2067,6 +2051,13 @@ fn show_draft_stage(
 
     // AttachmentBar (images -> base64 multimodal + preview + OCR, documents -> extracted text up to 12k chars, cap 50)
     ui.horizontal_wrapped(|ui| {
+        if !state.attachments.is_empty() {
+            ui.weak(format!(
+                "已附 {} 项（含 {} 图）:",
+                state.attachments.len(),
+                img_cnt
+            ));
+        }
         if ui.small_button("📎 添加图片/文档附件").clicked() {
             if state.attachments.len() >= MAX_ATTACHMENTS {
                 state.status_notice = Some((

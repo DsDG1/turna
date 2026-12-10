@@ -932,6 +932,7 @@ fn suggestions_dispatch_real_skills_across_p1_p2_p3_and_surface_awareness() {
     let policy = PolicyEngine::default();
     let ctx = SuggestionContext {
         workshop_unfinished_drafts: 1,
+        workshop_attachments: 2,
         workshop_image_attachments: 2,
         selected_resource_count: 3,
         ai_configured: true,
@@ -1330,4 +1331,146 @@ fn async_parity_skill_signatures_compile() {
         classify_intent_llm,
         expand_goal_with_llm,
     );
+}
+
+#[test]
+fn batch5_goal_depends_on_budget_guard_aliases_suggestions_and_cancellation() {
+    // 1. `goal.merge` in SET_C_DANGEROUS_CONFIRM & daily budget circuit breaker
+    assert!(SET_C_DANGEROUS_CONFIRM.contains(&"goal.merge"));
+    let mut engine = PolicyEngine::new(PolicyConfig {
+        mode: ExperienceMode::Copilot,
+        daily_ai_budget_usd: 1.50,
+        ..Default::default()
+    });
+    assert!(matches!(
+        engine.evaluate("intent.llm", true, false, 1.50),
+        PolicyDecision::Deny(_)
+    ));
+
+    // 2. New slash command aliases route consistently
+    let mut store = CourseStore::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _ = init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
+    store.load(tmp.path()).unwrap();
+
+    for (cmd, expected) in [
+        ("/fill", RoutedIntent::FillEmptyLesson),
+        ("/soft", RoutedIntent::PreviewSoftAutopilot),
+        ("/pos-align", RoutedIntent::RunPosSkill),
+        ("/attachments", RoutedIntent::OpenWorkshop),
+        ("/publish", RoutedIntent::ShowPublishBrief),
+        ("/commit-message", RoutedIntent::GenerateGitCommitMessage),
+    ] {
+        let meta = route_user_intent_meta(cmd, &store);
+        assert_eq!(meta.intent, expected, "alias {cmd} failed to route");
+        assert_eq!(meta.confidence, 1.0);
+    }
+
+    // 3. Proactive suggestions: `p2-attachments` & `p3-lesson-balance`
+    // Make first non-empty lesson monotonic with 4 multipleChoice items
+    if let Some(sec) = store.bundle.sections.first_mut() {
+        if let Some(unit) = sec.units.first_mut() {
+            if let Some(lesson) = unit.lessons.first_mut() {
+                lesson.content.clear();
+                lesson.content.insert(
+                    "stages".to_string(),
+                    serde_json::json!([{
+                        "id": "st1",
+                        "name": "Practice",
+                        "items": [
+                            {"id": "q1", "runtimeType": "multipleChoice", "prompt": "1", "options": ["a", "b"], "correctIndex": 0},
+                            {"id": "q2", "runtimeType": "multipleChoice", "prompt": "2", "options": ["a", "b"], "correctIndex": 0},
+                            {"id": "q3", "runtimeType": "multipleChoice", "prompt": "3", "options": ["a", "b"], "correctIndex": 0},
+                            {"id": "q4", "runtimeType": "multipleChoice", "prompt": "4", "options": ["a", "b"], "correctIndex": 0}
+                        ]
+                    }]),
+                );
+            }
+        }
+    }
+    let bus = ContextBus::default();
+    let ctx = SuggestionContext {
+        workshop_attachments: 2,
+        ..Default::default()
+    };
+    let sugs = compute_proactive_suggestions_with_ctx(&store, &bus, &engine, &ctx);
+    assert!(sugs.iter().any(|s| s.id == "p2-attachments"));
+    assert!(sugs
+        .iter()
+        .any(|s| s.id == "p3-lesson-balance" && matches!(s.action, SuggestionAction::BalanceLesson { .. })));
+
+    // 4. Goal `depends_on` validation inside `apply_goal_subset`
+    let step_dep = GoalStepOutcome {
+        step_id: "goal-autopilot".to_string(),
+        title: "前置规范化".to_string(),
+        badge: "Skill".to_string(),
+        applied: true,
+        depends_on: Vec::new(),
+        patches: Vec::new(),
+    };
+    let step_child = GoalStepOutcome {
+        step_id: "goal-pos".to_string(),
+        title: "词性补齐".to_string(),
+        badge: "Skill".to_string(),
+        applied: true,
+        depends_on: vec!["goal-autopilot".to_string()],
+        patches: Vec::new(),
+    };
+    let preview = GoalSandboxPreview {
+        candidate_bundle: store.bundle.clone(),
+        base_fingerprint: compute_bundle_fingerprint(&store.bundle),
+        diff: Default::default(),
+        step_badges: Vec::new(),
+        summary: "test".to_string(),
+        selected_steps: vec![false, true],
+        step_outcomes: vec![step_dep, step_child],
+    };
+    let err = apply_goal_subset(&mut store, &preview, &["goal-pos".to_string()]).unwrap_err();
+    assert!(err.contains("前置规范化"));
+    assert_eq!(
+        apply_goal_subset(
+            &mut store,
+            &preview,
+            &["goal-autopilot".to_string(), "goal-pos".to_string()]
+        )
+        .unwrap(),
+        2
+    );
+
+    // 5. Telemetry JSON & PrecogCache refresh
+    let mut precog = PrecogCache::default();
+    assert_ne!(
+        precog.refresh_from_bundle(&store.bundle, false),
+        PrecogRefreshOutcome::Miss
+    );
+    assert_eq!(
+        precog.refresh_from_bundle(&store.bundle, true),
+        PrecogRefreshOutcome::Miss
+    );
+    let tel = bus.metrics.to_telemetry_json();
+    assert!(tel.get("job").is_some());
+    assert!(tel.get("intent").is_some());
+
+    // 6. Cancellable batch regeneration aborts cleanly when AtomicBool is armed
+    let flag = std::sync::atomic::AtomicBool::new(true);
+    let ai_client = turna_ai::AiClient::new();
+    let ai_cfg = turna_ai::AiConfig::default();
+    let sec = store.bundle.sections[0].clone();
+    let uid = sec.units[0].id.clone();
+    let lid = sec.units[0].lessons[0].id.clone();
+    let targets = [(uid, lid)];
+    let fut = std::pin::pin!(ai_batch_regenerate_lessons_skill_cancellable(
+        &ai_client,
+        &ai_cfg,
+        &sec,
+        &targets,
+        "",
+        "tr",
+        Some(&flag),
+    ));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let std::task::Poll::Ready(res) = std::future::Future::poll(fut, &mut cx) else {
+        panic!("expected immediate Ready(Err) when cancel flag is pre-armed");
+    };
+    assert!(res.unwrap_err().contains("取消"));
 }

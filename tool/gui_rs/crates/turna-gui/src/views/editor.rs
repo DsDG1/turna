@@ -1656,6 +1656,33 @@ pub fn show_interaction_item_editor(
     course_dir: Option<&Path>,
     media_err: &mut Option<String>,
 ) -> bool {
+    show_interaction_item_editor_simplified(
+        ui,
+        item,
+        vocab_opts,
+        expr_opts,
+        grammar_opts,
+        salt_prefix,
+        course_dir,
+        media_err,
+        false,
+    )
+}
+
+/// Same editor as `show_interaction_item_editor`, optionally hiding optional technical fields
+/// via `crate::i18n::is_teacher_hidden_field` in simplified Teacher authoring mode.
+#[allow(clippy::too_many_arguments)]
+pub fn show_interaction_item_editor_simplified(
+    ui: &mut Ui,
+    item: &mut Value,
+    vocab_opts: &[(String, String)],
+    expr_opts: &[(String, String)],
+    grammar_opts: &[(String, String)],
+    salt_prefix: &str,
+    course_dir: Option<&Path>,
+    media_err: &mut Option<String>,
+    hide_technical_fields: bool,
+) -> bool {
     let before = item.clone();
     let rt_str = item
         .get("runtimeType")
@@ -1686,6 +1713,12 @@ pub fn show_interaction_item_editor(
     if let Some(obj) = item.as_object_mut() {
         let active_rt = cur_it.as_str();
         for spec in cur_it.field_specs() {
+            if hide_technical_fields
+                && !spec.required
+                && crate::i18n::is_teacher_hidden_field(spec.name)
+            {
+                continue;
+            }
             edit_spec_field_with_rt(
                 ui,
                 obj,

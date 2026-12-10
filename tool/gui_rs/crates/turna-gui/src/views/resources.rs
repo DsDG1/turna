@@ -1005,15 +1005,30 @@ fn show_vocab_table(
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string();
-                            if ui
-                                .add(
-                                    TextEdit::singleline(&mut goal)
-                                        .hint_text("目标")
-                                        .desired_width(90.0),
-                                )
-                                .changed()
-                            {
-                                if goal.trim().is_empty() {
+                            let prev_goal = goal.clone();
+                            ComboBox::from_id_salt(format!("vocab_goal_{}", v.id))
+                                .selected_text(match goal.as_str() {
+                                    "recognition" => "认读 (recognition)",
+                                    "production" => "产出 (production)",
+                                    "" => "（默认）",
+                                    other => other,
+                                })
+                                .width(105.0)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut goal, String::new(), "（默认）");
+                                    ui.selectable_value(
+                                        &mut goal,
+                                        "recognition".to_string(),
+                                        "认读 (recognition)",
+                                    );
+                                    ui.selectable_value(
+                                        &mut goal,
+                                        "production".to_string(),
+                                        "产出 (production)",
+                                    );
+                                });
+                            if goal != prev_goal {
+                                if goal.is_empty() {
                                     v.extra.remove("learningGoal");
                                 } else {
                                     v.extra

@@ -103,3 +103,9 @@ tool/gui_rs/
 - [x] **Git 协作修复**：三表（vocab/expressions/grammar）双向同步；后台异步线程执行消除 UI 冻结；LAN Smart HTTP 彻底修复 64KB 截断（支持完整 `Content-Length`、`Transfer-Encoding: chunked` 与 CGI `Status:` 头）；留言板兼容原版 `.collaboration_memo.json` 并补齐编辑/分页/删除自动同步；补齐已保存远程目录、分支切换/删除、提交 Reset/Revert 与仓库文件浏览器。
 - [x] **AI 引擎、单节点编辑、工坊与整门规划**：`turna-ai` 补齐多模态图片调用、流式 `include_usage`、6 维教学质量评分、真实 `section_json_schema` 约束、真正两阶段 Refine 流水线 + `NativeCourseValidator` 校验回灌重修循环；新增单节点 AI 编辑、校验错误 AI 自动修正、质量专项战役与脱敏 AI 错误诊断弹窗（全经三色 Diff + Undo）；工坊补齐项目删除、抽取取消中断、课型选择与聊天历史注入；整门课程规划补齐 LLM 大纲与全局词表生成、已保存规划切换/删除、全局词表/JSON Tab 及顺序批量生成。
 - [x] **Experience OS & 8-Tab 设置**：补齐 `SoftAutopilot` 全部清洗规则（零宽/重复空格/包裹引号/空标签）、`/` 斜杠命令体系、`/why` 本地诊断、`/compare` 章节对比、Goal 目标沙箱预演与合并弹窗、Ambient 伴随建议条、PreviewHost `Enter`/`Esc` 确认闸；完整迁齐 8 个设置标签页、4 套主题（含高对比度深/浅）、AI 连接测试、AI 用量面板与持久化操作日志。
+
+### M8 — 全功能收尾核验与 100% 行为对齐（已完成）
+- [x] **核心领域与无损数据保障**：补齐 `parse_course_bundle` 对旧字段的无损兼容、合并幂等去重、17 题型 Schema 完备性、`audit_course` 健康体检规则、CSV/Anki/Preset 全量对齐与单步原子撤销保护。
+- [x] **媒体、交付、预览与 Git**：对齐 `nouveau-turkish` 清单无损往返、MiniMax TTS URL 验证与超时进程终止、内置本地审校 HTTP 服务（含 XSS 转义与反馈 AI 修订闭环）、跨平台音频播放及 Git 协作双向资源同步与 LAN Smart HTTP 服务。
+- [x] **AI Schema、体裁路由与批处理 UI**：开启 `strict: true` 与 `additionalProperties: false` 结构化输出、`reasoning_effort: "high"` 与深蓝/小米精准计费模型、体裁/范围自动规划绑定、流式章节抽取、`delete_plan` 路径遍历加固，以及工坊逐单元/课时冲突预览合并 UI。
+- [x] **Experience OS 闭环与教师/GUI 细节**：全量打通 LLM 意图回退队列、`ConflictGuard` 并发指纹护栏、Goal 步骤 `depends_on` 依赖校核与 `goal.merge` 策略门禁、批量任务 `AtomicBool` 实时取消、真实消费日预算熔断、`PrecogCache`/`FocusRing`/`AuthorMemory` 风格注入与 Telemetry 落盘；补齐 `--gallery` UI Kit 画廊、OS 动态窗口标题与保存时间、近期目录相对时间、教师模式隐藏技术字段过滤/自由指令 AI 改写/防抖 Undo 落盘、树右键克隆单元与章节、词汇 `learningGoal` 下拉选择，并清零全部 Workspace 编译与 Clippy 警告。

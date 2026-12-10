@@ -87,6 +87,7 @@ pub struct GoalStepOutcome {
     pub title: String,
     pub badge: String,
     pub applied: bool,
+    pub depends_on: Vec<String>,
     pub patches: Vec<CoursePatch>,
 }
 
@@ -481,6 +482,7 @@ pub fn run_goal_in_sandbox(store: &CourseStore, plan: &GoalPlan) -> GoalSandboxP
                 "跳过 / 无需变更".to_string()
             },
             applied: changed,
+            depends_on: step.depends_on.clone(),
             patches,
         });
     }
@@ -584,6 +586,7 @@ pub async fn run_goal_in_sandbox_async(
                     title: step.title.clone(),
                     badge,
                     applied,
+                    depends_on: step.depends_on.clone(),
                     patches,
                 });
             }
@@ -639,6 +642,7 @@ pub async fn run_goal_in_sandbox_async(
                     title: step.title.clone(),
                     badge,
                     applied,
+                    depends_on: step.depends_on.clone(),
                     patches,
                 });
             }
@@ -660,6 +664,7 @@ pub async fn run_goal_in_sandbox_async(
                         "跳过 / 无需变更".to_string()
                     },
                     applied: changed,
+                    depends_on: step.depends_on.clone(),
                     patches,
                 });
             }
@@ -688,6 +693,28 @@ pub fn apply_goal_subset(
         return Ok(0);
     }
     let wanted: HashSet<&str> = selected_step_ids.iter().map(String::as_str).collect();
+    let applied_outcomes: HashMap<&str, &GoalStepOutcome> = preview
+        .step_outcomes
+        .iter()
+        .filter(|o| o.applied)
+        .map(|o| (o.step_id.as_str(), o))
+        .collect();
+    for outcome in preview
+        .step_outcomes
+        .iter()
+        .filter(|o| o.applied && wanted.contains(o.step_id.as_str()))
+    {
+        for dep in &outcome.depends_on {
+            if let Some(dep_out) = applied_outcomes.get(dep.as_str()) {
+                if !wanted.contains(dep.as_str()) {
+                    return Err(format!(
+                        "步骤「{}」依赖前置步骤「{}」，请同时勾选该前置步骤后再合并",
+                        outcome.title, dep_out.title
+                    ));
+                }
+            }
+        }
+    }
     let mut candidate = store.bundle.clone();
     let mut applied_steps = 0usize;
 

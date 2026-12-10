@@ -117,10 +117,12 @@ pub enum TreeExternalAction {
 
 enum TreeAction {
     None,
+    CloneSection(String),
     ConfirmDeleteSection(String),
     MoveSection(String, isize),
     MoveSectionToIndex(String, usize),
     AddUnit(String),
+    CloneUnit(String, String),
     ConfirmDeleteUnit(String, String),
     MoveUnit(String, String, isize),
     ReparentUnit(String, String, String, Option<usize>),
@@ -900,6 +902,11 @@ pub fn show_course_tree(
                                 action = TreeAction::StartRename(node, unit.name.clone());
                                 ui.close_menu();
                             }
+                            if ui.button("克隆 Unit（自动重生成下属 ID）").clicked() {
+                                action =
+                                    TreeAction::CloneUnit(section.id.clone(), unit.id.clone());
+                                ui.close_menu();
+                            }
                             if ui.button("上移 Unit").clicked() {
                                 action =
                                     TreeAction::MoveUnit(section.id.clone(), unit.id.clone(), -1);
@@ -998,6 +1005,10 @@ pub fn show_course_tree(
                         action = TreeAction::StartRename(node, section.name.clone());
                         ui.close_menu();
                     }
+                    if ui.button("克隆 Section（自动重生成下属 ID）").clicked() {
+                        action = TreeAction::CloneSection(section.id.clone());
+                        ui.close_menu();
+                    }
                     if ui.button("上移 Section").clicked() {
                         action = TreeAction::MoveSection(section.id.clone(), -1);
                         ui.close_menu();
@@ -1084,10 +1095,20 @@ pub fn show_course_tree(
         {
             ext_action = TreeExternalAction::ToggleTeacherPane;
         }
+        if let Some(cur_name) = current_node_name(store, selected) {
+            ui.weak(format!("当前: {cur_name}"));
+        }
     });
 
     match action {
         TreeAction::None => {}
+        TreeAction::CloneSection(sid) => {
+            if let Some(new_sid) = store.clone_section(&sid) {
+                *selected = SelectedNode::Section(new_sid.clone());
+                ext_action =
+                    TreeExternalAction::Toast(format!("已克隆章节 `{new_sid}`（支持 Undo）"), false);
+            }
+        }
         TreeAction::ConfirmDeleteSection(sid) => {
             state.pending_delete = build_delete_section(store, &sid);
         }
@@ -1105,6 +1126,16 @@ pub fn show_course_tree(
                     section_id: sid,
                     unit_id: uid,
                 };
+            }
+        }
+        TreeAction::CloneUnit(sid, uid) => {
+            if let Some(new_uid) = store.clone_unit(&sid, &uid) {
+                *selected = SelectedNode::Unit {
+                    section_id: sid,
+                    unit_id: new_uid.clone(),
+                };
+                ext_action =
+                    TreeExternalAction::Toast(format!("已克隆单元 `{new_uid}`（支持 Undo）"), false);
             }
         }
         TreeAction::ConfirmDeleteUnit(sid, uid) => {
@@ -1509,7 +1540,6 @@ fn build_delete_lesson(
     })
 }
 
-#[allow(dead_code)]
 fn current_node_name(store: &CourseStore, selected: &SelectedNode) -> Option<String> {
     match selected {
         SelectedNode::None => None,

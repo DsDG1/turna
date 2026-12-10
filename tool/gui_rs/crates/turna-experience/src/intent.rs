@@ -29,7 +29,9 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/unit.edit <要求>", "对当前单元发起 AI 局部编辑"),
     ("/lesson.fill <要求>", "用 AI 填充当前空课时或扩充题项"),
     ("/lesson.fill_empty", "用 AI 填充当前空课时（健康体检修复动作）"),
+    ("/fill", "用 AI 填充当前空课时（/lesson.fill_empty 别名）"),
     ("/item.rewrite <要求>", "用 AI 改写当前课时的目标题项"),
+    ("/ai-edit [要求]", "打开单节点 AI 局部编辑器（/edit 别名）"),
     ("/regenerate [要求]", "用 AI 重生成当前选中的课时或单元"),
     ("/lesson.regenerate [要求]", "用 AI 重生成当前课时"),
     ("/unit.regenerate [要求]", "用 AI 重生成当前单元"),
@@ -63,16 +65,19 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/resource.resolve_term_conflicts", "运行同词异译冲突检查与仲裁建议"),
     ("/autopilot", "执行 Soft Autopilot 卫生规范化（支持 Undo）"),
     ("/autopilot.preview", "预览 Soft Autopilot 逐字段规范化 Diff"),
+    ("/soft", "预览 Soft Autopilot 逐字段规范化 Diff（/autopilot.preview 别名）"),
     ("/health", "运行全课健康体检"),
     ("/campaign", "打开质量专项战役（按 6 维评分治理最差章节）"),
     ("/quality", "查看课程质量专项战役与低分章节"),
     ("/quality.campaign_worst_n", "进入低质章节专项治理战役"),
     ("/goal <目标>", "分解长期目标并在课程沙箱中预演变更"),
+    ("/goal-run", "打开 Goal 沙箱预演并合并（/goal 别名）"),
     ("/goal-expand <目标>", "用 AI 将自然语言目标智能展开为可执行沙箱步骤"),
     ("/compare [secA] [secB]", "对比两个章节的规模、CEFR 等级、Jaccard 词汇重叠与题型分布"),
     ("/course.compare [secA] [secB]", "详细对比课程内两个章节结构与词汇差异"),
     ("/plan", "打开整门课程规划窗口"),
     ("/delivery", "打开定稿检查、版本号 Bump 与 App 交付窗口"),
+    ("/publish", "生成发布前就绪简报（/publish.brief 别名）"),
     ("/publish.brief", "生成发布前就绪简报（错误/空课/音频/冲突）"),
     ("/save.brief", "生成当前课程保存与状态简报"),
     ("/resources", "切换至语言资源库"),
@@ -80,12 +85,14 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/expressions", "切换至资源库 → 表达短语表"),
     ("/grammar", "切换至资源库 → 语法点表"),
     ("/workshop", "切换至 AI 课程工坊"),
+    ("/attachments", "切换至 AI 课程工坊查看教材附件（/workshop 别名）"),
     ("/import-draft", "导入 AI 课程工坊未入库章节草稿"),
     ("/grounded-fill [要求]", "基于教材提取知识池执行有依据章节生成/填充"),
     ("/teacher", "切换至教师试做与内联出题模式"),
     ("/git", "切换至 Git 协作资源库"),
     ("/git.status", "检查当前课程目录的 Git 分支、领先/落后与变更文件"),
     ("/git.commit", "根据当前 Git 变更建议规范化提交信息"),
+    ("/commit-message", "用 AI 生成 Conventional Commit 提交信息（/git.commit_message 别名）"),
     ("/git.commit_message", "用 AI 读取 git diff HEAD 生成 Conventional Commit 提交信息"),
     ("/explain-diff", "用 AI 解释当前工作树 git diff HEAD 的意图与影响"),
     ("/git.explain_diff", "用 AI 审阅并解释当前 Git 改动"),
@@ -94,8 +101,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/preview", "打开网页预览与审校留言窗口"),
     ("/ocr", "选择本地图片或 PDF 运行离线 Tesseract OCR 识别"),
     ("/screenshot [问题]", "截取当前界面帧缓冲并交由多模态 AI 只读审校"),
+    ("/screenshot-explain [问题]", "截取当前界面帧缓冲交由多模态 AI 只读审校（/screenshot 别名）"),
     ("/voice", "启动离线语音转写并填入命令输入框（绝不自动提交）"),
     ("/pos", "运行词汇词性对齐检查（POS Skill）"),
+    ("/pos-align", "运行词汇词性对齐检查（/pos 别名）"),
     ("/conflicts", "运行同词异译冲突检查与仲裁建议"),
     ("/outline <大纲>", "将多级列表大纲确定性生成为当前章节的 Unit/Lesson 课壳"),
     ("/pin", "钉住当前选中节点到工作焦点"),
@@ -739,10 +748,10 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
         };
 
     // 1. Slash commands (exact & argument forms — all canonical & health action_ids)
-    if lower == "/help" || lower == "/?" {
+    if lower == "/help" || lower == "/?" || lower == "/app.help" {
         return wrap(RoutedIntent::ShowHelp(build_help_summary()), 1.0, false, "help");
     }
-    if lower == "/why" || lower.starts_with("/why ") {
+    if lower == "/why" || lower == "/app.why" || lower.starts_with("/why ") {
         return wrap(
             RoutedIntent::ExplainValidationWhy(explain_validation_why(store)),
             1.0,
@@ -769,7 +778,7 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
             "reading.passages_gen",
         );
     }
-    if lower == "/lesson.fill_empty" {
+    if lower == "/lesson.fill_empty" || lower == "/fill" {
         return wrap(RoutedIntent::FillEmptyLesson, 1.0, true, "lesson.fill_empty");
     }
     if lower == "/unit.spiral_vocab" || lower == "/spiral" {
@@ -905,7 +914,7 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
     if lower == "/explain-diff" || lower == "/git.explain_diff" {
         return wrap(RoutedIntent::ExplainGitDiff, 1.0, false, "git.explain_diff");
     }
-    if lower == "/git.commit_message" {
+    if lower == "/git.commit_message" || lower == "/commit-message" {
         return wrap(
             RoutedIntent::GenerateGitCommitMessage,
             1.0,
@@ -921,7 +930,7 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
             "goal.expand_llm",
         );
     }
-    if lower == "/import-draft" {
+    if lower == "/import-draft" || lower == "/textbook.import_draft" {
         return wrap(
             RoutedIntent::ImportWorkshopDraft,
             1.0,
@@ -929,7 +938,9 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
             "workshop.import_draft",
         );
     }
-    if let Some(rest) = strip_cmd(q, "/grounded-fill") {
+    if let Some(rest) = strip_cmd(q, "/grounded-fill")
+        .or_else(|| strip_cmd(q, "/textbook.grounded_fill"))
+    {
         return wrap(
             RoutedIntent::RunGroundedFill(rest),
             1.0,
@@ -950,12 +961,14 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
         );
     }
     if let Some(rest) = strip_cmd(q, "/edit")
+        .or_else(|| strip_cmd(q, "/ai-edit"))
+        .or_else(|| strip_cmd(q, "/lesson.edit"))
         .or_else(|| strip_cmd(q, "/section.edit"))
         .or_else(|| strip_cmd(q, "/lesson.fill"))
     {
         return wrap(RoutedIntent::TriggerAiNodeEdit(rest), 1.0, true, "ai.node_edit");
     }
-    if lower == "/autopilot.preview" {
+    if lower == "/autopilot.preview" || lower == "/soft" {
         return wrap(
             RoutedIntent::PreviewSoftAutopilot,
             1.0,
@@ -977,10 +990,13 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
             "quality.campaign",
         );
     }
-    if let Some(rest) = strip_cmd(q, "/goal") {
+    if let Some(rest) = strip_cmd(q, "/goal").or_else(|| strip_cmd(q, "/goal-run")) {
         return wrap(RoutedIntent::PlanGoal(rest), 1.0, true, "goal.plan");
     }
-    if let Some(rest) = strip_cmd(q, "/compare").or_else(|| strip_cmd(q, "/course.compare")) {
+    if let Some(rest) = strip_cmd(q, "/compare")
+        .or_else(|| strip_cmd(q, "/course.compare"))
+        .or_else(|| strip_cmd(q, "/course.compare_sections"))
+    {
         return wrap(
             RoutedIntent::CompareSections(compare_sections_summary_args(store, &rest)),
             1.0,
@@ -994,13 +1010,13 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
     if lower == "/delivery" {
         return wrap(RoutedIntent::OpenDelivery, 1.0, false, "delivery");
     }
-    if lower == "/publish.brief" {
+    if lower == "/publish.brief" || lower == "/publish" {
         return wrap(RoutedIntent::ShowPublishBrief, 1.0, false, "publish.brief");
     }
     if lower == "/save.brief" {
         return wrap(RoutedIntent::ShowSaveBrief, 1.0, false, "save.brief");
     }
-    if lower == "/resources" {
+    if lower == "/resources" || lower == "/resource.open_hygiene" {
         return wrap(RoutedIntent::OpenResources, 1.0, false, "resources");
     }
     if lower == "/vocab" {
@@ -1027,7 +1043,10 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
             "resources",
         );
     }
-    if lower == "/workshop" {
+    if matches!(
+        lower.as_str(),
+        "/workshop" | "/attachments" | "/textbook.open_workshop"
+    ) {
         return wrap(RoutedIntent::OpenWorkshop, 1.0, false, "workshop");
     }
     if lower == "/teacher" {
@@ -1048,10 +1067,13 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
     if lower == "/preview" {
         return wrap(RoutedIntent::OpenWebPreview, 1.0, false, "preview");
     }
-    if lower == "/ocr" {
+    if lower == "/ocr" || lower == "/textbook.ocr_suggest" {
         return wrap(RoutedIntent::RunOcrSkill, 1.0, false, "ocr.local");
     }
-    if let Some(rest) = strip_cmd(q, "/screenshot") {
+    if let Some(rest) = strip_cmd(q, "/screenshot")
+        .or_else(|| strip_cmd(q, "/screenshot-explain"))
+        .or_else(|| strip_cmd(q, "/app.screenshot_explain"))
+    {
         return wrap(
             RoutedIntent::RunScreenshotSkill(rest),
             1.0,
@@ -1062,7 +1084,7 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
     if lower == "/voice" {
         return wrap(RoutedIntent::RunVoiceSkill, 1.0, false, "voice.capture");
     }
-    if lower == "/pos" || lower == "/resource.align_pos_tags" {
+    if lower == "/pos" || lower == "/pos-align" || lower == "/resource.align_pos_tags" {
         return wrap(RoutedIntent::RunPosSkill, 1.0, false, "resource.align_pos_tags");
     }
     if lower == "/conflicts" {
@@ -1073,7 +1095,9 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
             "resource.resolve_term_conflicts",
         );
     }
-    if let Some(rest) = strip_cmd(q, "/outline") {
+    if let Some(rest) = strip_cmd(q, "/outline")
+        .or_else(|| strip_cmd(q, "/course.outline_shells"))
+    {
         return wrap(
             RoutedIntent::ApplyOutlineShell(rest),
             1.0,
@@ -1081,7 +1105,7 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
             "outline.apply",
         );
     }
-    if lower == "/pin" {
+    if lower == "/pin" || lower == "/app.pin" {
         return wrap(RoutedIntent::PinCurrent, 1.0, false, "focus.pin");
     }
     if lower == "/unpin" {
@@ -1112,7 +1136,7 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
             "policy.emergency_demote",
         );
     }
-    if lower == "/clear-profile" {
+    if lower == "/clear-profile" || lower == "/memory.clear_author" {
         return wrap(
             RoutedIntent::ClearAuthorProfile,
             1.0,

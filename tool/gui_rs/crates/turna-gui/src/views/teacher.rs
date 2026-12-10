@@ -23,7 +23,6 @@ use crate::media_player::{show_audio_preview_bar_for_lang, show_image_preview_fo
 use crate::theme::{palette, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
 use crate::ui_kit::{elevated_card, pill_badge, secondary_button, segmented_tabs};
 use crate::views::blueprint::show_lesson_blueprint;
-use crate::views::editor::show_interaction_item_editor;
 use crate::views::SelectedNode;
 
 const TURKISH_CHARS: &[&str] = &["ç", "ğ", "ı", "İ", "ö", "ş", "ü", "Ç", "Ğ", "Ö", "Ş", "Ü"];
@@ -79,6 +78,8 @@ pub struct TeacherViewState {
     pub inline_add_type: InteractionType,
     pub preview_fix_suggest_enabled: bool,
     pub show_template_blueprint_inline: bool,
+    pub show_technical_fields: bool,
+    pub freeform_ai_instruction: String,
     pub teacher_vocab_search: String,
     pub teacher_vocab_notice: Option<(String, bool)>,
     undo_pending_base: Option<CourseBundle>,
@@ -116,6 +117,8 @@ impl Default for TeacherViewState {
             inline_add_type: InteractionType::MultipleChoice,
             preview_fix_suggest_enabled: true,
             show_template_blueprint_inline: false,
+            show_technical_fields: false,
+            freeform_ai_instruction: String::new(),
             teacher_vocab_search: String::new(),
             teacher_vocab_notice: None,
             undo_pending_base: None,
@@ -132,6 +135,13 @@ impl TeacherViewState {
         self.teacher_vocab_notice = None;
         self.undo_pending_base = None;
         self.undo_last_touch = None;
+    }
+
+    pub fn flush_pending_undo(&mut self, store: &mut CourseStore) {
+        if let Some(base) = self.undo_pending_base.take() {
+            self.undo_last_touch = None;
+            store.push_undo_if_changed(base);
+        }
     }
 
     fn record_debounced_undo(&mut self, store: &mut CourseStore, before: CourseBundle) {
@@ -249,6 +259,7 @@ pub fn show_teacher_view(
         }
     });
     if let Some(ns) = next_selected {
+        state.flush_pending_undo(store);
         *selected = ns;
     }
     ui.separator();
@@ -278,6 +289,7 @@ pub fn show_teacher_view(
     };
 
     if state.current_lesson_id != lesson.id {
+        state.flush_pending_undo(store);
         state.reset_lesson(&lesson.id);
     }
 
@@ -1618,7 +1630,32 @@ fn show_teacher_inline_author(
                 format!("🧩 {} 模板专用编辑", tpl_now.label()),
             );
         }
+        ui.toggle_value(&mut state.show_technical_fields, "⚙ 技术字段");
         ui.weak("支持完整 17 题型原地编辑、教学环节管理、选词生成与单题 AI 改写芯片。");
+    });
+
+    ui.horizontal(|ui| {
+        ui.weak("自由指令 AI 改写 (Inline Rewrite):");
+        ui.add(
+            TextEdit::singleline(&mut state.freeform_ai_instruction)
+                .hint_text("输入自定义要求（如：换成旅行对话场景 / 降低语法难度）...")
+                .desired_width(320.0),
+        );
+        if ui
+            .add_enabled(
+                !state.freeform_ai_instruction.trim().is_empty(),
+                egui::Button::new("✨ 改写当前题"),
+            )
+            .clicked()
+        {
+            action = TeacherAction::RequestItemAiRewrite {
+                section_id: sid.to_string(),
+                unit_id: uid.to_string(),
+                lesson_id: lid.to_string(),
+                item_index: state.item_index,
+                instruction: state.freeform_ai_instruction.trim().to_string(),
+            };
+        }
     });
 
     if state.word_picker_open {
@@ -1848,6 +1885,8 @@ fn show_teacher_inline_author(
                                     &grammar_opts,
                                     course_dir.as_deref(),
                                     &mut media_err,
+                                    !state.show_technical_fields,
+                                    &state.freeform_ai_instruction,
                                 );
                             }
                         }
@@ -1877,6 +1916,8 @@ fn show_teacher_inline_author(
                                 &grammar_opts,
                                 course_dir.as_deref(),
                                 &mut media_err,
+                                !state.show_technical_fields,
+                                &state.freeform_ai_instruction,
                             );
                         }
                     }
@@ -1909,6 +1950,8 @@ fn render_inline_card_list(
     grammar_opts: &[(String, String)],
     course_dir: Option<&std::path::Path>,
     media_err: &mut Option<String>,
+    hide_technical_fields: bool,
+    freeform_instruction: &str,
 ) {
     let len = items.len();
     let mut swap_pair = None;
@@ -1963,10 +2006,23 @@ fn render_inline_card_list(
                                 ui.close_menu();
                             }
                         }
+                        if !freeform_instruction.trim().is_empty() {
+                            ui.separator();
+                            if ui.button("✨ 按上方自由指令改写此题").clicked() {
+                                *action = TeacherAction::RequestItemAiRewrite {
+                                    section_id: sid.to_string(),
+                                    unit_id: uid.to_string(),
+                                    lesson_id: lid.to_string(),
+                                    item_index: idx,
+                                    instruction: freeform_instruction.trim().to_string(),
+                                };
+                                ui.close_menu();
+                            }
+                        }
                     });
                 });
             });
-            let _ = show_interaction_item_editor(
+            let _ = crate::views::editor::show_interaction_item_editor_simplified(
                 ui,
                 item,
                 vocab_opts,
@@ -1975,6 +2031,7 @@ fn render_inline_card_list(
                 &format!("tcard_{salt}_{local_i}"),
                 course_dir,
                 media_err,
+                hide_technical_fields,
             );
         });
         if let Some(target_rt) = new_rt {

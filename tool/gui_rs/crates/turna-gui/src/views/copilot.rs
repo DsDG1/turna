@@ -39,7 +39,6 @@ pub enum CopilotBgEvent {
     ScreenshotReviewDone(Result<String, String>),
     GoalSandboxDone(GoalSandboxPreview),
     GoalExpanded(Result<GoalPlan, String>),
-    #[allow(dead_code)]
     LlmIntentDone {
         raw: String,
         result: Result<IntentMeta, String>,
@@ -80,7 +79,6 @@ pub struct CopilotState {
     pub bus: ContextBus,
     pub policy: PolicyEngine,
     pub memory: MemoryStore,
-    #[allow(dead_code)]
     pub conflict_guard: ConflictGuard,
     pub suggestion_ctx: SuggestionContext,
     pub suggestions: Vec<Suggestion>,
@@ -174,6 +172,13 @@ impl Default for CopilotState {
 
 impl CopilotState {
     pub fn refresh(&mut self, store: &CourseStore) {
+        if store.is_loaded() {
+            let budget = self.policy.config.daily_ai_budget_usd;
+            let _ = self
+                .bus
+                .precog
+                .refresh_from_bundle(&store.bundle, budget <= 0.0 || budget > 0.0);
+        }
         let active_ids = active_suggestion_id_set(store, &self.policy, &self.suggestion_ctx);
         self.bus.purge_resolved(&active_ids);
         self.suggestions =
@@ -210,7 +215,7 @@ impl CopilotState {
         }
     }
 
-    pub fn poll_bg_events(&mut self, store: &mut CourseStore) {
+    pub fn poll_bg_events(&mut self, store: &mut CourseStore, today_spend_usd: f64) {
         while let Ok(ev) = self.bg_rx.try_recv() {
             match ev {
                 CopilotBgEvent::VoiceDone {
@@ -326,7 +331,7 @@ impl CopilotState {
                     // Immersive silent drive allowlist check (single-use AutoApplyToken)
                     if self.policy.can_silent_drive(&skill_id) {
                         if let PolicyDecision::AutoApply(tok) =
-                            self.policy.evaluate(&skill_id, false, true, 0.0)
+                            self.policy.evaluate(&skill_id, false, true, today_spend_usd)
                         {
                             if self.policy.consume_token(&tok) {
                                 let snap = TransactionSnapshot::capture(&store.bundle, &title);
@@ -419,7 +424,6 @@ impl CopilotState {
         });
     }
 
-    #[allow(dead_code)]
     pub fn start_llm_intent_fallback(
         &mut self,
         raw: String,
@@ -809,7 +813,11 @@ pub fn show_copilot_dock(
             if ui.small_button("🎯 目标沙箱").clicked() {
                 state.open_goal_sandbox("", store);
             }
-            if ui.small_button("?").on_hover_text("查看全部 49 条斜杠命令").clicked() {
+            if ui
+                .small_button("?")
+                .on_hover_text(format!("查看全部 {} 条斜杠命令", SLASH_COMMANDS.len()))
+                .clicked()
+            {
                 output = CopilotOutput::Routed(RoutedIntent::ShowHelp(
                     turna_experience::build_help_summary(),
                 ));
@@ -1249,6 +1257,7 @@ pub fn show_goal_sandbox_dialog(
     ai_client: &Arc<AiClient>,
     ai_cfg: &AiConfig,
     rt: &Runtime,
+    today_spend_usd: f64,
 ) -> Option<String> {
     if !state.goal_modal_open {
         return None;
@@ -1281,6 +1290,9 @@ pub fn show_goal_sandbox_dialog(
                                     egui::Checkbox::new(&mut step.selected, &step.title),
                                 );
                                 pill_badge(ui, &step.badge, BRAND_TEAL, Color32::WHITE);
+                                if !step.depends_on.is_empty() {
+                                    ui.weak(format!("依赖: {}", step.depends_on.join(", ")));
+                                }
                             });
                             ui.weak(format!("   {}", step.description));
                         }
@@ -1294,8 +1306,16 @@ pub fn show_goal_sandbox_dialog(
                         .clicked()
                     {
                         state.goal_error = None;
-                        let preview = run_goal_in_sandbox(store, plan);
-                        state.goal_sandbox = Some(preview);
+                        if let Err(lock_err) =
+                            state
+                                .conflict_guard
+                                .acquire("goal.sandbox", "goal", &store.bundle)
+                        {
+                            state.goal_error = Some(lock_err);
+                        } else {
+                            let preview = run_goal_in_sandbox(store, plan);
+                            state.goal_sandbox = Some(preview);
+                        }
                     }
                     if ui
                         .add_enabled(
@@ -1322,7 +1342,13 @@ pub fn show_goal_sandbox_dialog(
                 });
             }
             if trigger_async_sandbox {
-                if let Some(plan_clone) = state.goal_plan.clone() {
+                if let Err(lock_err) =
+                    state
+                        .conflict_guard
+                        .acquire("goal.sandbox", "goal", &store.bundle)
+                {
+                    state.goal_error = Some(lock_err);
+                } else if let Some(plan_clone) = state.goal_plan.clone() {
                     state.goal_error = None;
                     state.goal_running = true;
                     let _ = state.register_cancellable_job("skill.goal", "Goal 异步沙箱预演", None);
@@ -1366,6 +1392,9 @@ pub fn show_goal_sandbox_dialog(
                                     format!("{} [{}]", out.title, out.badge),
                                 ),
                             );
+                            if !out.depends_on.is_empty() {
+                                ui.weak(format!("依赖: {}", out.depends_on.join(", ")));
+                            }
                         });
                     }
                 }
@@ -1397,18 +1426,44 @@ pub fn show_goal_sandbox_dialog(
                     )
                     .clicked()
                 {
-                    let res = if !preview.step_outcomes.is_empty() {
-                        apply_goal_subset(store, preview, &selected_ids)
-                            .map(|n| format!("已合并 Goal 沙箱 {n} 个步骤：{}", preview.summary))
-                    } else {
-                        preview.verify_no_conflict(&store.bundle).map(|()| {
-                            store.push_undo();
-                            store.bundle = preview.candidate_bundle.clone();
-                            format!("已合并 Goal 沙箱结果：{}", preview.summary)
-                        })
+                    let gate = state
+                        .policy
+                        .evaluate("goal.merge", false, true, today_spend_usd);
+                    let gate_res = match gate {
+                        PolicyDecision::Deny(msg) => Err(msg),
+                        PolicyDecision::AutoApply(tok) => {
+                            let _ = state.policy.consume_token(&tok);
+                            Ok(())
+                        }
+                        PolicyDecision::Allow | PolicyDecision::ConfirmRequired(_) => Ok(()),
                     };
+                    let guard_res = gate_res.and_then(|()| {
+                        state
+                            .conflict_guard
+                            .verify_unchanged("goal.sandbox", &store.bundle)
+                    });
+                    let res = guard_res.and_then(|()| {
+                        if !preview.step_outcomes.is_empty() {
+                            apply_goal_subset(store, preview, &selected_ids)
+                                .map(|n| format!("已合并 Goal 沙箱 {n} 个步骤：{}", preview.summary))
+                        } else {
+                            preview.verify_no_conflict(&store.bundle).map(|()| {
+                                store.push_undo();
+                                store.bundle = preview.candidate_bundle.clone();
+                                format!("已合并 Goal 沙箱结果：{}", preview.summary)
+                            })
+                        }
+                    });
                     match res {
                         Ok(msg) => {
+                            state.bus.push_timeline_entry(
+                                "goal.merge",
+                                &msg,
+                                "goal.merge",
+                                "",
+                                "Ctrl+Z 可撤销",
+                                false,
+                            );
                             applied_msg = Some(msg);
                             close_after = true;
                         }
@@ -1420,6 +1475,9 @@ pub fn show_goal_sandbox_dialog(
             }
         });
 
+    if close_after || !open {
+        state.conflict_guard.release("goal.sandbox", "goal");
+    }
     if close_after {
         state.goal_modal_open = false;
         state.goal_sandbox = None;

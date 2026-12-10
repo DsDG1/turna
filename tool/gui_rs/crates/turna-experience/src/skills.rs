@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine as _;
 use image::{ImageBuffer, ImageFormat, Rgba};
@@ -2098,11 +2099,61 @@ pub async fn ai_batch_regenerate_lessons_skill(
     instruction: &str,
     language: &str,
 ) -> Result<CoursePatch, String> {
+    ai_batch_regenerate_lessons_skill_cancellable(
+        client,
+        cfg,
+        section,
+        targets,
+        instruction,
+        language,
+        None,
+    )
+    .await
+}
+
+/// Cancellable variant of `ai_batch_regenerate_lessons_skill` honoring an active `AtomicBool`.
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_batch_regenerate_lessons_skill_cancellable(
+    client: &AiClient,
+    cfg: &AiConfig,
+    section: &Section,
+    targets: &[(String, String)],
+    instruction: &str,
+    language: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<CoursePatch, String> {
     let mut patches = Vec::new();
     for (uid, lid) in targets {
-        let p = ai_regenerate_lesson_skill(client, cfg, section, uid, lid, instruction, language)
-            .await?;
-        patches.push(p);
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("用户已取消批量课时重生成任务".to_string());
+        }
+        let before = section
+            .units
+            .iter()
+            .find(|u| u.id == *uid)
+            .and_then(|u| u.lessons.iter().find(|l| l.id == *lid))
+            .ok_or_else(|| format!("未找到目标课时 {uid}/{lid}"))?
+            .clone();
+        let prompt = if instruction.trim().is_empty() {
+            format!(
+                "请按原课型 `{}` 重新生成本课时的高质量教学内容，严格保留 lesson.id = `{}`。",
+                before.template.as_deref().unwrap_or("intro"),
+                before.id
+            )
+        } else {
+            instruction.trim().to_string()
+        };
+        let mut after = ai_edit_lesson(client, cfg, &before, &prompt, language, cancel)
+            .await
+            .map_err(|e| e.to_string())?;
+        after.id = before.id.clone();
+        patches.push(CoursePatch::LessonPatch {
+            section_id: section.id.clone(),
+            unit_id: uid.clone(),
+            lesson_id: lid.clone(),
+            before,
+            after,
+        });
     }
     Ok(CoursePatch::BatchPatch {
         label: format!("批量重生成 {} 节课时", patches.len()),
@@ -2120,15 +2171,41 @@ pub async fn ai_batch_regenerate_units_skill(
     instruction: &str,
     language: &str,
 ) -> Result<CoursePatch, String> {
+    ai_batch_regenerate_units_skill_cancellable(
+        client,
+        cfg,
+        section,
+        unit_ids,
+        instruction,
+        language,
+        None,
+    )
+    .await
+}
+
+/// Cancellable variant of `ai_batch_regenerate_units_skill` honoring an active `AtomicBool`.
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_batch_regenerate_units_skill_cancellable(
+    client: &AiClient,
+    cfg: &AiConfig,
+    section: &Section,
+    unit_ids: &[String],
+    instruction: &str,
+    language: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<CoursePatch, String> {
     let mut current = section.clone();
     for uid in unit_ids {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("用户已取消批量单元重生成任务".to_string());
+        }
         let prompt = if instruction.trim().is_empty() {
             format!("请重新生成单元 `{uid}` 的完整教学内容，严格保留单元与课时 ID。")
         } else {
             instruction.trim().to_string()
         };
         current =
-            regenerate_unit_in_section(client, cfg, &current, uid, &prompt, language, None)
+            regenerate_unit_in_section(client, cfg, &current, uid, &prompt, language, cancel)
                 .await
                 .map_err(|e| e.to_string())?;
     }

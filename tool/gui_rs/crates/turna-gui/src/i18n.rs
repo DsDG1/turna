@@ -92,7 +92,6 @@ pub fn field_display_label(runtime_type: &str, field: &str) -> String {
 }
 
 /// Map a nested content layer key to its teacher-facing Chinese display label.
-#[allow(dead_code)]
 pub fn layer_label(layer: &str) -> &'static str {
     match layer {
         "section" => "章节",
@@ -111,7 +110,6 @@ pub fn layer_label(layer: &str) -> &'static str {
 }
 
 /// Map a CEFR level to its Chinese teacher label.
-#[allow(dead_code)]
 pub fn level_label(level: &str) -> &'static str {
     match level.trim() {
         "A1" => "入门 (A1)",
@@ -125,7 +123,6 @@ pub fn level_label(level: &str) -> &'static str {
 }
 
 /// Whether a field should be hidden from simplified teacher authoring views.
-#[allow(dead_code)]
 pub fn is_teacher_hidden_field(field: &str) -> bool {
     matches!(
         field,
