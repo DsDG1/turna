@@ -7,6 +7,7 @@
 //!
 //! Mirrors `tool/gui/src/dialogs/generate_audio_dialog.py` & `audio_controller.py`.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 
@@ -14,8 +15,8 @@ use egui::{ComboBox, RichText, ScrollArea, TextEdit};
 use tokio::runtime::Runtime;
 use turna_course_core::{CourseStore, NativeCourseValidator};
 use turna_media::{
-    collect_listening_tts_targets, synthesize_minimax_mp3, ListeningAudioTask, TtsRequestConfig,
-    SUPPORTED_MODELS, TTS_EMOTIONS, TTS_LANGUAGE_BOOSTS, TTS_NORMALIZATION_MODES,
+    collect_listening_tts_targets_with_root, synthesize_minimax_mp3, ListeningAudioTask,
+    TtsRequestConfig, SUPPORTED_MODELS, TTS_EMOTIONS, TTS_LANGUAGE_BOOSTS, TTS_NORMALIZATION_MODES,
     TTS_VOICE_CHOICES,
 };
 
@@ -81,6 +82,7 @@ impl AudioDialogState {
         if !settings.tts_group_id.trim().is_empty() && self.cfg.group_id.is_empty() {
             self.cfg.group_id = settings.tts_group_id.clone();
         }
+        self.only_missing = settings.tts_only_missing;
         self.prefs_loaded = true;
     }
 
@@ -92,17 +94,28 @@ impl AudioDialogState {
         settings.tts_speed = self.cfg.speed;
         settings.tts_normalization_mode = self.cfg.text_normalization_mode.clone();
         settings.tts_group_id = self.cfg.group_id.clone();
+        settings.tts_only_missing = self.only_missing;
         settings.save();
     }
 
-    pub fn scan(&mut self, store: &CourseStore) {
+    pub fn reset_for_course_switch(&mut self) {
+        self.tasks.clear();
+        self.scanned = false;
+        self.logs.clear();
+    }
+
+    pub fn scan(&mut self, store: &CourseStore, settings: &AppSettings) {
         if let Some(dir) = &store.course_dir {
-            self.tasks = collect_listening_tts_targets(&store.bundle, dir);
+            let custom_root = {
+                let s = settings.git_assets_repo_root.trim();
+                (!s.is_empty()).then(|| Path::new(s))
+            };
+            self.tasks = collect_listening_tts_targets_with_root(&store.bundle, dir, custom_root);
             self.scanned = true;
         }
     }
 
-    fn poll(&mut self, store: &CourseStore) {
+    fn poll(&mut self, store: &CourseStore, settings: &AppSettings) {
         let mut done = false;
         if let Some(rx) = &self.rx {
             while let Ok(ev) = rx.try_recv() {
@@ -125,7 +138,7 @@ impl AudioDialogState {
         }
         if done {
             self.rx = None;
-            self.scan(store);
+            self.scan(store, settings);
         }
     }
 }
@@ -137,7 +150,7 @@ pub fn show_audio_dialog(
     settings: &mut AppSettings,
     rt: &Runtime,
 ) {
-    state.poll(store);
+    state.poll(store, settings);
     if state.running {
         ctx.request_repaint();
     }
@@ -146,7 +159,7 @@ pub fn show_audio_dialog(
     }
     state.load_prefs(settings);
     if !state.scanned {
-        state.scan(store);
+        state.scan(store, settings);
     }
 
     let course_dir = store.course_dir.clone();
@@ -350,10 +363,12 @@ pub fn show_audio_dialog(
 
             ui.separator();
             ui.horizontal(|ui| {
-                ui.checkbox(&mut state.only_missing, "仅生成磁盘缺失的音频");
+                if ui.checkbox(&mut state.only_missing, "仅生成磁盘缺失的音频").changed() {
+                    state.save_prefs(settings);
+                }
                 ui.checkbox(&mut state.save_before_generate, "生成前先保存课程");
                 if ui.button("🔄 重新扫描").clicked() {
-                    state.scan(store);
+                    state.scan(store, settings);
                 }
                 let pending: Vec<ListeningAudioTask> = state
                     .tasks

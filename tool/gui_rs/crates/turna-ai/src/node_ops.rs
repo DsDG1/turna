@@ -1,22 +1,28 @@
-//! Single-node AI editing (Section / Unit / Lesson / Item), local draft regeneration,
-//! batch validation error grouping & fixing, streamed error diagnosis with op-log context
-//! & full path/secret redaction, and Quality Campaign prioritization.
+//! Single-node AI editing (Section / Unit / Lesson / Item with pedagogy injection & schema
+//! normalization), local draft regeneration with ID preservation and per-lesson validation,
+//! granular node-level batch validation grouping & hint-guided fixing, streamed error diagnosis
+//! with op-log context & full path/secret redaction, and Quality Campaign prioritization.
 //!
 //! Mirrors `backend/ai/{course_generate.py, section_ops.py, resource_fix.py}`,
-//! `backend/{ai_fixer.py, ai_fix_batch.py, quality_campaign.py}`, and `dialogs/ai_error_analyzer.py`.
+//! `backend/{ai_fixer.py, ai_fix_batch.py, error_mapper.py, quality_campaign.py}`, and
+//! `dialogs/ai_error_analyzer.py`.
 
-use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use turna_course_core::{CourseBundle, Lesson, Problem, Section, Unit};
+use turna_course_core::{
+    normalize_item, pedagogy_prompt_block, CourseBundle, Lesson, Problem, Section, Unit,
+};
 
 use crate::client::AiClient;
 use crate::config::{AiConfig, AiError, ChatMessage};
-use crate::pipeline::{score_section_quality, section_json_schema};
+use crate::pipeline::{score_section_quality, section_json_schema, validate_section_with_native};
 
-/// Edit an existing Section with natural language while strictly preserving its immutable `id`.
+/// Edit an existing Section with natural language while strictly preserving its immutable `id`
+/// and injecting canonical Turna pedagogy constraints.
 pub async fn ai_edit_section(
     client: &AiClient,
     cfg: &AiConfig,
@@ -26,11 +32,13 @@ pub async fn ai_edit_section(
     cancel: Option<&AtomicBool>,
 ) -> Result<Section, AiError> {
     let schema = section_json_schema();
+    let level = section.level.as_deref().unwrap_or("A1");
+    let pedagogy = pedagogy_prompt_block(level, language, "mixed");
     let sys = format!(
-        "你是 Turna 课程局部精修专家（目标语言：{language}）。\
+        "你是 Turna 课程局部精修专家（目标语言：{language}，CEFR：{level}）。\
          请按用户指令修改给定的 Section JSON，并严格遵守：\
-         1. 必须原样保留原有 section.id 及未删除的 unit.id / lesson.id；\
-         2. 仅输出合法完整的 Section JSON 对象，不要附加任何解释。"
+         1. 必须原样保留原有 section.id 及未删除的 unit.id / lesson.id / 资源 id；\
+         2. 仅输出合法完整的 Section JSON 对象，不要附加任何解释。\n\n{pedagogy}"
     );
     let user = format!(
         "【修改指令】：{instruction}\n\n【原 Section JSON】：\n{}",
@@ -50,8 +58,8 @@ pub async fn ai_edit_section(
     Ok(parsed)
 }
 
-/// Edit or regenerate a single Unit in-place while strictly preserving its immutable `id`
-/// and leaving sibling Units untouched.
+/// Edit or regenerate a single Unit in-place while strictly preserving its immutable `id`,
+/// sibling Units, and injecting canonical Turna pedagogy constraints.
 pub async fn ai_edit_unit(
     client: &AiClient,
     cfg: &AiConfig,
@@ -60,11 +68,12 @@ pub async fn ai_edit_unit(
     language: &str,
     cancel: Option<&AtomicBool>,
 ) -> Result<Unit, AiError> {
+    let pedagogy = pedagogy_prompt_block("A1", language, "mixed");
     let sys = format!(
         "你是 Turna 单元教研编辑专家（目标语言：{language}）。\
          请按用户指令修改或重生成给定 Unit JSON：\
          1. 严格保留 unit.id = \"{}\" 与既有课时的 id；\
-         2. 仅输出合法完整的 Unit JSON 对象，不要附加任何解释。",
+         2. 仅输出合法完整的 Unit JSON 对象，不要附加任何解释。\n\n{pedagogy}",
         unit.id
     );
     let user = format!(
@@ -82,10 +91,17 @@ pub async fn ai_edit_unit(
     let mut parsed: Unit =
         serde_json::from_value(val).map_err(|e| AiError::Json(e.to_string()))?;
     parsed.id = unit.id.clone();
+    // Preserve existing lesson IDs in positional order when the model accidentally mutates them
+    for (orig, edited) in unit.lessons.iter().zip(parsed.lessons.iter_mut()) {
+        if !orig.id.trim().is_empty() {
+            edited.id = orig.id.clone();
+        }
+    }
     Ok(parsed)
 }
 
-/// Edit or regenerate a single Lesson in-place while preserving its immutable `id`.
+/// Edit or regenerate a single Lesson in-place while preserving its immutable `id`
+/// and injecting canonical Turna pedagogy constraints for its template.
 pub async fn ai_edit_lesson(
     client: &AiClient,
     cfg: &AiConfig,
@@ -94,11 +110,13 @@ pub async fn ai_edit_lesson(
     language: &str,
     cancel: Option<&AtomicBool>,
 ) -> Result<Lesson, AiError> {
+    let tpl = lesson.template.as_deref().unwrap_or("intro");
+    let pedagogy = pedagogy_prompt_block("A1", language, tpl);
     let sys = format!(
-        "你是 Turna 单课教研编辑专家（目标语言：{language}）。\
+        "你是 Turna 单课教研编辑专家（目标语言：{language}，课型模板：{tpl}）。\
          请按用户指令修改或重生成给定 Lesson JSON：\
-         1. 严格保留 lesson.id = \"{}\"；\
-         2. 仅输出合法完整的 Lesson JSON 对象。",
+         1. 严格保留 lesson.id = \"{}\" 与 template = \"{tpl}\"；\
+         2. 仅输出合法完整的 Lesson JSON 对象。\n\n{pedagogy}",
         lesson.id
     );
     let user = format!(
@@ -116,6 +134,14 @@ pub async fn ai_edit_lesson(
     let mut parsed: Lesson =
         serde_json::from_value(val).map_err(|e| AiError::Json(e.to_string()))?;
     parsed.id = lesson.id.clone();
+    if parsed
+        .template
+        .as_deref()
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true)
+    {
+        parsed.template = lesson.template.clone();
+    }
     Ok(parsed)
 }
 
@@ -151,7 +177,9 @@ pub async fn regenerate_lesson_in_section(
     Ok(updated)
 }
 
-/// Regenerate a single Unit inside a Section draft, returning the updated Section.
+/// Regenerate every Lesson inside a target Unit in-place, preserving every existing lesson ID,
+/// validating each regenerated lesson with `NativeCourseValidator` (retrying once on validation
+/// errors), and leaving sibling Units untouched (mirrors `section_ops.py:regenerate_unit_in_section`).
 pub async fn regenerate_unit_in_section(
     client: &AiClient,
     cfg: &AiConfig,
@@ -166,15 +194,78 @@ pub async fn regenerate_unit_in_section(
         .iter()
         .find(|u| u.id == unit_id)
         .ok_or_else(|| AiError::Json(format!("未找到目标单元 {unit_id}")))?;
-    let new_unit = ai_edit_unit(client, cfg, target_unit, instruction, language, cancel).await?;
-    let mut updated = section.clone();
-    if let Some(u) = updated.units.iter_mut().find(|u| u.id == unit_id) {
-        *u = new_unit;
+
+    if target_unit.lessons.is_empty() {
+        let new_unit = ai_edit_unit(client, cfg, target_unit, instruction, language, cancel).await?;
+        let mut updated = section.clone();
+        if let Some(u) = updated.units.iter_mut().find(|u| u.id == unit_id) {
+            *u = new_unit;
+        }
+        return Ok(updated);
     }
+
+    let mut updated = section.clone();
+    let lesson_ids: Vec<String> = target_unit.lessons.iter().map(|l| l.id.clone()).collect();
+
+    for lid in lesson_ids {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(AiError::Cancelled);
+        }
+        let orig_lesson = updated
+            .units
+            .iter()
+            .find(|u| u.id == unit_id)
+            .and_then(|u| u.lessons.iter().find(|l| l.id == lid))
+            .cloned()
+            .ok_or_else(|| AiError::Json(format!("未找到目标课时 {unit_id}/{lid}")))?;
+
+        let mut candidate =
+            ai_edit_lesson(client, cfg, &orig_lesson, instruction, language, cancel).await?;
+        candidate.id = orig_lesson.id.clone();
+
+        // Validate regenerated lesson inside a probe copy of the section; retry once on error.
+        let mut probe_sec = updated.clone();
+        if let Some(l) = probe_sec
+            .units
+            .iter_mut()
+            .find(|u| u.id == unit_id)
+            .and_then(|u| u.lessons.iter_mut().find(|l| l.id == lid))
+        {
+            *l = candidate.clone();
+        }
+        let lesson_errs: Vec<String> = validate_section_with_native(&probe_sec, language)
+            .into_iter()
+            .filter(|e| e.contains(&lid))
+            .collect();
+        if !lesson_errs.is_empty() {
+            let retry_instr = format!(
+                "{instruction}\n\n上次生成的课时未通过结构校验，请逐项修复并严格保留 id=\"{lid}\"：\n- {}",
+                lesson_errs.join("\n- ")
+            );
+            if let Ok(mut fixed) =
+                ai_edit_lesson(client, cfg, &candidate, &retry_instr, language, cancel).await
+            {
+                fixed.id = orig_lesson.id.clone();
+                candidate = fixed;
+            }
+        }
+
+        if let Some(l) = updated
+            .units
+            .iter_mut()
+            .find(|u| u.id == unit_id)
+            .and_then(|u| u.lessons.iter_mut().find(|l| l.id == lid))
+        {
+            *l = candidate;
+        }
+    }
+
     Ok(updated)
 }
 
-/// Rewrite a single interaction item JSON (used by Teacher Item AI Chip & Experience OS).
+/// Rewrite a single interaction item JSON (used by Teacher Item AI Chip & Experience OS),
+/// injecting pedagogy constraints, preserving immutable `id` & `runtimeType`, and running
+/// `turna_course_core::normalize_item` on the result (mirrors `section_ops.py:request_item_transform`).
 pub async fn ai_rewrite_item(
     client: &AiClient,
     cfg: &AiConfig,
@@ -183,56 +274,218 @@ pub async fn ai_rewrite_item(
     language: &str,
     cancel: Option<&AtomicBool>,
 ) -> Result<Value, AiError> {
+    let orig_id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let orig_rt = item
+        .get("runtimeType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let pedagogy = pedagogy_prompt_block("A1", language, "practice");
     let sys = format!(
         "你是 Turna 单题改写专家（目标语言：{language}）。\
-         按指令改写以下单个互动题 JSON，保留合法的 runtimeType 与字段结构，仅输出一个 JSON 对象。"
+         按指令改写以下单个互动题 JSON，严格保留原有 id 与 runtimeType 及合法字段结构，仅输出一个 JSON 对象。\n\n{pedagogy}"
     );
     let user = format!(
         "【改写指令】：{instruction}\n\n【原题 JSON】：\n{}",
         serde_json::to_string_pretty(item).unwrap_or_default()
     );
-    client
+    let mut parsed = client
         .chat_json(
             cfg,
             &[ChatMessage::system(sys), ChatMessage::user(user)],
             None,
             cancel,
         )
-        .await
+        .await?;
+
+    if let Some(obj) = parsed.as_object_mut() {
+        if let Some(id) = orig_id {
+            obj.insert("id".to_string(), Value::String(id));
+        }
+        if let Some(rt) = orig_rt {
+            obj.insert("runtimeType".to_string(), Value::String(rt));
+        }
+    }
+    normalize_item(&mut parsed);
+    Ok(parsed)
+}
+
+/// Granular problem grouping entry matching `backend/ai_fix_batch.py` + `error_mapper.py`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeProblemGroup {
+    /// `"lesson"` | `"unit"` | `"section"` | `"global"`
+    pub kind: String,
+    pub section_id: String,
+    pub unit_id: String,
+    pub lesson_id: String,
+    pub node_id: String,
+    pub problems: Vec<Problem>,
+}
+
+/// Group validation/lint problems by most-specific course node `(kind, section_id, unit_id, lesson_id)`
+/// in first-seen order (mirrors `backend/ai_fix_batch.py:group_problems_for_fix`).
+pub fn group_problems_by_node(
+    bundle: &CourseBundle,
+    problems: &[Problem],
+) -> Vec<NodeProblemGroup> {
+    let path_re = Regex::new(
+        r"section:(?P<section>[^\s/]+)(?:/unit:(?P<unit>[^\s/]+))?(?:/lesson:(?P<lesson>[^\s/]+))?",
+    )
+    .ok();
+
+    let mut order: Vec<(String, String, String, String)> = Vec::new();
+    let mut buckets: HashMap<(String, String, String, String), Vec<Problem>> = HashMap::new();
+
+    for p in problems {
+        let key = resolve_problem_node_key(bundle, p, path_re.as_ref());
+        if !buckets.contains_key(&key) {
+            order.push(key.clone());
+        }
+        buckets.entry(key).or_default().push(p.clone());
+    }
+
+    order
+        .into_iter()
+        .filter_map(|key| {
+            let probs = buckets.remove(&key)?;
+            let (kind, section_id, unit_id, lesson_id) = key;
+            let node_id = match kind.as_str() {
+                "lesson" => lesson_id.clone(),
+                "unit" => unit_id.clone(),
+                "section" => section_id.clone(),
+                _ => "_global".to_string(),
+            };
+            Some(NodeProblemGroup {
+                kind,
+                section_id,
+                unit_id,
+                lesson_id,
+                node_id,
+                problems: probs,
+            })
+        })
+        .collect()
+}
+
+fn resolve_problem_node_key(
+    bundle: &CourseBundle,
+    p: &Problem,
+    path_re: Option<&Regex>,
+) -> (String, String, String, String) {
+    // 1. Structured CLI/validator path (`section:s1/unit:u1/lesson:l1`)
+    if let Some(re) = path_re {
+        if let Some(cap) = re.captures(&p.path) {
+            let sid = cap
+                .name("section")
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default();
+            let uid = cap
+                .name("unit")
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default();
+            let lid = cap
+                .name("lesson")
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default();
+            if !lid.is_empty() {
+                return ("lesson".to_string(), sid, uid, lid);
+            }
+            if !uid.is_empty() {
+                return ("unit".to_string(), sid, uid, String::new());
+            }
+            if !sid.is_empty() {
+                return ("section".to_string(), sid, String::new(), String::new());
+            }
+        }
+    }
+
+    // 2. Tree match against bundle IDs (most specific first: lesson -> unit -> section)
+    for sec in &bundle.sections {
+        for u in &sec.units {
+            for l in &u.lessons {
+                if !l.id.is_empty() && (p.path.contains(&l.id) || p.message.contains(&l.id)) {
+                    return (
+                        "lesson".to_string(),
+                        sec.id.clone(),
+                        u.id.clone(),
+                        l.id.clone(),
+                    );
+                }
+            }
+            if !u.id.is_empty() && (p.path.contains(&u.id) || p.message.contains(&u.id)) {
+                return (
+                    "unit".to_string(),
+                    sec.id.clone(),
+                    u.id.clone(),
+                    String::new(),
+                );
+            }
+        }
+        let file_marker = format!("sections/{}.json", sec.id);
+        if !sec.id.is_empty()
+            && (p.path.contains(&file_marker)
+                || p.path.contains(&sec.id)
+                || p.message.contains(&sec.id))
+        {
+            return (
+                "section".to_string(),
+                sec.id.clone(),
+                String::new(),
+                String::new(),
+            );
+        }
+    }
+
+    (
+        "global".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+    )
 }
 
 /// Group validation/lint problems by section ID (or `"_global"` for cross-section/resource files)
-/// so batch AI fixing dispatches cleanly per section (mirrors `ai_fix_batch.py`).
+/// so legacy callers continue working seamlessly.
 pub fn group_problems_for_fix(
     bundle: &CourseBundle,
     problems: &[Problem],
 ) -> BTreeMap<String, Vec<Problem>> {
     let mut groups: BTreeMap<String, Vec<Problem>> = BTreeMap::new();
-    for p in problems {
-        let mut matched_sid: Option<String> = None;
-        for sec in &bundle.sections {
-            let file_marker = format!("sections/{}.json", sec.id);
-            if p.path.contains(&file_marker)
-                || p.path.contains(&sec.id)
-                || p.message.contains(&sec.id)
-            {
-                matched_sid = Some(sec.id.clone());
-                break;
-            }
-            for u in &sec.units {
-                if p.path.contains(&u.id) || u.lessons.iter().any(|l| p.path.contains(&l.id)) {
-                    matched_sid = Some(sec.id.clone());
-                    break;
-                }
-            }
-            if matched_sid.is_some() {
-                break;
-            }
-        }
-        let key = matched_sid.unwrap_or_else(|| "_global".to_string());
-        groups.entry(key).or_default().push(p.clone());
+    for ng in group_problems_by_node(bundle, problems) {
+        let key = if ng.section_id.is_empty() {
+            "_global".to_string()
+        } else {
+            ng.section_id
+        };
+        groups.entry(key).or_default().extend(ng.problems);
     }
     groups
+}
+
+/// Build the correction instruction block for validation/lint problems with an optional
+/// high-priority custom user hint (mirrors `backend/ai_fixer.py:build_correction_prompt`).
+pub fn build_problem_fix_instruction(problems: &[Problem], user_hint: Option<&str>) -> String {
+    let prob_lines: Vec<String> = problems
+        .iter()
+        .map(|p| format!("- [{}] {}", p.path, p.message))
+        .collect();
+    let mut instr = format!(
+        "请修复以下校验/规范错误，确保修复后完全符合 Turna Schema（严禁修改已有 ID）：\n{}",
+        prob_lines.join("\n")
+    );
+    if let Some(hint) = user_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        instr.push_str(&format!(
+            "\n\n## 额外用户指引 (优先级高)\n用户提供了以下修正指导/线索，请务必遵守并结合修正：\n- {hint}"
+        ));
+    }
+    instr
 }
 
 /// Fix validation/lint problems for a target Section using AI (mirrors `ai_fixer.py` + `ai_fix_batch.py`).
@@ -244,15 +497,40 @@ pub async fn ai_fix_section_problems(
     language: &str,
     cancel: Option<&AtomicBool>,
 ) -> Result<Section, AiError> {
-    let prob_lines: Vec<String> = problems
-        .iter()
-        .map(|p| format!("- [{}] {}", p.path, p.message))
-        .collect();
-    let instr = format!(
-        "请修复以下校验/规范错误，确保修复后完全符合 Turna Schema（严禁修改已有 ID）：\n{}",
-        prob_lines.join("\n")
-    );
-    ai_edit_section(client, cfg, section, &instr, language, cancel).await
+    ai_fix_node_problems_with_hint(
+        client, cfg, section, None, None, problems, None, language, cancel,
+    )
+    .await
+}
+
+/// Fix validation/lint problems for a specific node (`lesson`, `unit`, or whole `section`)
+/// with an optional high-priority custom user fix hint.
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_fix_node_problems_with_hint(
+    client: &AiClient,
+    cfg: &AiConfig,
+    section: &Section,
+    unit_id: Option<&str>,
+    lesson_id: Option<&str>,
+    problems: &[Problem],
+    user_hint: Option<&str>,
+    language: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<Section, AiError> {
+    let instr = build_problem_fix_instruction(problems, user_hint);
+    match (
+        unit_id.map(str::trim).filter(|s| !s.is_empty()),
+        lesson_id.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(uid), Some(lid)) => {
+            regenerate_lesson_in_section(client, cfg, section, uid, lid, &instr, language, cancel)
+                .await
+        }
+        (Some(uid), None) => {
+            regenerate_unit_in_section(client, cfg, section, uid, &instr, language, cancel).await
+        }
+        _ => ai_edit_section(client, cfg, section, &instr, language, cancel).await,
+    }
 }
 
 /// Redact local filesystem paths (both backslash and forward-slash Windows/Unix paths)
@@ -296,7 +574,10 @@ where
             .rev()
             .map(|l| redact_local_paths(l))
             .collect();
-        format!("\n最近操作日志（已脱敏，最多 80 条）：\n```\n{}\n```", tail.join("\n"))
+        format!(
+            "\n最近操作日志（已脱敏，最多 80 条）：\n```\n{}\n```",
+            tail.join("\n")
+        )
     };
     let prompt = format!(
         "你是 Turna 课程编辑器技术诊断助手。请用简洁中文分析以下报错的根因并给出 2-3 条可立即执行的修复建议：\n\

@@ -4,20 +4,23 @@ pub mod memo;
 pub mod repo;
 
 pub use credentials::{
-    build_http_extraheader_config, delete_https_token, load_https_token, normalize_http_origin,
-    redact_secrets, store_https_token,
+    build_http_extraheader_config, build_http_extraheader_config_with_lan, delete_https_token,
+    extract_http_hostname, is_lan_http_url, is_private_lan_host, keyring_backend_status,
+    keyring_lookup_candidates, load_https_token, normalize_http_origin, redact_secrets,
+    resolve_token_with_reader, store_https_token, KEYRING_SERVICE, LEGACY_PYTHON_KEYRING_SERVICE,
 };
 pub use lan_http::{
     get_local_ips, start_lan_share, verify_lan_auth_headers, LanShareConfig, LanShareHandle,
 };
 pub use memo::{
-    add_memo, current_system_username, delete_memo_and_sync, delete_memo_authorized,
-    edit_memo_and_sync, edit_memo_authorized, load_memos, post_memo_and_sync, save_memos,
-    MemoEntry, MEMO_FILENAME,
+    add_memo, build_memo_threads, current_system_username, delete_memo_and_sync,
+    delete_memo_authorized, edit_memo_and_sync, edit_memo_authorized, load_memos,
+    post_memo_and_sync, save_memos, MemoEntry, MemoThreadNode, MEMO_FILENAME,
 };
 pub use repo::{
-    load_saved_remotes, redact_url_secrets, save_saved_remotes, CommitInfo, ConflictStrategy,
-    GitError, GitExecConfig, GitRepo, SavedRemote,
+    copy_to_assets_checked, load_saved_remotes, merge_resources_only_into_bundle,
+    redact_url_secrets, save_saved_remotes, sync_resources_tables_only, CommitInfo,
+    ConflictStrategy, GitError, GitExecConfig, GitRepo, SavedRemote,
 };
 
 #[cfg(test)]

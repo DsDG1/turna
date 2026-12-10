@@ -278,6 +278,7 @@ pub fn empty_reading_passage() -> Value {
         "linkedWordIds": [],
         "linkedExpressionIds": [],
         "wordFormMap": {},
+        "imageAsset": "",
         "imageAlt": ""
     })
 }
@@ -288,8 +289,8 @@ pub fn empty_dialogue_scene() -> Value {
         "id": CourseBundle::next_short_id("scene"),
         "title": "",
         "characters": [
-            { "id": "speaker-1", "name": "Ayşe" },
-            { "id": "learner", "name": "你" }
+            { "id": "speaker-1", "name": "Ayşe", "imageAsset": "" },
+            { "id": "learner", "name": "你", "imageAsset": "" }
         ],
         "turns": []
     })
@@ -509,10 +510,124 @@ pub fn switch_template(lesson: &mut Lesson, new_template: TemplateType) {
     if let Some(gp) = linked_gp {
         content.insert("linkedGrammarPointIds".to_string(), gp);
     }
+    // Preserve `reviewPolicy` (for review/mastery/legacy) and any unknown/custom keys
+    // inside `lesson.content` rather than silently stripping user-authored metadata.
+    const STRUCTURAL_KEYS: &[&str] = &[
+        "pages",
+        "subLessons",
+        "stages",
+        "listeningPhases",
+        "readingPassage",
+        "dialogueScene",
+        "linkedGrammarPointIds",
+    ];
+    for (k, v) in &lesson.content {
+        if !STRUCTURAL_KEYS.contains(&k.as_str()) && !content.contains_key(k) {
+            if k == "reviewPolicy"
+                && !matches!(
+                    new_template,
+                    TemplateType::Review | TemplateType::Mastery | TemplateType::Legacy
+                )
+            {
+                continue;
+            }
+            content.insert(k.clone(), v.clone());
+        }
+    }
 
     lesson.template = Some(new_template.as_str().to_string());
     lesson.lesson_type = Some(new_template.default_lesson_type().to_string());
     lesson.content = content;
+}
+
+/// Normalize an interaction JSON object in place: ensure valid `id`, fill missing required
+/// fields from `InteractionType::default_item_json()`, and strip legacy `correctAnswer` alias
+/// when `answer` / `expected` is missing. Mirrors `lesson_content.py:normalize_item`.
+pub fn normalize_item(item: &mut Value) {
+    let Some(obj) = item.as_object_mut() else {
+        return;
+    };
+    let rt_str = obj
+        .get("runtimeType")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let Some(it) = InteractionType::from_str_opt(&rt_str) else {
+        return;
+    };
+    // Migrate legacy `correctAnswer` into `answer` / `expected` if needed.
+    if let Some(legacy_ans) = obj.remove("correctAnswer") {
+        let target_key = match it {
+            InteractionType::TranslateSentence | InteractionType::TypeTheWord | InteractionType::Dictation => "expected",
+            InteractionType::ImageRecall => "answerText",
+            InteractionType::ReadingShortAnswer => "expectedAnswer",
+            _ => "answer",
+        };
+        if !obj.contains_key(target_key) {
+            obj.insert(target_key.to_string(), legacy_ans);
+        }
+    }
+    let defaults = it.default_item_json();
+    if let Some(def_map) = defaults.as_object() {
+        for (k, v) in def_map {
+            let missing_or_empty_id = k == "id"
+                && obj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(true);
+            if missing_or_empty_id || !obj.contains_key(k) {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    // Keep MultiSelect min/max bounds coherent.
+    if it == InteractionType::MultiSelect {
+        let opt_len = obj
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|a| a.len())
+            .unwrap_or(0)
+            .max(1);
+        let min_s = obj
+            .get("minSelections")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .clamp(1, opt_len as u64);
+        let max_s = obj
+            .get("maxSelections")
+            .and_then(Value::as_u64)
+            .unwrap_or(opt_len as u64)
+            .clamp(min_s, opt_len as u64);
+        obj.insert("minSelections".to_string(), json!(min_s));
+        obj.insert("maxSelections".to_string(), json!(max_s));
+    }
+}
+
+/// Convert arbitrary (including Turkish diacritics) text into a clean ASCII slug.
+pub fn slugify(text: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in text.chars() {
+        let mapped = match ch {
+            'ç' | 'Ç' => Some('c'),
+            'ğ' | 'Ğ' => Some('g'),
+            'ı' | 'İ' | 'i' | 'I' => Some('i'),
+            'ö' | 'Ö' => Some('o'),
+            'ş' | 'Ş' => Some('s'),
+            'ü' | 'Ü' => Some('u'),
+            c if c.is_ascii_alphanumeric() => Some(c.to_ascii_lowercase()),
+            _ => None,
+        };
+        if let Some(c) = mapped {
+            out.push(c);
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

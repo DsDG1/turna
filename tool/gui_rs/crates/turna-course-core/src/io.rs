@@ -467,7 +467,9 @@ pub fn export_vocab_csv(vocab: &[VocabEntry], path: &Path) -> Result<(), CourseE
         "pos",
     ])
     .map_err(|e| CourseError::Csv(e.to_string()))?;
-    for v in vocab {
+    let mut sorted: Vec<&VocabEntry> = vocab.iter().collect();
+    sorted.sort_by(|a, b| a.id.cmp(&b.id));
+    for v in sorted {
         let audio = v
             .extra
             .get("audioAsset")

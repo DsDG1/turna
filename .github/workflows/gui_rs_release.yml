@@ -32,6 +32,9 @@ jobs:
         with:
           workspaces: tool/gui_rs
 
+      - name: Run Clippy lint gate
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Run full workspace tests
         run: cargo test --workspace
 

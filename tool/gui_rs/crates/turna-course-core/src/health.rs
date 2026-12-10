@@ -68,6 +68,78 @@ pub struct RepairStep {
     pub needs_confirm: bool,
 }
 
+/// Returns true if a health finding kind represents authoring completion progress
+/// (vs technical/pedagogical/resource issues), matching `course_health_service.py`.
+pub fn is_completion_finding(kind: &str) -> bool {
+    matches!(
+        kind,
+        "empty_lesson" | "section_planned" | "reading_empty" | "listening_empty_phase"
+    )
+}
+
+/// Human-readable action label for a repair step's `action_id`.
+pub fn action_title(action_id: &str) -> &'static str {
+    match action_id {
+        "lesson.fill_empty" => "AI 填充空课时",
+        "reading.passages_gen" => "AI 生成阅读短文",
+        "unit.spiral_vocab" => "AI 补充词汇螺旋复现",
+        "listening.fill_gaps" => "AI 补齐听力音频配置",
+        "listening.transcript_gap" => "AI 补齐听力文本",
+        "section.edit" => "AI 优化本章节",
+        "quality.campaign_worst_n" => "进入质量专项战役",
+        "resource.resolve_term_conflicts" => "打开词条冲突仲裁",
+        "resource.dedupe_suggest" => "打开资源库查重合并",
+        "validate.open_and_fix" => "打开校验面板并修复",
+        _ => "定位到节点",
+    }
+}
+
+/// Structured audit report separating completion findings from technical findings.
+#[derive(Debug, Clone)]
+pub struct HealthAuditSummary {
+    pub scanned_at: String,
+    pub findings: Vec<HealthFinding>,
+    pub completion_findings: Vec<HealthFinding>,
+    pub technical_findings: Vec<HealthFinding>,
+    pub steps: Vec<RepairStep>,
+    pub total_sections: usize,
+    pub completed_sections: usize,
+}
+
+pub fn audit_course_summary(
+    bundle: &CourseBundle,
+    max_findings: usize,
+    max_steps: usize,
+) -> HealthAuditSummary {
+    let findings = audit_course(bundle, max_findings);
+    let completion_findings: Vec<HealthFinding> = findings
+        .iter()
+        .filter(|f| is_completion_finding(&f.kind))
+        .cloned()
+        .collect();
+    let technical_findings: Vec<HealthFinding> = findings
+        .iter()
+        .filter(|f| !is_completion_finding(&f.kind))
+        .cloned()
+        .collect();
+    let steps = build_repair_plan(&findings, max_steps);
+    let total_sections = bundle.sections.len();
+    let completed_sections = bundle
+        .sections
+        .iter()
+        .filter(|s| !s.units.is_empty() && s.units.iter().any(|u| u.lessons.iter().any(|l| !l.is_empty())))
+        .count();
+    HealthAuditSummary {
+        scanned_at: chrono::Local::now().format("%H:%M:%S").to_string(),
+        findings,
+        completion_findings,
+        technical_findings,
+        steps,
+        total_sections,
+        completed_sections,
+    }
+}
+
 fn kind_label(kind: &str) -> &'static str {
     match kind {
         "empty_lesson" => "空课",
@@ -647,8 +719,13 @@ fn audit_section(
     }
 
     // Section-level low_quality check (`course_health.py:293-324`, threshold = 0.70)
+    // Skip sections where every lesson is empty (already reported by `empty_lesson`/`section_planned`).
+    let has_non_empty_lesson = section
+        .units
+        .iter()
+        .any(|u| u.lessons.iter().any(|l| !l.is_empty()));
     let q_score = compute_section_quality_mean(section, vocab);
-    if q_score < 0.70 {
+    if has_non_empty_lesson && q_score < 0.70 {
         let sname = if section.name.is_empty() {
             sid
         } else {

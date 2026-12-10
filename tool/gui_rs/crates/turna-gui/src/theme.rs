@@ -363,6 +363,13 @@ pub fn apply_theme_with_density(ctx: &Context, mode: ThemeMode, compact: bool) {
     ctx.set_style(style);
 }
 
+/// Apply user UI zoom factor (0.8..=1.5) cleanly on top of native OS HiDPI scaling.
+/// Uses `Context::set_zoom_factor` rather than `set_pixels_per_point` so OS DPI scaling is preserved.
+pub fn apply_ui_scale(ctx: &Context, ui_scale: f32) {
+    let clamped = ui_scale.clamp(0.8, 1.5);
+    ctx.set_zoom_factor(clamped);
+}
+
 /// Load a system CJK proportional font + dedicated monospace code font so Chinese UI copy,
 /// Turkish diacritics (`ı/İ/ş/ğ/ü/ç/ö`), and JSON code render crisply.
 pub fn install_cjk_fonts(ctx: &Context) {

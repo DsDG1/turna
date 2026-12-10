@@ -528,10 +528,18 @@ impl CourseStore {
             };
         }
 
-        // Best-effort backup before swapping (microsecond precision prevents same-second overwrite).
+        // Mandatory backup before swapping (microsecond precision prevents same-second overwrite).
+        // Mirrors `course_io.py:264`: abort swap if backup fails so existing disk state stays safe.
         let ts = Local::now().format("%Y%m%d-%H%M%S-%6f").to_string();
         let backup_dir = course_dir.join(".turna-backup").join(ts);
-        let _ = backup_json_files(&course_dir, &backup_dir, 20);
+        if let Err(e) = backup_json_files(&course_dir, &backup_dir, 20) {
+            return SaveResult {
+                ok: false,
+                errors: Vec::new(),
+                warnings: Vec::new(),
+                message: format!("创建保存前备份失败，已中止写盘: {e}"),
+            };
+        }
 
         if let Err(e) = replace_course_files_with(tmp_dir.path(), &course_dir) {
             let _ = repair_course_dir_from_snapshot(&self.saved_snapshot, &course_dir);

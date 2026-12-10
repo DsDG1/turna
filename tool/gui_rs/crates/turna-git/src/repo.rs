@@ -17,9 +17,14 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
-use turna_course_core::{write_json_atomic, CourseBundle};
+use turna_course_core::{
+    find_workspace_or_repo_root, write_json_atomic, CourseBundle, ExpressionEntry, GrammarPoint,
+    VocabEntry,
+};
 
-use crate::credentials::{build_http_extraheader_config, load_https_token, redact_secrets};
+use crate::credentials::{
+    build_http_extraheader_config_with_lan, is_lan_http_url, load_https_token, redact_secrets,
+};
 
 #[derive(Debug, Error)]
 pub enum GitError {
@@ -27,6 +32,8 @@ pub enum GitError {
     CommandFailed { cmd: String, stderr: String },
     #[error("Git 命令超时（>{timeout_secs}s）: {cmd}")]
     Timeout { cmd: String, timeout_secs: u64 },
+    #[error("目标目录已存在且非空：{target}（{file_count} 个文件）。请显式确认覆盖后再复制。")]
+    TargetExists { target: PathBuf, file_count: usize },
     #[error("参数无效: {0}")]
     InvalidInput(String),
     #[error("无法启动 git 可执行文件: {0}")]
@@ -120,13 +127,17 @@ fn run_git_command(
     let mut full_args: Vec<String> = Vec::new();
     let mut secret_values: Vec<String> = Vec::new();
 
-    // Inject HTTPS Bearer token from explicit config or OS Keyring when talking to an HTTP(S) remote
-    let resolved_token = cfg.https_token.clone().or_else(|| {
-        remote_url
-            .and_then(|u| load_https_token(u).ok().flatten())
-    });
+    // Inject HTTPS (or private LAN HTTP) Bearer token from explicit override or OS Keyring
+    let resolved_token = cfg
+        .https_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| remote_url.and_then(|u| load_https_token(u).ok().flatten()));
     if let (Some(url), Some(tok)) = (remote_url, resolved_token) {
-        if let Some(extra) = build_http_extraheader_config(url, &tok) {
+        let allow_http = is_lan_http_url(url);
+        if let Some(extra) = build_http_extraheader_config_with_lan(url, &tok, allow_http) {
             full_args.push("-c".to_string());
             full_args.push(extra);
             secret_values.push(tok);
@@ -220,6 +231,8 @@ fn run_git_command(
     }
 }
 
+pub type SyncedResources = (Vec<VocabEntry>, Vec<ExpressionEntry>, Vec<GrammarPoint>, String);
+
 impl GitRepo {
     pub fn new(dir: impl AsRef<Path>) -> Self {
         Self::with_config(dir, GitExecConfig::default())
@@ -250,18 +263,37 @@ impl GitRepo {
         c
     }
 
+    /// Return a cloned `GitRepo` with a one-shot HTTPS/LAN access token override so typing a token
+    /// in the UI works immediately before saving to the OS Keyring.
+    pub fn with_override_token(&self, override_token: Option<&str>) -> Self {
+        let mut cloned = self.clone();
+        if let Some(tok) = override_token.map(str::trim).filter(|s| !s.is_empty()) {
+            cloned.exec_cfg.https_token = Some(tok.to_string());
+        }
+        cloned
+    }
+
     pub fn run(&self, args: &[&str]) -> Result<String, GitError> {
         run_git_command(Some(&self.dir), &self.effective_cfg(), args, None)
     }
 
     pub fn run_network(&self, args: &[&str]) -> Result<String, GitError> {
+        self.run_network_with_token(args, None)
+    }
+
+    /// Execute a network git command with an optional one-shot token override
+    /// (takes precedence over OS Keyring without persisting to disk/keyring).
+    pub fn run_network_with_token(
+        &self,
+        args: &[&str],
+        override_token: Option<&str>,
+    ) -> Result<String, GitError> {
         let origin = self.remote_origin_url();
-        run_git_command(
-            Some(&self.dir),
-            &self.effective_cfg(),
-            args,
-            origin.as_deref(),
-        )
+        let mut cfg = self.effective_cfg();
+        if let Some(tok) = override_token.map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.https_token = Some(tok.to_string());
+        }
+        run_git_command(Some(&self.dir), &cfg, args, origin.as_deref())
     }
 
     pub fn remote_origin_url(&self) -> Option<String> {
@@ -272,6 +304,18 @@ impl GitRepo {
 
     pub fn clone_from(url: &str, target_dir: impl AsRef<Path>) -> Result<Self, GitError> {
         Self::clone_from_with_config(url, target_dir, GitExecConfig::default())
+    }
+
+    pub fn clone_from_with_token(
+        url: &str,
+        target_dir: impl AsRef<Path>,
+        mut cfg: GitExecConfig,
+        override_token: Option<&str>,
+    ) -> Result<Self, GitError> {
+        if let Some(tok) = override_token.map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.https_token = Some(tok.to_string());
+        }
+        Self::clone_from_with_config(url, target_dir, cfg)
     }
 
     pub fn clone_from_with_config(
@@ -366,8 +410,16 @@ impl GitRepo {
         self.run_network(&["pull", "--ff-only"])
     }
 
+    pub fn pull_ff_only_with_token(&self, override_token: Option<&str>) -> Result<String, GitError> {
+        self.run_network_with_token(&["pull", "--ff-only"], override_token)
+    }
+
     pub fn pull_rebase(&self) -> Result<String, GitError> {
         self.run_network(&["pull", "--rebase"])
+    }
+
+    pub fn pull_rebase_with_token(&self, override_token: Option<&str>) -> Result<String, GitError> {
+        self.run_network_with_token(&["pull", "--rebase"], override_token)
     }
 
     pub fn resolve_pull_conflict(&self, strategy: ConflictStrategy) -> Result<String, GitError> {
@@ -398,12 +450,20 @@ impl GitRepo {
     }
 
     pub fn commit_and_push(&self, message: &str) -> Result<String, GitError> {
+        self.commit_and_push_with_token(message, None)
+    }
+
+    pub fn commit_and_push_with_token(
+        &self,
+        message: &str,
+        override_token: Option<&str>,
+    ) -> Result<String, GitError> {
         let _ = self.run(&["add", "-A"])?;
         let status = self.status_short()?;
         if !status.is_empty() {
             let _ = self.run(&["commit", "-m", message])?;
         }
-        self.run_network(&["push"])
+        self.run_network_with_token(&["push"], override_token)
     }
 
     /// Stage, commit, and push ONLY `rel_path` without touching unrelated working-tree modifications.
@@ -457,6 +517,10 @@ impl GitRepo {
 
     pub fn fetch(&self) -> Result<String, GitError> {
         self.run_network(&["fetch", "--all", "--prune"])
+    }
+
+    pub fn fetch_with_token(&self, override_token: Option<&str>) -> Result<String, GitError> {
+        self.run_network_with_token(&["fetch", "--all", "--prune"], override_token)
     }
 
     /// List relative file paths inside the cloned repository (excluding `.git/`, backups, and editor scratch files).
@@ -527,33 +591,54 @@ impl GitRepo {
         Ok(copied)
     }
 
-    /// Non-destructively and atomically merge local course resources (vocab + expressions +
-    /// grammar_points) with the Git repository's resource JSONs, preserving file-level metadata
-    /// (`version`, `language`, extra fields) and failing cleanly on corrupt JSON.
-    pub fn sync_resources_with_course(
+    /// Copy this repository into `<assets_repo_root>/assets/courses/<lang_code>`, failing with
+    /// [`GitError::TargetExists`] when the target directory already exists and is non-empty and
+    /// `overwrite == false` (matching `git_library.py:705-744`).
+    pub fn copy_to_assets_checked(
         &self,
-        bundle: &mut CourseBundle,
+        assets_repo_root: Option<&Path>,
+        lang_code: &str,
+        overwrite: bool,
+    ) -> Result<PathBuf, GitError> {
+        copy_to_assets_checked(&self.dir, assets_repo_root, lang_code, overwrite)
+    }
+
+    /// Non-destructively and atomically merge local resource tables (`vocab`, `expressions`,
+    /// `grammar_points`) with this Git repository's resource JSONs WITHOUT requiring or mutating
+    /// any section/unit/lesson state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_resources_tables(
+        &self,
+        local_vocab: &[VocabEntry],
+        local_expressions: &[ExpressionEntry],
+        local_grammar: &[GrammarPoint],
         lang: &str,
-    ) -> Result<String, GitError> {
+        vocab_version: u32,
+        expressions_version: u32,
+        grammar_version: u32,
+    ) -> Result<SyncedResources, GitError> {
+        let mut merged_vocab = local_vocab.to_vec();
+        let mut merged_exprs = local_expressions.to_vec();
+        let mut merged_grammar = local_grammar.to_vec();
+
         // 1. vocab.json
         let vocab_path = self.dir.join("vocab.json");
-        let (mut vocab_wrapper, mut git_vocab) =
-            read_resource_wrapper::<turna_course_core::VocabEntry>(
-                &vocab_path,
-                "words",
-                lang,
-                bundle.vocab_version,
-            )?;
-        let mut local_v_ids: HashSet<String> = bundle.vocab.iter().map(|v| v.id.clone()).collect();
+        let (mut vocab_wrapper, mut git_vocab) = read_resource_wrapper::<VocabEntry>(
+            &vocab_path,
+            "words",
+            lang,
+            vocab_version,
+        )?;
+        let mut local_v_ids: HashSet<String> = merged_vocab.iter().map(|v| v.id.clone()).collect();
         let (mut v_loc, mut v_git) = (0usize, 0usize);
         for w in &git_vocab {
             if !w.id.is_empty() && local_v_ids.insert(w.id.clone()) {
-                bundle.vocab.push(w.clone());
+                merged_vocab.push(w.clone());
                 v_loc += 1;
             }
         }
         let mut git_v_ids: HashSet<String> = git_vocab.iter().map(|v| v.id.clone()).collect();
-        for w in &bundle.vocab {
+        for w in &merged_vocab {
             if !w.id.is_empty() && git_v_ids.insert(w.id.clone()) {
                 git_vocab.push(w.clone());
                 v_git += 1;
@@ -565,24 +650,22 @@ impl GitRepo {
 
         // 2. expressions.json
         let expr_path = self.dir.join("expressions.json");
-        let (mut expr_wrapper, mut git_exprs) =
-            read_resource_wrapper::<turna_course_core::ExpressionEntry>(
-                &expr_path,
-                "expressions",
-                lang,
-                bundle.expressions_version,
-            )?;
-        let mut local_e_ids: HashSet<String> =
-            bundle.expressions.iter().map(|e| e.id.clone()).collect();
+        let (mut expr_wrapper, mut git_exprs) = read_resource_wrapper::<ExpressionEntry>(
+            &expr_path,
+            "expressions",
+            lang,
+            expressions_version,
+        )?;
+        let mut local_e_ids: HashSet<String> = merged_exprs.iter().map(|e| e.id.clone()).collect();
         let (mut e_loc, mut e_git) = (0usize, 0usize);
         for e in &git_exprs {
             if !e.id.is_empty() && local_e_ids.insert(e.id.clone()) {
-                bundle.expressions.push(e.clone());
+                merged_exprs.push(e.clone());
                 e_loc += 1;
             }
         }
         let mut git_e_ids: HashSet<String> = git_exprs.iter().map(|e| e.id.clone()).collect();
-        for e in &bundle.expressions {
+        for e in &merged_exprs {
             if !e.id.is_empty() && git_e_ids.insert(e.id.clone()) {
                 git_exprs.push(e.clone());
                 e_git += 1;
@@ -594,24 +677,23 @@ impl GitRepo {
 
         // 3. grammar_points.json
         let gp_path = self.dir.join("grammar_points.json");
-        let (mut gp_wrapper, mut git_gps) =
-            read_resource_wrapper::<turna_course_core::GrammarPoint>(
-                &gp_path,
-                "grammarPoints",
-                lang,
-                bundle.grammar_version.unwrap_or(1),
-            )?;
+        let (mut gp_wrapper, mut git_gps) = read_resource_wrapper::<GrammarPoint>(
+            &gp_path,
+            "grammarPoints",
+            lang,
+            grammar_version,
+        )?;
         let mut local_g_ids: HashSet<String> =
-            bundle.grammar_points.iter().map(|g| g.id.clone()).collect();
+            merged_grammar.iter().map(|g| g.id.clone()).collect();
         let (mut g_loc, mut g_git) = (0usize, 0usize);
         for g in &git_gps {
             if !g.id.is_empty() && local_g_ids.insert(g.id.clone()) {
-                bundle.grammar_points.push(g.clone());
+                merged_grammar.push(g.clone());
                 g_loc += 1;
             }
         }
         let mut git_g_ids: HashSet<String> = git_gps.iter().map(|g| g.id.clone()).collect();
-        for g in &bundle.grammar_points {
+        for g in &merged_grammar {
             if !g.id.is_empty() && git_g_ids.insert(g.id.clone()) {
                 git_gps.push(g.clone());
                 g_git += 1;
@@ -621,10 +703,191 @@ impl GitRepo {
         write_json_atomic(&gp_path, &Value::Object(gp_wrapper))
             .map_err(|e| GitError::InvalidInput(format!("写入 grammar_points.json 失败: {e}")))?;
 
-        Ok(format!(
+        let msg = format!(
             "三表双向同步完成：vocab(+{v_loc}/+{v_git}) · expressions(+{e_loc}/+{e_git}) · grammar(+{g_loc}/+{g_git})"
-        ))
+        );
+        Ok((merged_vocab, merged_exprs, merged_grammar, msg))
     }
+
+    /// Non-destructively and atomically merge local course resources (vocab + expressions +
+    /// grammar_points) with the Git repository's resource JSONs, preserving file-level metadata
+    /// (`version`, `language`, extra fields) and failing cleanly on corrupt JSON.
+    pub fn sync_resources_with_course(
+        &self,
+        bundle: &mut CourseBundle,
+        lang: &str,
+    ) -> Result<String, GitError> {
+        let (vocab, exprs, grammar, msg) = self.sync_resources_tables(
+            &bundle.vocab,
+            &bundle.expressions,
+            &bundle.grammar_points,
+            lang,
+            bundle.vocab_version,
+            bundle.expressions_version,
+            bundle.grammar_version.unwrap_or(1),
+        )?;
+        bundle.vocab = vocab;
+        bundle.expressions = exprs;
+        bundle.grammar_points = grammar;
+        Ok(msg)
+    }
+}
+
+fn count_files_recursive(dir: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            count += count_files_recursive(&path);
+        } else if path.is_file() {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Copy a course repository into `<assets_repo_root>/assets/courses/<lang_code>`.
+///
+/// Honors an explicit `assets_repo_root` (e.g. from `settings.git_assets_repo_root`) or auto-detects
+/// the Flutter workspace root. If the destination directory already exists and is non-empty and
+/// `overwrite == false`, returns [`GitError::TargetExists`] listing the existing file count
+/// (matching `git_library.py:727-732`).
+pub fn copy_to_assets_checked(
+    repo_dir: &Path,
+    assets_repo_root: Option<&Path>,
+    lang_code: &str,
+    overwrite: bool,
+) -> Result<PathBuf, GitError> {
+    let code = lang_code.trim();
+    if code.is_empty() {
+        return Err(GitError::InvalidInput(
+            "缺少语言代码，无法确定 assets 目标目录。".to_string(),
+        ));
+    }
+    if !code
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(GitError::InvalidInput(format!(
+            "非法语言代码：{code:?}（只允许字母、数字、-、_）"
+        )));
+    }
+    if !repo_dir.join("index.json").is_file() {
+        return Err(GitError::InvalidInput(format!(
+            "源目录不是有效课程仓库（缺少 index.json）：{}",
+            repo_dir.display()
+        )));
+    }
+
+    let resolved_root = assets_repo_root
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| find_workspace_or_repo_root(repo_dir))
+        .ok_or_else(|| {
+            GitError::InvalidInput(
+                "未找到 Flutter 仓库根目录（缺少 assets/courses），请在设置中指定 assets_repo_root"
+                    .to_string(),
+            )
+        })?;
+    let assets_courses_dir = resolved_root.join("assets").join("courses");
+    let target = assets_courses_dir.join(code);
+
+    if target.is_dir() {
+        let is_nonempty = fs::read_dir(&target).is_ok_and(|mut rd| rd.next().is_some());
+        if is_nonempty && !overwrite {
+            let file_count = count_files_recursive(&target);
+            return Err(GitError::TargetExists { target, file_count });
+        }
+    }
+
+    let repo = GitRepo::new(repo_dir);
+    let _ = repo.copy_to_assets(&assets_courses_dir, code)?;
+    Ok(target)
+}
+
+/// Sync ONLY the three resource tables (`vocab.json`, `expressions.json`, `grammar_points.json`)
+/// between `local_dir` and `repo_dir`, writing merged tables to `repo_dir` and returning the merged
+/// vectors so the GUI can apply them onto the live `CourseBundle` without overwriting concurrent
+/// section/unit/lesson edits.
+pub fn sync_resources_tables_only(
+    local_dir: &Path,
+    repo_dir: &Path,
+) -> Result<SyncedResources, GitError> {
+    let lang = fs::read_to_string(local_dir.join("index.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("language").and_then(Value::as_str).map(ToString::to_string))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "tr".to_string());
+
+    let (v_wrap, local_vocab) =
+        read_resource_wrapper::<VocabEntry>(&local_dir.join("vocab.json"), "words", &lang, 1)?;
+    let (e_wrap, local_exprs) = read_resource_wrapper::<ExpressionEntry>(
+        &local_dir.join("expressions.json"),
+        "expressions",
+        &lang,
+        1,
+    )?;
+    let (g_wrap, local_grammar) = read_resource_wrapper::<GrammarPoint>(
+        &local_dir.join("grammar_points.json"),
+        "grammarPoints",
+        &lang,
+        1,
+    )?;
+
+    let v_ver = v_wrap.get("version").and_then(Value::as_u64).unwrap_or(1) as u32;
+    let e_ver = e_wrap.get("version").and_then(Value::as_u64).unwrap_or(1) as u32;
+    let g_ver = g_wrap.get("version").and_then(Value::as_u64).unwrap_or(1) as u32;
+
+    let repo = GitRepo::new(repo_dir);
+    repo.sync_resources_tables(
+        &local_vocab,
+        &local_exprs,
+        &local_grammar,
+        &lang,
+        v_ver,
+        e_ver,
+        g_ver,
+    )
+}
+
+/// Merge synced resource tables onto a live `CourseBundle` WITHOUT touching `bundle.sections` or
+/// `bundle.index` (and preserving any concurrent local additions to the three resource tables).
+/// Returns `(added_vocab, added_expressions, added_grammar)`.
+pub fn merge_resources_only_into_bundle(
+    bundle: &mut CourseBundle,
+    vocab: Vec<VocabEntry>,
+    expressions: Vec<ExpressionEntry>,
+    grammar_points: Vec<GrammarPoint>,
+) -> (usize, usize, usize) {
+    let mut v_ids: HashSet<String> = bundle.vocab.iter().map(|v| v.id.clone()).collect();
+    let mut v_added = 0usize;
+    for w in vocab {
+        if !w.id.is_empty() && v_ids.insert(w.id.clone()) {
+            bundle.vocab.push(w);
+            v_added += 1;
+        }
+    }
+    let mut e_ids: HashSet<String> = bundle.expressions.iter().map(|e| e.id.clone()).collect();
+    let mut e_added = 0usize;
+    for e in expressions {
+        if !e.id.is_empty() && e_ids.insert(e.id.clone()) {
+            bundle.expressions.push(e);
+            e_added += 1;
+        }
+    }
+    let mut g_ids: HashSet<String> = bundle.grammar_points.iter().map(|g| g.id.clone()).collect();
+    let mut g_added = 0usize;
+    for g in grammar_points {
+        if !g.id.is_empty() && g_ids.insert(g.id.clone()) {
+            bundle.grammar_points.push(g);
+            g_added += 1;
+        }
+    }
+    (v_added, e_added, g_added)
 }
 
 fn read_resource_wrapper<T: for<'de> Deserialize<'de>>(

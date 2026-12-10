@@ -16,15 +16,33 @@ use turna_course_core::{
 
 use crate::dialogs::pick_course_media_file;
 use crate::theme::{BRAND_TEAL, DANGER_RED, WARN_AMBER};
+use crate::views::editor::show_interaction_item_editor;
+
+struct BpResources<'a> {
+    course_dir: Option<&'a Path>,
+    vocab_opts: &'a [(String, String)],
+    expr_opts: &'a [(String, String)],
+    grammar_opts: &'a [(String, String)],
+}
 
 /// Render the visual blueprint for `lesson`.
 /// Returns `(mutated, optional_media_error_toast)`.
+#[allow(clippy::too_many_arguments)]
 pub fn show_lesson_blueprint(
     ui: &mut Ui,
     lesson: &mut Lesson,
     course_dir: Option<&Path>,
     add_item_type: &mut InteractionType,
+    vocab_opts: &[(String, String)],
+    expr_opts: &[(String, String)],
+    grammar_opts: &[(String, String)],
 ) -> (bool, Option<String>) {
+    let res = BpResources {
+        course_dir,
+        vocab_opts,
+        expr_opts,
+        grammar_opts,
+    };
     let tpl = lesson.template_type();
     ui.horizontal(|ui| {
         let [r, g, b] = tpl.badge_rgb();
@@ -32,7 +50,7 @@ pub fn show_lesson_blueprint(
             Color32::from_rgb(r, g, b),
             RichText::new(format!("{} 蓝图", tpl.label())).strong(),
         );
-        ui.weak("可视化编排阶段、段落、规范导览块、轮次与全 17 题型内联题项；完整表单字段见「高级编辑」。");
+        ui.weak("可视化编排阶段、段落、规范导览块、轮次与全 17 题型完整题卡编辑。");
     });
     ui.separator();
 
@@ -41,16 +59,16 @@ pub fn show_lesson_blueprint(
         .id_salt("blueprint_scroll")
         .show(ui, |ui| match tpl {
             TemplateType::Listening => {
-                show_listening_blueprint(ui, lesson, course_dir, add_item_type, &mut media_err)
+                show_listening_blueprint(ui, lesson, &res, add_item_type, &mut media_err)
             }
             TemplateType::Reading => {
-                show_reading_blueprint(ui, lesson, course_dir, add_item_type, &mut media_err)
+                show_reading_blueprint(ui, lesson, &res, add_item_type, &mut media_err)
             }
             TemplateType::Dialogue => {
-                show_dialogue_blueprint(ui, lesson, course_dir, add_item_type, &mut media_err)
+                show_dialogue_blueprint(ui, lesson, &res, add_item_type, &mut media_err)
             }
-            TemplateType::Guide => show_guide_blueprint(ui, lesson),
-            _ => show_stages_overview_blueprint(ui, lesson, add_item_type),
+            TemplateType::Guide => show_guide_blueprint(ui, lesson, &res),
+            _ => show_stages_overview_blueprint(ui, lesson, &res, add_item_type, &mut media_err),
         })
         .inner;
     (changed, media_err)
@@ -59,10 +77,11 @@ pub fn show_lesson_blueprint(
 fn show_listening_blueprint(
     ui: &mut Ui,
     lesson: &mut Lesson,
-    course_dir: Option<&Path>,
+    res: &BpResources<'_>,
     add_item_type: &mut InteractionType,
     media_err: &mut Option<String>,
 ) -> bool {
+    let course_dir = res.course_dir;
     let mut changed = false;
 
     ui.horizontal(|ui| {
@@ -164,6 +183,9 @@ fn show_listening_blueprint(
                             ] {
                                 if ui.selectable_label(cur_type == t, desc).clicked() {
                                     obj.insert("type".to_string(), Value::String(t.to_string()));
+                                    if t == "summary" {
+                                        obj.remove("items");
+                                    }
                                     changed = true;
                                 }
                             }
@@ -227,7 +249,17 @@ fn show_listening_blueprint(
                     changed = true;
                 }
 
-                if show_inline_items_editor(ui, obj, format!("lp_{idx}"), add_item_type) {
+                let active_type = obj.get("type").and_then(Value::as_str).unwrap_or("dialogue");
+                if active_type == "summary" {
+                    ui.weak("ℹ summary（全文回听总结）阶段按规范不含互动题目。");
+                } else if show_inline_items_editor(
+                    ui,
+                    obj,
+                    format!("lp_{idx}"),
+                    add_item_type,
+                    res,
+                    media_err,
+                ) {
                     changed = true;
                 }
             }
@@ -248,10 +280,11 @@ fn show_listening_blueprint(
 fn show_reading_blueprint(
     ui: &mut Ui,
     lesson: &mut Lesson,
-    course_dir: Option<&Path>,
+    res: &BpResources<'_>,
     add_item_type: &mut InteractionType,
     media_err: &mut Option<String>,
 ) -> bool {
+    let course_dir = res.course_dir;
     let mut changed = false;
 
     let passage = lesson
@@ -342,69 +375,96 @@ fn show_reading_blueprint(
                 }
             });
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("关联词 ID:");
-                let mut lw = obj
+                let mut linked_w: Vec<String> = obj
                     .get("linkedWordIds")
                     .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
                     .unwrap_or_default();
-                if ui
-                    .add(
-                        TextEdit::singleline(&mut lw)
-                            .hint_text("逗号分隔，如 w-merhaba, w-ev")
-                            .desired_width(220.0),
-                    )
-                    .changed()
-                {
-                    let vec: Vec<Value> = lw
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(|s| Value::String(s.to_string()))
-                        .collect();
-                    if vec.is_empty() {
+                let mut lw_changed = false;
+                let mut rm_w = None;
+                for (wi, wid) in linked_w.iter().enumerate() {
+                    let lbl = res
+                        .vocab_opts
+                        .iter()
+                        .find(|(id, _)| id == wid)
+                        .map(|(_, l)| l.as_str())
+                        .unwrap_or(wid.as_str());
+                    if ui.small_button(format!("{lbl} ×")).clicked() {
+                        rm_w = Some(wi);
+                    }
+                }
+                if let Some(i) = rm_w {
+                    linked_w.remove(i);
+                    lw_changed = true;
+                }
+                ComboBox::from_id_salt("reading_add_linked_word")
+                    .selected_text("+ 选关联词...")
+                    .width(180.0)
+                    .show_ui(ui, |ui| {
+                        for (id, lbl) in res.vocab_opts {
+                            if !linked_w.contains(id) && ui.selectable_label(false, lbl).clicked() {
+                                linked_w.push(id.clone());
+                                lw_changed = true;
+                            }
+                        }
+                    });
+                if lw_changed {
+                    if linked_w.is_empty() {
                         obj.remove("linkedWordIds");
                     } else {
-                        obj.insert("linkedWordIds".to_string(), Value::Array(vec));
+                        obj.insert(
+                            "linkedWordIds".to_string(),
+                            Value::Array(linked_w.into_iter().map(Value::String).collect()),
+                        );
                     }
                     changed = true;
                 }
 
+                ui.separator();
                 ui.label("关联表达 ID:");
-                let mut le = obj
+                let mut linked_e: Vec<String> = obj
                     .get("linkedExpressionIds")
                     .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
                     .unwrap_or_default();
-                if ui
-                    .add(
-                        TextEdit::singleline(&mut le)
-                            .hint_text("逗号分隔，如 exp-01")
-                            .desired_width(200.0),
-                    )
-                    .changed()
-                {
-                    let vec: Vec<Value> = le
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(|s| Value::String(s.to_string()))
-                        .collect();
-                    if vec.is_empty() {
+                let mut le_changed = false;
+                let mut rm_e = None;
+                for (ei, eid) in linked_e.iter().enumerate() {
+                    let lbl = res
+                        .expr_opts
+                        .iter()
+                        .find(|(id, _)| id == eid)
+                        .map(|(_, l)| l.as_str())
+                        .unwrap_or(eid.as_str());
+                    if ui.small_button(format!("{lbl} ×")).clicked() {
+                        rm_e = Some(ei);
+                    }
+                }
+                if let Some(i) = rm_e {
+                    linked_e.remove(i);
+                    le_changed = true;
+                }
+                ComboBox::from_id_salt("reading_add_linked_expr")
+                    .selected_text("+ 选关联表达...")
+                    .width(180.0)
+                    .show_ui(ui, |ui| {
+                        for (id, lbl) in res.expr_opts {
+                            if !linked_e.contains(id) && ui.selectable_label(false, lbl).clicked() {
+                                linked_e.push(id.clone());
+                                le_changed = true;
+                            }
+                        }
+                    });
+                if le_changed {
+                    if linked_e.is_empty() {
                         obj.remove("linkedExpressionIds");
                     } else {
-                        obj.insert("linkedExpressionIds".to_string(), Value::Array(vec));
+                        obj.insert(
+                            "linkedExpressionIds".to_string(),
+                            Value::Array(linked_e.into_iter().map(Value::String).collect()),
+                        );
                     }
                     changed = true;
                 }
@@ -431,8 +491,23 @@ fn show_reading_blueprint(
                             if ui.add(TextEdit::singleline(surf).desired_width(140.0)).changed() {
                                 map_changed = true;
                             }
-                            ui.label("→ 词条 ID:");
-                            if ui.add(TextEdit::singleline(wid).desired_width(140.0)).changed() {
+                            ui.label("→ 词条:");
+                            let prev_w = wid.clone();
+                            let w_lbl = res
+                                .vocab_opts
+                                .iter()
+                                .find(|(id, _)| id == wid)
+                                .map(|(_, l)| l.as_str())
+                                .unwrap_or(if wid.is_empty() { "(选择词条)" } else { wid.as_str() });
+                            ComboBox::from_id_salt(format!("wfm_word_{idx}"))
+                                .selected_text(w_lbl)
+                                .width(200.0)
+                                .show_ui(ui, |ui| {
+                                    for (id, lbl) in res.vocab_opts {
+                                        ui.selectable_value(wid, id.clone(), lbl);
+                                    }
+                                });
+                            if *wid != prev_w {
                                 map_changed = true;
                             }
                             if ui.small_button("删").clicked() {
@@ -445,7 +520,12 @@ fn show_reading_blueprint(
                         map_changed = true;
                     }
                     if ui.small_button("+ 新增词形映射").clicked() {
-                        pairs.push(("evde".to_string(), "w-ev".to_string()));
+                        let first_wid = res
+                            .vocab_opts
+                            .first()
+                            .map(|(id, _)| id.clone())
+                            .unwrap_or_else(|| "w-ev".to_string());
+                        pairs.push(("evde".to_string(), first_wid));
                         map_changed = true;
                     }
                     if map_changed {
@@ -526,7 +606,7 @@ fn show_reading_blueprint(
     }
 
     ui.add_space(8.0);
-    if show_stages_overview_blueprint(ui, lesson, add_item_type) {
+    if show_stages_overview_blueprint(ui, lesson, res, add_item_type, media_err) {
         changed = true;
     }
     changed
@@ -535,10 +615,11 @@ fn show_reading_blueprint(
 fn show_dialogue_blueprint(
     ui: &mut Ui,
     lesson: &mut Lesson,
-    course_dir: Option<&Path>,
+    res: &BpResources<'_>,
     add_item_type: &mut InteractionType,
     media_err: &mut Option<String>,
 ) -> bool {
+    let course_dir = res.course_dir;
     let mut changed = false;
 
     // Collect valid stage interaction IDs to detect dangling `interactionId` references
@@ -735,7 +816,21 @@ fn show_dialogue_blueprint(
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string();
-                            if ui.add(TextEdit::singleline(&mut spk).desired_width(80.0)).changed() {
+                            let prev_spk = spk.clone();
+                            if !char_ids.is_empty() {
+                                ComboBox::from_id_salt(format!("dlg_turn_spk_{idx}"))
+                                    .selected_text(if spk.is_empty() { "(角色)" } else { &spk })
+                                    .width(92.0)
+                                    .show_ui(ui, |ui| {
+                                        for cid in &char_ids {
+                                            ui.selectable_value(&mut spk, cid.clone(), cid);
+                                        }
+                                    });
+                                if spk != prev_spk {
+                                    to.insert("speakerId".to_string(), Value::String(spk.clone()));
+                                    changed = true;
+                                }
+                            } else if ui.add(TextEdit::singleline(&mut spk).desired_width(80.0)).changed() {
                                 to.insert("speakerId".to_string(), Value::String(spk.clone()));
                                 changed = true;
                             }
@@ -748,11 +843,19 @@ fn show_dialogue_blueprint(
                                 .map(str::to_string)
                             {
                                 let mut iid_edit = iid.clone();
-                                ui.colored_label(BRAND_TEAL, "互动题 ID:");
-                                if ui
-                                    .add(TextEdit::singleline(&mut iid_edit).desired_width(120.0))
-                                    .changed()
-                                {
+                                let prev_iid = iid_edit.clone();
+                                ui.colored_label(BRAND_TEAL, "关联互动题:");
+                                let mut sorted_ids: Vec<&String> = valid_item_ids.iter().collect();
+                                sorted_ids.sort();
+                                ComboBox::from_id_salt(format!("dlg_turn_iid_{idx}"))
+                                    .selected_text(&iid_edit)
+                                    .width(135.0)
+                                    .show_ui(ui, |ui| {
+                                        for cand in sorted_ids {
+                                            ui.selectable_value(&mut iid_edit, cand.clone(), cand);
+                                        }
+                                    });
+                                if iid_edit != prev_iid {
                                     to.insert("interactionId".to_string(), Value::String(iid_edit.clone()));
                                     changed = true;
                                 }
@@ -824,14 +927,14 @@ fn show_dialogue_blueprint(
     }
 
     ui.add_space(8.0);
-    if show_stages_overview_blueprint(ui, lesson, add_item_type) {
+    if show_stages_overview_blueprint(ui, lesson, res, add_item_type, media_err) {
         changed = true;
     }
 
     changed
 }
 
-fn show_guide_blueprint(ui: &mut Ui, lesson: &mut Lesson) -> bool {
+fn show_guide_blueprint(ui: &mut Ui, lesson: &mut Lesson, res: &BpResources<'_>) -> bool {
     let mut changed = false;
 
     ui.horizontal(|ui| {
@@ -971,7 +1074,7 @@ fn show_guide_blueprint(ui: &mut Ui, lesson: &mut Lesson) -> bool {
                 }
 
                 ui.add_space(4.0);
-                if show_guide_blocks_editor(ui, obj, idx) {
+                if show_guide_blocks_editor(ui, obj, idx, res) {
                     changed = true;
                 }
             });
@@ -994,6 +1097,7 @@ fn show_guide_blocks_editor(
     ui: &mut Ui,
     page_obj: &mut serde_json::Map<String, Value>,
     page_idx: usize,
+    res: &BpResources<'_>,
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -1163,18 +1267,54 @@ fn show_guide_blocks_editor(
                                         .and_then(Value::as_str)
                                         .unwrap_or("")
                                         .to_string();
-                                    if ui.add(TextEdit::singleline(&mut t).hint_text("text").desired_width(120.0)).changed() {
+                                    let mut speech = io
+                                        .get("speechText")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let mut wid = io
+                                        .get("wordId")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    if ui.add(TextEdit::singleline(&mut t).hint_text("词形").desired_width(100.0)).changed() {
                                         io.remove("term");
                                         io.insert("text".to_string(), Value::String(t));
                                         changed = true;
                                     }
-                                    if ui.add(TextEdit::singleline(&mut tr).hint_text("translation").desired_width(140.0)).changed() {
+                                    if ui.add(TextEdit::singleline(&mut tr).hint_text("翻译").desired_width(110.0)).changed() {
                                         io.remove("meaning");
                                         io.insert("translation".to_string(), Value::String(tr));
                                         changed = true;
                                     }
-                                    if ui.add(TextEdit::singleline(&mut n).hint_text("note").desired_width(130.0)).changed() {
+                                    if ui.add(TextEdit::singleline(&mut n).hint_text("备注").desired_width(100.0)).changed() {
                                         io.insert("note".to_string(), Value::String(n));
+                                        changed = true;
+                                    }
+                                    if ui.add(TextEdit::singleline(&mut speech).hint_text("朗读文本").desired_width(95.0)).changed() {
+                                        if speech.is_empty() {
+                                            io.remove("speechText");
+                                        } else {
+                                            io.insert("speechText".to_string(), Value::String(speech));
+                                        }
+                                        changed = true;
+                                    }
+                                    let prev_wid = wid.clone();
+                                    ComboBox::from_id_salt(format!("gb_term_wid_{page_idx}_{b_idx}_{i}"))
+                                        .selected_text(if wid.is_empty() { "(关联词)" } else { &wid })
+                                        .width(105.0)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut wid, String::new(), "(无)");
+                                            for (id, lbl) in res.vocab_opts {
+                                                ui.selectable_value(&mut wid, id.clone(), lbl);
+                                            }
+                                        });
+                                    if wid != prev_wid {
+                                        if wid.is_empty() {
+                                            io.remove("wordId");
+                                        } else {
+                                            io.insert("wordId".to_string(), Value::String(wid));
+                                        }
                                         changed = true;
                                     }
                                     if ui.small_button("删").clicked() {
@@ -1289,7 +1429,8 @@ fn show_guide_blocks_editor(
                                     let mut txt = co.get("text").and_then(Value::as_str).unwrap_or("").to_string();
                                     let mut cid = co.get("categoryId").and_then(Value::as_str).unwrap_or("").to_string();
                                     let mut hl = co.get("highlight").and_then(Value::as_str).unwrap_or("").to_string();
-                                    if ui.add(TextEdit::singleline(&mut txt).hint_text("词/句").desired_width(110.0)).changed() {
+                                    let mut hint = co.get("hint").and_then(Value::as_str).unwrap_or("").to_string();
+                                    if ui.add(TextEdit::singleline(&mut txt).hint_text("词/句").desired_width(105.0)).changed() {
                                         co.insert("text".to_string(), Value::String(txt));
                                         changed = true;
                                     }
@@ -1311,8 +1452,12 @@ fn show_guide_blocks_editor(
                                         co.insert("categoryId".to_string(), Value::String(cid));
                                         changed = true;
                                     }
-                                    if ui.add(TextEdit::singleline(&mut hl).hint_text("高亮字母").desired_width(70.0)).changed() {
+                                    if ui.add(TextEdit::singleline(&mut hl).hint_text("高亮字母").desired_width(65.0)).changed() {
                                         co.insert("highlight".to_string(), Value::String(hl));
+                                        changed = true;
+                                    }
+                                    if ui.add(TextEdit::singleline(&mut hint).hint_text("提示 (hint)").desired_width(110.0)).changed() {
+                                        co.insert("hint".to_string(), Value::String(hint));
                                         changed = true;
                                     }
                                     if ui.small_button("删").clicked() {
@@ -1547,6 +1692,8 @@ fn show_inline_items_editor(
     container: &mut serde_json::Map<String, Value>,
     salt: String,
     add_item_type: &mut InteractionType,
+    res: &BpResources<'_>,
+    media_err: &mut Option<String>,
 ) -> bool {
     let mut changed = false;
     let count = container
@@ -1554,7 +1701,7 @@ fn show_inline_items_editor(
         .and_then(Value::as_array)
         .map(Vec::len)
         .unwrap_or(0);
-    egui::CollapsingHeader::new(format!("内联题项编辑 ({count} 题 · 支持全部 17 题型)"))
+    egui::CollapsingHeader::new(format!("内联题卡编辑 ({count} 题 · 全 17 题型完整表单)"))
         .id_salt(format!("inline_items_{salt}"))
         .default_open(false)
         .show(ui, |ui| {
@@ -1587,59 +1734,63 @@ fn show_inline_items_editor(
                 let mut swap_pair = None;
                 let mut rm_idx = None;
                 for (idx, item) in items.iter_mut().enumerate() {
-                    if let Some(io) = item.as_object_mut() {
-                        let rt = io
-                            .get("runtimeType")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown")
-                            .to_string();
-                        let label = InteractionType::from_str_opt(&rt)
-                            .map(|t| t.label())
-                            .unwrap_or(rt.as_str());
+                    let rt = item
+                        .get("runtimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let label = InteractionType::from_str_opt(&rt)
+                        .map(|t| t.label())
+                        .unwrap_or(rt.as_str());
+                    let summary = item
+                        .get("prompt")
+                        .or_else(|| item.get("sentence"))
+                        .or_else(|| item.get("source"))
+                        .or_else(|| item.get("statement"))
+                        .or_else(|| item.get("targetText"))
+                        .or_else(|| item.get("term"))
+                        .or_else(|| item.get("wordId"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .chars()
+                        .take(36)
+                        .collect::<String>();
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.colored_label(BRAND_TEAL, format!("#{} [{}]", idx + 1, label));
-                            let field_key = if io.contains_key("prompt") {
-                                "prompt"
-                            } else if io.contains_key("question") {
-                                "question"
-                            } else if io.contains_key("sentence") {
-                                "sentence"
-                            } else if io.contains_key("statement") {
-                                "statement"
-                            } else if io.contains_key("targetText") {
-                                "targetText"
-                            } else if io.contains_key("wordId") {
-                                "wordId"
-                            } else {
-                                "prompt"
-                            };
-                            let mut val = io
-                                .get(field_key)
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            if ui
-                                .add(
-                                    TextEdit::singleline(&mut val)
-                                        .hint_text(field_key)
-                                        .desired_width(260.0),
-                                )
-                                .changed()
-                            {
-                                io.insert(field_key.to_string(), Value::String(val));
-                                changed = true;
+                            if !summary.is_empty() {
+                                ui.weak(&summary);
                             }
-                            if idx > 0 && ui.small_button("↑").clicked() {
-                                swap_pair = Some((idx - 1, idx));
-                            }
-                            if idx + 1 < len && ui.small_button("↓").clicked() {
-                                swap_pair = Some((idx, idx + 1));
-                            }
-                            if ui.small_button("删").clicked() {
-                                rm_idx = Some(idx);
-                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("删").clicked() {
+                                    rm_idx = Some(idx);
+                                }
+                                if idx + 1 < len && ui.small_button("↓").clicked() {
+                                    swap_pair = Some((idx, idx + 1));
+                                }
+                                if idx > 0 && ui.small_button("↑").clicked() {
+                                    swap_pair = Some((idx - 1, idx));
+                                }
+                            });
                         });
-                    }
+                        egui::CollapsingHeader::new("展开完整题卡字段")
+                            .id_salt(format!("bp_item_full_{salt}_{idx}"))
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                if show_interaction_item_editor(
+                                    ui,
+                                    item,
+                                    res.vocab_opts,
+                                    res.expr_opts,
+                                    res.grammar_opts,
+                                    &format!("bp_{salt}_{idx}"),
+                                    res.course_dir,
+                                    media_err,
+                                ) {
+                                    changed = true;
+                                }
+                            });
+                    });
                 }
                 if let Some((a, b)) = swap_pair {
                     items.swap(a, b);
@@ -1656,7 +1807,9 @@ fn show_inline_items_editor(
 fn show_stages_overview_blueprint(
     ui: &mut Ui,
     lesson: &mut Lesson,
+    res: &BpResources<'_>,
     add_item_type: &mut InteractionType,
+    media_err: &mut Option<String>,
 ) -> bool {
     let mut changed = false;
     let is_mastery = lesson.template_type() == TemplateType::Mastery;
@@ -1757,7 +1910,14 @@ fn show_stages_overview_blueprint(
             });
             if let Some(obj) = item.as_object_mut() {
                 if obj.contains_key("items") || container_key == "stages" {
-                    if show_inline_items_editor(ui, obj, format!("st_{idx}"), add_item_type) {
+                    if show_inline_items_editor(
+                        ui,
+                        obj,
+                        format!("st_{idx}"),
+                        add_item_type,
+                        res,
+                        media_err,
+                    ) {
                         changed = true;
                     }
                 } else if let Some(sub_stages) = obj.get_mut("stages").and_then(Value::as_array_mut)
@@ -1769,6 +1929,8 @@ fn show_stages_overview_blueprint(
                                 so,
                                 format!("sl_{idx}_{si}"),
                                 add_item_type,
+                                res,
+                                media_err,
                             ) {
                                 changed = true;
                             }

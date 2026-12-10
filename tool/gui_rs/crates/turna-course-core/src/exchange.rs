@@ -146,7 +146,9 @@ pub fn export_expressions_csv(
         "tags",
     ])
     .map_err(|e| CourseError::Csv(e.to_string()))?;
-    for e in expressions {
+    let mut sorted: Vec<&ExpressionEntry> = expressions.iter().collect();
+    sorted.sort_by(|a, b| a.id.cmp(&b.id));
+    for e in sorted {
         let audio = e
             .extra
             .get("audioAsset")
@@ -247,19 +249,23 @@ pub fn import_expressions_csv(
         if let Some(&pos) = idx_by_id.get(&id) {
             merged[pos].term = term;
             merged[pos].translation = translation;
-            if pronunciation.is_some() {
+            if i_pron.is_some() {
                 merged[pos].pronunciation = pronunciation;
             }
-            if !tags.is_empty() {
+            if i_tags.is_some() {
                 merged[pos].tags = tags;
             }
-            if level.is_some() {
+            if i_level.is_some() {
                 merged[pos].level = level;
             }
-            if !audio.is_empty() {
-                merged[pos]
-                    .extra
-                    .insert("audioAsset".to_string(), Value::String(audio));
+            if i_audio.is_some() {
+                if audio.is_empty() {
+                    merged[pos].extra.remove("audioAsset");
+                } else {
+                    merged[pos]
+                        .extra
+                        .insert("audioAsset".to_string(), Value::String(audio));
+                }
             }
         } else {
             let mut extra = BTreeMap::new();
@@ -298,7 +304,9 @@ pub fn export_grammar_csv(
         "exampleSentenceIds",
     ])
     .map_err(|e| CourseError::Csv(e.to_string()))?;
-    for g in grammar_points {
+    let mut sorted: Vec<&GrammarPoint> = grammar_points.iter().collect();
+    sorted.sort_by(|a, b| a.id.cmp(&b.id));
+    for g in sorted {
         wtr.write_record([
             g.id.as_str(),
             g.title.as_str(),

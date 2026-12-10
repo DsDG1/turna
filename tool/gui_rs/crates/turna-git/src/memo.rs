@@ -6,6 +6,7 @@
 //!
 //! Mirrors `tool/gui/src/dialogs/git_library/memo.py`.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -63,23 +64,126 @@ pub fn current_system_username() -> String {
         .unwrap_or_else(|_| "author".to_string())
 }
 
+/// A node in a recursively nested team memo thread tree (arbitrary nesting depth).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoThreadNode {
+    pub entry: MemoEntry,
+    pub depth: usize,
+    pub replies: Vec<MemoThreadNode>,
+}
+
+impl MemoThreadNode {
+    /// Flatten this thread subtree into `(depth, &MemoEntry)` pairs in pre-order traversal.
+    pub fn flatten(&self) -> Vec<(usize, &MemoEntry)> {
+        let mut out = Vec::new();
+        fn walk<'a>(node: &'a MemoThreadNode, out: &mut Vec<(usize, &'a MemoEntry)>) {
+            out.push((node.depth, &node.entry));
+            for child in &node.replies {
+                walk(child, out);
+            }
+        }
+        walk(self, &mut out);
+        out
+    }
+}
+
+/// Build a chronologically sorted forest of threaded memo trees supporting arbitrary nesting depth.
+///
+/// - Top-level entries (and entries whose `parent_id` references a missing/deleted memo) are roots (`depth = 0`).
+/// - Roots and sibling reply lists at every depth are sorted chronologically by `time` (`created_at`).
+/// - Cycle-safe: each memo ID is emitted at most once so corrupted cyclic `parent_id` references
+///   cannot cause infinite recursion.
+pub fn build_memo_threads(entries: &[MemoEntry]) -> Vec<MemoThreadNode> {
+    let mut sorted: Vec<MemoEntry> = entries.to_vec();
+    sorted.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+
+    let id_set: HashSet<&str> = sorted
+        .iter()
+        .map(|m| m.id.as_str())
+        .filter(|id| !id.is_empty())
+        .collect();
+
+    let mut children_by_parent: HashMap<String, Vec<MemoEntry>> = HashMap::new();
+    let mut roots: Vec<MemoEntry> = Vec::new();
+
+    for m in &sorted {
+        match m.parent_id_opt() {
+            Some(pid) if pid != m.id && id_set.contains(pid) => {
+                children_by_parent
+                    .entry(pid.to_string())
+                    .or_default()
+                    .push(m.clone());
+            }
+            _ => {
+                roots.push(m.clone());
+            }
+        }
+    }
+
+    fn build_node(
+        entry: MemoEntry,
+        depth: usize,
+        children_by_parent: &HashMap<String, Vec<MemoEntry>>,
+        visited: &mut HashSet<String>,
+    ) -> MemoThreadNode {
+        if !entry.id.is_empty() {
+            visited.insert(entry.id.clone());
+        }
+        let mut replies = Vec::new();
+        if let Some(kids) = children_by_parent.get(&entry.id) {
+            for kid in kids {
+                if !kid.id.is_empty() && visited.contains(&kid.id) {
+                    continue;
+                }
+                replies.push(build_node(kid.clone(), depth + 1, children_by_parent, visited));
+            }
+        }
+        MemoThreadNode {
+            entry,
+            depth,
+            replies,
+        }
+    }
+
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut forest = Vec::new();
+    for root in roots {
+        if !root.id.is_empty() && visited.contains(&root.id) {
+            continue;
+        }
+        forest.push(build_node(root, 0, &children_by_parent, &mut visited));
+    }
+    // Emit any detached cycles (e.g., A -> B -> A) as roots so no entries are silently lost.
+    for m in sorted {
+        if !m.id.is_empty() && !visited.contains(&m.id) {
+            forest.push(build_node(m, 0, &children_by_parent, &mut visited));
+        }
+    }
+    forest
+}
+
 pub fn load_memos(repo_dir: &Path) -> Vec<MemoEntry> {
+    let mut loaded = None;
     let primary = repo_dir.join(MEMO_FILENAME);
     if let Ok(raw) = fs::read_to_string(&primary) {
         if let Ok(env) = serde_json::from_str::<MemoFileEnvelope>(&raw) {
-            return env.messages;
-        }
-        if let Ok(list) = serde_json::from_str::<Vec<MemoEntry>>(&raw) {
-            return list;
-        }
-    }
-    let legacy = repo_dir.join(LEGACY_MEMO_FILENAME);
-    if let Ok(raw) = fs::read_to_string(&legacy) {
-        if let Ok(list) = serde_json::from_str::<Vec<MemoEntry>>(&raw) {
-            return list;
+            loaded = Some(env.messages);
+        } else if let Ok(list) = serde_json::from_str::<Vec<MemoEntry>>(&raw) {
+            loaded = Some(list);
         }
     }
-    Vec::new()
+    let mut entries = match loaded {
+        Some(list) => list,
+        None => {
+            let legacy = repo_dir.join(LEGACY_MEMO_FILENAME);
+            fs::read_to_string(&legacy)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Vec<MemoEntry>>(&raw).ok())
+                .unwrap_or_default()
+        }
+    };
+    entries.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    entries
 }
 
 pub fn save_memos(repo_dir: &Path, memos: &[MemoEntry]) -> Result<(), GitError> {

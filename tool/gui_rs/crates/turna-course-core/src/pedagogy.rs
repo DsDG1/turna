@@ -770,3 +770,97 @@ pub fn phase_two_prompt_block() -> String {
         MIN_NEW_WORD_DISTANCE - 1,
     )
 }
+
+/// Distractor quality rules block mirroring `tool/gui/src/backend/ai_pedagogy.py:distractor_rules_block`.
+pub fn distractor_rules_block() -> &'static str {
+    "选择题干扰项规则：\n\
+1. 提供 4 个选项时，正确项唯一；options 内不要重复字符串。\n\
+2. 干扰项与正确项词性相近、长度接近，优先近义/主题相关词。\n\
+3. 不要用明显错误编码、空串或与题干语言不一致的乱码当唯一干扰策略。\n\
+4. correctIndex / correctIndices 必须指向真实正确选项。\n\
+5. 逐一代入通读：fillBlank 的 choices 与选择题的 options 放进题干后，除标准答案外其余干扰项必须在词性搭配或上下句语境（如否定改点、时间问候）上不成立，严禁出现「三个都能填」；多词音频的听力题必须指明第几个词或说话人。"
+}
+
+/// Language-specific pedagogy block mirroring `ai_pedagogy.py:language_pack_block`.
+pub fn language_pack_block(language: &str) -> &'static str {
+    match language.trim().to_ascii_lowercase().as_str() {
+        "turkish" | "tr" | "tr-tr" | "türkçe" | "turkce" => {
+            "目标语 Turkish 注意：\n\
+1. 专名与问候保持正确大小写（如 Merhaba、Teşekkürler）。\n\
+2. 元音和谐：后缀形式与词干元音一致（不要混用错误变体当干扰项的唯一手段）。\n\
+3. 敬语/通称：A1 可用 sen；涉及礼貌场景可出现 siz，并在题干说明。\n\
+4. 干扰项优先用同词性近义/近形词，避免无意义的乱码拼写。"
+        }
+        _ => {
+            "目标语通用注意：\n\
+1. term 必须是目标语正确形式；translation 用源语言（提示语言）。\n\
+2. 干扰项与正确项词性、长度接近；禁止四个选项里三个明显荒谬。\n\
+3. 不要输出无法朗读的乱码或空 translation。"
+        }
+    }
+}
+
+/// CEFR level guidance block mirroring `ai_pedagogy.py:level_guide_block`.
+pub fn level_guide_block(level: &str) -> String {
+    let raw = level.trim().to_ascii_uppercase();
+    let norm = if raw.starts_with("A2") {
+        "A2"
+    } else if raw.starts_with("B1") {
+        "B1"
+    } else if raw.starts_with("B2") {
+        "B2"
+    } else {
+        "A1"
+    };
+    let focus = match norm {
+        "A2" => "巩固产出：fillBlank / reorderSentence / 对话 listening",
+        "B1" => "综合运用：reading + multiSelect + 情境 translate",
+        "B2" => "mastery 综合与阅读推断题",
+        _ => "短句直接运用：showWord 隔题穿插 + 语境 fillBlank / 翻译拼句 reorderSentence / 短句 translateSentence；严控孤立单词选义题",
+    };
+    let rule = level_rule(norm);
+    format!(
+        "CEFR {norm} 约束（生成后由共享质量规则复核）：\n\
+- 词汇量：每课新词 {}–{} 个\n\
+- 句子：目标句不超过 {} 词\n\
+- 重点：{focus}",
+        rule.min_new_words, rule.max_new_words, rule.sentence_words
+    )
+}
+
+/// Template gradient guidance mirroring `ai_pedagogy.py:template_gradient_block`.
+pub fn template_gradient_block(template: &str) -> String {
+    let tpl = template.trim();
+    let line = match tpl {
+        "intro" => "intro：先 showWord 展示，再少量认义并立即把新词放进短句挖空/拼句/翻译（少出单个词选意思，禁止「词 = _____」伪填空）。",
+        "practice" => "practice：以完整短句和双轮对话产出为主（语境 fillBlank、拼句 reorderSentence、整句 translateSentence），不出孤立单词选义题。",
+        "review" => "review：以句子级复现与对比为主，禁止孤立词义单选、伪填空与重复题。",
+        "listening" => "listening：wordPairing → dialogue → summary 递进；听前有提示。",
+        "reading" => "reading：短文 + 理解题（MCQ/判断/简答），生词先在文中可猜。",
+        "mastery" => "mastery：综合测验，以完整句子产出与理解为主，覆盖本单元核心词与结构。",
+        "dialogue" => "dialogue：双人情景对话轮次 + 1:1 互动回应题（fillBlank/translateSentence/readAloud），语境连贯。",
+        "guide" => "guide：导览说明页（text/terms/classification/suffixBuilder/wordOrder）交互式入门讲解。",
+        "legacy" => "legacy：保持题型自洽，优先可教性。",
+        _ => "mixed：单元内按 intro→practice→listening/reading→mastery 梯度排布。",
+    };
+    format!("课型梯度：{line}")
+}
+
+/// Full pedagogy prompt block mirroring `ai_pedagogy.py:pedagogy_prompt_block`.
+pub fn pedagogy_prompt_block(level: &str, language: &str, template: &str) -> String {
+    [
+        "## 教学法与质量约束".to_string(),
+        level_guide_block(level),
+        String::new(),
+        template_gradient_block(template),
+        String::new(),
+        distractor_rules_block().to_string(),
+        String::new(),
+        language_pack_block(language).to_string(),
+        String::new(),
+        "复现：本课新词应在至少一道练习题中再次出现（不仅 showWord）。".to_string(),
+        String::new(),
+        phase_two_prompt_block(),
+    ]
+    .join("\n")
+}

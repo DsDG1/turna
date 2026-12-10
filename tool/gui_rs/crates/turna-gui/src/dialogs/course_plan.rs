@@ -17,18 +17,25 @@ use egui::{ComboBox, Context, RichText, ScrollArea, TextEdit};
 use serde_json::{json, Value};
 use tokio::runtime::Runtime;
 use turna_ai::{
-    ai_extract_syllabus_brief, ai_generate_course_plan_with_context, assign_deterministic_plan_ids,
-    load_source_text, parse_syllabus_heuristic, run_generation_pipeline, validate_course_plan,
-    AiClient, AiConfig, CoursePlan, CoursePlanParams, CoursePlanStore, DraftGenerationRequest,
-    GenerationMode,
+    ai_extract_syllabus_brief, ai_generate_course_plan_with_context, ai_refine_syllabus_params,
+    assign_deterministic_plan_ids, load_source_text, parse_syllabus_heuristic,
+    run_generation_pipeline, validate_course_plan, AiClient, AiConfig, CoursePlan,
+    CoursePlanParams, CoursePlanStore, DraftGenerationRequest, GenerationMode, PlannedSection,
 };
 use turna_course_core::{
-    apply_section_merge, merge_section_resources_into_bundle, parse_section_draft, CourseStore,
-    ImportStrategy,
+    apply_section_merge, merge_section_resources_into_bundle, parse_section_draft,
+    validate_section_for_merge, CourseStore, ImportStrategy,
 };
 
 use crate::theme::{BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
 use crate::views::SelectedNode;
+
+#[derive(Debug, Clone)]
+pub enum CoursePlanAction {
+    None,
+    JumpToNode(SelectedNode),
+    OpenWebPreview(String),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum PlanTab {
@@ -41,11 +48,13 @@ enum PlanTab {
 #[allow(clippy::large_enum_variant)]
 enum PlanEvent {
     SyllabusBriefReady(String),
+    SyllabusParamsRefined(CoursePlanParams),
     FullPlanReady(CoursePlan),
     SectionDraftReady {
         section_id: String,
         draft: Value,
         tokens_delta: u64,
+        single_run: bool,
     },
     BatchProgress(String),
     BatchFinished {
@@ -65,6 +74,9 @@ pub struct CoursePlanWindowState {
     tab: PlanTab,
     pub import_strategy: ImportStrategy,
     pub gen_mode: GenerationMode,
+    pub mode_initialized: bool,
+    pub auto_continue_next: bool,
+    pending_auto_next: bool,
     pub viewing_draft: Option<(String, Value)>,
     pub busy: bool,
     pub cancel_flag: Arc<AtomicBool>,
@@ -91,6 +103,9 @@ impl CoursePlanWindowState {
             tab: PlanTab::Outline,
             import_strategy: ImportStrategy::AppendAsNew,
             gen_mode: GenerationMode::Refine,
+            mode_initialized: false,
+            auto_continue_next: false,
+            pending_auto_next: false,
             viewing_draft: None,
             busy: false,
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -113,6 +128,16 @@ impl CoursePlanWindowState {
                     let _ = ps.save_plan(&self.current);
                     self.notice = Some(("✨ 已提炼教学纲领摘要".to_string(), false));
                 }
+                PlanEvent::SyllabusParamsRefined(refined) => {
+                    self.busy = false;
+                    self.current.params = refined;
+                    let ps = CoursePlanStore::new(&self.store_root);
+                    let _ = ps.save_plan(&self.current);
+                    self.notice = Some((
+                        "✨ AI 已根据纲领精炼规划参数（起止等级 / 章节数 / 课数 / 词预算 / Can-Do）".to_string(),
+                        false,
+                    ));
+                }
                 PlanEvent::FullPlanReady(plan) => {
                     self.busy = false;
                     let ps = CoursePlanStore::new(&self.store_root);
@@ -132,6 +157,7 @@ impl CoursePlanWindowState {
                     section_id,
                     draft,
                     tokens_delta,
+                    single_run,
                 } => {
                     let ps = CoursePlanStore::new(&self.store_root);
                     let _ = ps.save_section_draft(&self.current.id, &section_id, &draft);
@@ -146,6 +172,9 @@ impl CoursePlanWindowState {
                         sec.generated = true;
                     }
                     let _ = ps.save_plan(&self.current);
+                    if single_run && self.auto_continue_next {
+                        self.pending_auto_next = true;
+                    }
                     self.notice = Some((
                         format!("章节 {section_id} 草稿已保存至 drafts/，可点击「查看/导入」"),
                         false,
@@ -179,6 +208,104 @@ impl CoursePlanWindowState {
     }
 }
 
+fn build_section_generation_request(
+    sec: &PlannedSection,
+    sec_idx: usize,
+    all_sections: &[PlannedSection],
+    global_vocab: &[turna_ai::PlannedWord],
+    target_lang: &str,
+    default_lessons_per_unit: usize,
+    mode: GenerationMode,
+) -> DraftGenerationRequest {
+    let prior_word_ids: Vec<String> = all_sections[..sec_idx]
+        .iter()
+        .flat_map(|s| s.new_word_ids.iter().cloned())
+        .collect();
+    let mut vocab_pool: Vec<Value> = Vec::new();
+    // Primary grounded pool: new_word_ids + review_word_ids
+    for w in global_vocab {
+        if sec.new_word_ids.contains(&w.id) {
+            vocab_pool.push(json!({
+                "id": w.id,
+                "term": w.term,
+                "translation": w.translation,
+                "pos": w.pos,
+                "tag": "new"
+            }));
+        } else if sec.review_word_ids.contains(&w.id) {
+            vocab_pool.push(json!({
+                "id": w.id,
+                "term": w.term,
+                "translation": w.translation,
+                "pos": w.pos,
+                "tag": "review"
+            }));
+        }
+    }
+    // Prior-section words as secondary reuse context
+    for w in global_vocab {
+        if vocab_pool.len() >= 120 {
+            break;
+        }
+        if !sec.new_word_ids.contains(&w.id)
+            && !sec.review_word_ids.contains(&w.id)
+            && prior_word_ids.contains(&w.id)
+        {
+            vocab_pool.push(json!({
+                "id": w.id,
+                "term": w.term,
+                "translation": w.translation,
+                "pos": w.pos,
+                "tag": "prior_reuse"
+            }));
+        }
+    }
+
+    let lpu = if sec.lessons_per_unit > 0 {
+        sec.lessons_per_unit.clamp(1, 8)
+    } else {
+        default_lessons_per_unit.clamp(1, 8)
+    };
+    let units_needed = if sec.unit_count > 0 {
+        sec.unit_count.clamp(1, 6)
+    } else {
+        sec.lesson_count.max(1).div_ceil(lpu).clamp(1, 6)
+    };
+    let template = sec
+        .template_mix
+        .first()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("intro")
+        .to_string();
+
+    let mut prompt_parts = Vec::new();
+    if !sec.can_do.trim().is_empty() {
+        prompt_parts.push(format!("Can-Do: {}", sec.can_do.trim()));
+    }
+    if !sec.brief.trim().is_empty() {
+        prompt_parts.push(format!("章节设计说明: {}", sec.brief.trim()));
+    }
+    if sec.template_mix.len() > 1 {
+        prompt_parts.push(format!("推荐课型序列: {}", sec.template_mix.join(" → ")));
+    }
+
+    DraftGenerationRequest {
+        topic: sec.title.clone(),
+        level: sec.level.clone(),
+        unit_count: units_needed,
+        lessons_per_unit: lpu,
+        template,
+        mode,
+        extra_prompt: prompt_parts.join("\n"),
+        target_lang: target_lang.to_string(),
+        grounded_pool: json!({ "vocab": vocab_pool }),
+        chat_context: Vec::new(),
+        skip_fix: mode == GenerationMode::Fast,
+        skip_explain: true,
+    }
+}
+
 pub fn show_course_plan_window(
     ctx: &Context,
     state: &mut CoursePlanWindowState,
@@ -186,9 +313,17 @@ pub fn show_course_plan_window(
     ai_client: &Arc<AiClient>,
     ai_cfg: &AiConfig,
     rt: &Runtime,
-) -> Option<SelectedNode> {
+) -> CoursePlanAction {
     if !state.open {
-        return None;
+        return CoursePlanAction::None;
+    }
+    if !state.mode_initialized {
+        state.gen_mode = if ai_cfg.pipeline_default_mode.eq_ignore_ascii_case("fast") {
+            GenerationMode::Fast
+        } else {
+            GenerationMode::Refine
+        };
+        state.mode_initialized = true;
     }
     state.poll();
     if state.busy {
@@ -196,7 +331,25 @@ pub fn show_course_plan_window(
     }
 
     let mut open = state.open;
-    let mut jump: Option<SelectedNode> = None;
+    let mut action = CoursePlanAction::None;
+    let mut trigger_single_gen_idx: Option<usize> = None;
+
+    // Honor "auto-continue to next section" after single-section completion
+    if state.pending_auto_next && !state.busy {
+        state.pending_auto_next = false;
+        let budget = state.current.params.token_budget;
+        if budget > 0 && state.current.usage_total_tokens >= budget {
+            state.notice = Some((
+                format!(
+                    "已达到 Token 预算上限（{}/{}），自动停止继续生成。",
+                    state.current.usage_total_tokens, budget
+                ),
+                true,
+            ));
+        } else if let Some(next_idx) = state.current.sections.iter().position(|s| !s.generated) {
+            trigger_single_gen_idx = Some(next_idx);
+        }
+    }
 
     egui::Window::new("🗺 整门课程规划 (Course Planner)")
         .open(&mut open)
@@ -305,6 +458,32 @@ pub fn show_course_plan_window(
                             Err(e) => state.notice = Some((format!("读取失败: {e}"), true)),
                         }
                     }
+                }
+                if !state.syllabus_hint.trim().is_empty()
+                    && ui
+                        .add_enabled(!state.busy, egui::Button::new("🧭 AI 精炼纲领参数"))
+                        .clicked()
+                {
+                    state.busy = true;
+                    state.cancel_flag = Arc::new(AtomicBool::new(false));
+                    let cancel = state.cancel_flag.clone();
+                    let client = ai_client.clone();
+                    let cfg = ai_cfg.clone();
+                    let raw = state.syllabus_hint.clone();
+                    let base = state.current.params.clone();
+                    let tx = state.tx.clone();
+                    rt.spawn(async move {
+                        match ai_refine_syllabus_params(&client, &cfg, &raw, &base, Some(&cancel))
+                            .await
+                        {
+                            Ok(refined) => {
+                                let _ = tx.send(PlanEvent::SyllabusParamsRefined(refined));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(PlanEvent::Error(e.to_string()));
+                            }
+                        }
+                    });
                 }
                 if !state.syllabus_hint.trim().is_empty()
                     && ui
@@ -420,43 +599,15 @@ pub fn show_course_plan_window(
                                 total,
                                 sec.title
                             )));
-                            let prior_word_ids: Vec<String> = all_sections[..sec_idx]
-                                .iter()
-                                .flat_map(|s| s.new_word_ids.iter().cloned())
-                                .collect();
-                            let vocab_pool: Vec<Value> = global_vocab
-                                .iter()
-                                .filter(|w| {
-                                    sec.new_word_ids.contains(&w.id)
-                                        || sec.review_word_ids.contains(&w.id)
-                                        || prior_word_ids.contains(&w.id)
-                                })
-                                .take(120)
-                                .map(|w| {
-                                    let tag = if sec.new_word_ids.contains(&w.id) {
-                                        "new"
-                                    } else {
-                                        "review"
-                                    };
-                                    json!({"id": w.id, "term": w.term, "translation": w.translation, "tag": tag})
-                                })
-                                .collect();
-                            let units_needed =
-                                sec.lesson_count.max(1).div_ceil(lessons_per_unit);
-                            let req = DraftGenerationRequest {
-                                topic: sec.title.clone(),
-                                level: sec.level.clone(),
-                                unit_count: units_needed.clamp(1, 6),
+                            let req = build_section_generation_request(
+                                &sec,
+                                sec_idx,
+                                &all_sections,
+                                &global_vocab,
+                                &target_lang,
                                 lessons_per_unit,
-                                template: "intro".to_string(),
                                 mode,
-                                extra_prompt: format!("Can-Do: {}", sec.can_do),
-                                target_lang: target_lang.clone(),
-                                grounded_pool: json!({ "vocab": vocab_pool }),
-                                chat_context: Vec::new(),
-                                skip_fix: mode == GenerationMode::Fast,
-                                skip_explain: true,
-                            };
+                            );
                             let t0 = client.usage.snapshot().total_tokens;
                             match run_generation_pipeline(&client, &cfg, &req, Some(&cancel)).await {
                                 Ok(res) => {
@@ -468,6 +619,7 @@ pub fn show_course_plan_window(
                                         section_id: sec.id,
                                         draft: res.section_json,
                                         tokens_delta: delta,
+                                        single_run: false,
                                     });
                                 }
                                 Err(_) => fail += 1,
@@ -519,6 +671,11 @@ pub fn show_course_plan_window(
                     ui.add(
                         egui::DragValue::new(&mut state.current.params.section_count).range(1..=24),
                     );
+                    ui.label("课/章:");
+                    ui.add(
+                        egui::DragValue::new(&mut state.current.params.lessons_per_section)
+                            .range(1..=60),
+                    );
                     ui.label("课/单元:");
                     ui.add(
                         egui::DragValue::new(&mut state.current.params.lessons_per_unit)
@@ -551,6 +708,7 @@ pub fn show_course_plan_window(
                     );
                     ui.selectable_value(&mut state.gen_mode, GenerationMode::Fast, "快速");
                     ui.selectable_value(&mut state.gen_mode, GenerationMode::Refine, "精修");
+                    ui.checkbox(&mut state.auto_continue_next, "完成后自动继续下一节");
                     ComboBox::from_id_salt("plan_import_strategy")
                         .selected_text(match state.import_strategy {
                             ImportStrategy::AppendAsNew => "追加为新章节",
@@ -680,79 +838,61 @@ pub fn show_course_plan_window(
                         }
                     }
 
-                    if let Some(idx) = gen_idx {
-                        let sec = state.current.sections[idx].clone();
-                        let prior_word_ids: Vec<String> = state.current.sections[..idx]
-                            .iter()
-                            .flat_map(|s| s.new_word_ids.iter().cloned())
-                            .collect();
-                        state.busy = true;
-                        state.cancel_flag = Arc::new(AtomicBool::new(false));
-                        let cancel = state.cancel_flag.clone();
-                        let client = ai_client.clone();
-                        let cfg = ai_cfg.clone();
-                        let tx = state.tx.clone();
-                        let target_lang = state.current.params.target_lang.clone();
-                        let lessons_per_unit = state.current.params.lessons_per_unit.clamp(1, 8);
-                        let mode = state.gen_mode;
-                        let vocab_pool: Vec<Value> = state
-                            .current
-                            .global_vocab
-                            .iter()
-                            .filter(|w| {
-                                sec.new_word_ids.contains(&w.id)
-                                    || sec.review_word_ids.contains(&w.id)
-                                    || prior_word_ids.contains(&w.id)
-                            })
-                            .take(120)
-                            .map(|w| {
-                                let tag = if sec.new_word_ids.contains(&w.id) {
-                                    "new"
-                                } else {
-                                    "review"
-                                };
-                                json!({"id": w.id, "term": w.term, "translation": w.translation, "tag": tag})
-                            })
-                            .collect();
-                        let units_needed =
-                            sec.lesson_count.max(1).div_ceil(lessons_per_unit);
-                        let req = DraftGenerationRequest {
-                            topic: sec.title.clone(),
-                            level: sec.level.clone(),
-                            unit_count: units_needed.clamp(1, 6),
-                            lessons_per_unit,
-                            template: "intro".to_string(),
-                            mode,
-                            extra_prompt: format!("Can-Do: {}", sec.can_do),
-                            target_lang,
-                            grounded_pool: json!({ "vocab": vocab_pool }),
-                            chat_context: Vec::new(),
-                            skip_fix: mode == GenerationMode::Fast,
-                            skip_explain: true,
-                        };
-                        rt.spawn(async move {
-                            let t0 = client.usage.snapshot().total_tokens;
-                            match run_generation_pipeline(&client, &cfg, &req, Some(&cancel)).await
-                            {
-                                Ok(res) => {
-                                    let delta =
-                                        client.usage.snapshot().total_tokens.saturating_sub(t0);
-                                    let _ = tx.send(PlanEvent::SectionDraftReady {
-                                        section_id: sec.id,
-                                        draft: res.section_json,
-                                        tokens_delta: delta,
-                                    });
-                                    let _ = tx.send(PlanEvent::BatchFinished {
-                                        ok: 1,
-                                        fail: 0,
-                                        budget_stopped: false,
-                                    });
+                    if let Some(idx) = gen_idx.or(trigger_single_gen_idx) {
+                        let budget = state.current.params.token_budget;
+                        if budget > 0 && state.current.usage_total_tokens >= budget {
+                            state.notice = Some((
+                                format!(
+                                    "已达 Token 预算上限（{}/{}），请先提高预算后再生成。",
+                                    state.current.usage_total_tokens, budget
+                                ),
+                                true,
+                            ));
+                        } else if let Some(sec) = state.current.sections.get(idx).cloned() {
+                            state.busy = true;
+                            state.cancel_flag = Arc::new(AtomicBool::new(false));
+                            let cancel = state.cancel_flag.clone();
+                            let client = ai_client.clone();
+                            let cfg = ai_cfg.clone();
+                            let tx = state.tx.clone();
+                            let req = build_section_generation_request(
+                                &sec,
+                                idx,
+                                &state.current.sections,
+                                &state.current.global_vocab,
+                                &state.current.params.target_lang,
+                                state.current.params.lessons_per_unit,
+                                state.gen_mode,
+                            );
+                            rt.spawn(async move {
+                                let t0 = client.usage.snapshot().total_tokens;
+                                match run_generation_pipeline(&client, &cfg, &req, Some(&cancel))
+                                    .await
+                                {
+                                    Ok(res) => {
+                                        let delta = client
+                                            .usage
+                                            .snapshot()
+                                            .total_tokens
+                                            .saturating_sub(t0);
+                                        let _ = tx.send(PlanEvent::SectionDraftReady {
+                                            section_id: sec.id,
+                                            draft: res.section_json,
+                                            tokens_delta: delta,
+                                            single_run: true,
+                                        });
+                                        let _ = tx.send(PlanEvent::BatchFinished {
+                                            ok: 1,
+                                            fail: 0,
+                                            budget_stopped: false,
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(PlanEvent::Error(e.to_string()));
+                                    }
                                 }
-                                Err(e) => {
-                                    let _ = tx.send(PlanEvent::Error(e.to_string()));
-                                }
-                            }
-                        });
+                            });
+                        }
                     }
 
                     if let Some(sid) = import_sec_id {
@@ -760,22 +900,41 @@ pub fn show_course_plan_window(
                         if let Some(draft) = ps.load_section_draft(&state.current.id, &sid) {
                             match parse_section_draft(&draft) {
                                 Ok(mut section) => {
-                                    let (v_add, e_add, g_add) = merge_section_resources_into_bundle(
-                                        &mut course_store.bundle,
-                                        &mut section,
+                                    let errs = validate_section_for_merge(
+                                        &course_store.bundle,
+                                        &section,
+                                        state.import_strategy == ImportStrategy::AppendAsNew,
                                     );
-                                    let (imported_id, _summary) = apply_section_merge(
-                                        course_store,
-                                        section,
-                                        state.import_strategy,
-                                    );
-                                    state.notice = Some((
-                                        format!(
-                                            "已导入章节 {imported_id} 并合并资源（词+{v_add} 表达+{e_add} 语法+{g_add}，支持 Ctrl+Z 撤销）"
-                                        ),
-                                        false,
-                                    ));
-                                    jump = Some(SelectedNode::Section(imported_id));
+                                    if !errs.is_empty() {
+                                        state.notice = Some((
+                                            format!(
+                                                "合并校验拦截（{} 项）：{}",
+                                                errs.len(),
+                                                errs.into_iter().take(3).collect::<Vec<_>>().join("；")
+                                            ),
+                                            true,
+                                        ));
+                                    } else {
+                                        let (v_add, e_add, g_add) =
+                                            merge_section_resources_into_bundle(
+                                                &mut course_store.bundle,
+                                                &mut section,
+                                            );
+                                        let (imported_id, _summary) = apply_section_merge(
+                                            course_store,
+                                            section,
+                                            state.import_strategy,
+                                        );
+                                        state.notice = Some((
+                                            format!(
+                                                "已导入章节 {imported_id} 并合并资源（词+{v_add} 表达+{e_add} 语法+{g_add}，支持 Ctrl+Z 撤销）"
+                                            ),
+                                            false,
+                                        ));
+                                        action = CoursePlanAction::JumpToNode(
+                                            SelectedNode::Section(imported_id),
+                                        );
+                                    }
                                 }
                                 Err(e) => {
                                     state.notice = Some((format!("解析草稿失败: {e}"), true));
@@ -834,21 +993,35 @@ pub fn show_course_plan_window(
             .resizable(true)
             .show(ctx, |ui| {
                 if let Ok(sec) = parse_section_draft(&draft_val) {
-                    if ui.button("🌐 在浏览器打开网页预览").clicked() {
-                        let html = turna_media::render_section_preview_html_with_vocab(
-                            &sec,
-                            &state.current.params.target_lang,
-                            &course_store.bundle.vocab,
-                            false,
-                        );
-                        let out_path =
-                            std::env::temp_dir().join(format!("turna_plan_draft_{sid}.html"));
-                        if std::fs::write(&out_path, html).is_ok() {
-                            let uri =
-                                format!("file:///{}", out_path.to_string_lossy().replace('\\', "/"));
-                            ctx.open_url(egui::OpenUrl::new_tab(uri));
+                    ui.horizontal(|ui| {
+                        if ui.button("🌐 在浏览器打开本地 HTML 预览").clicked() {
+                            let html = turna_media::render_section_preview_html_with_vocab(
+                                &sec,
+                                &state.current.params.target_lang,
+                                &course_store.bundle.vocab,
+                                false,
+                            );
+                            let out_path =
+                                std::env::temp_dir().join(format!("turna_plan_draft_{sid}.html"));
+                            if std::fs::write(&out_path, html).is_ok() {
+                                let uri = format!(
+                                    "file:///{}",
+                                    out_path.to_string_lossy().replace('\\', "/")
+                                );
+                                ctx.open_url(egui::OpenUrl::new_tab(uri));
+                            }
                         }
-                    }
+                        let imported_in_course = course_store
+                            .bundle
+                            .sections
+                            .iter()
+                            .any(|s| s.id == sec.id);
+                        if imported_in_course
+                            && ui.button("💬 打开审校预览与反馈对话框").clicked()
+                        {
+                            action = CoursePlanAction::OpenWebPreview(sec.id.clone());
+                        }
+                    });
                 }
                 ui.separator();
                 ScrollArea::vertical().show(ui, |ui| {
@@ -861,5 +1034,5 @@ pub fn show_course_plan_window(
     }
 
     state.open = open;
-    jump
+    action
 }

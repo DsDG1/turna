@@ -1,25 +1,33 @@
-//! Textbook loading (MD/TXT/DOCX/PDF), heuristic document profiling, ATX-first smart chapter
-//! splitting, Turkish-folded slugify, fault-tolerant sliding-window knowledge extraction,
-//! targeted re-extraction, and atomic Workshop project persistence (`tool/var/textbooks/`).
+//! Textbook loading (MD/TXT/DOCX/PDF), heuristic + AI document profiling, content presets,
+//! ATX-first smart chapter splitting, Turkish-folded slugify, fault-tolerant sliding-window
+//! & concurrent knowledge extraction, quality-guided targeted re-extraction, per-chapter
+//! extraction quality analysis, deterministic chapter-to-section bulk conversion, and
+//! backward-compatible atomic Workshop project persistence (`tool/var/textbooks/`).
 //!
-//! Mirrors `document_profile.py`, `markdown_chopper.py`, `knowledge_extractor.py`,
-//! `knowledge_merger.py`, and `textbook_project.py`.
+//! Mirrors `document_profile.py`, `textbook_presets.py`, `markdown_chopper.py`,
+//! `knowledge_extractor.py`, `knowledge_merger.py`, `extraction_quality.py`,
+//! `textbook_to_course.py`, and `textbook_project.py`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
+use futures_util::future::join_all;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use turna_course_core::{find_workspace_or_repo_root, fold_turkish, write_json_atomic};
+use serde_json::{json, Map, Value};
+use tokio::sync::Semaphore;
+use turna_course_core::{
+    find_workspace_or_repo_root, fold_turkish, write_json_atomic, Lesson, Section, Unit,
+};
 
 use crate::client::AiClient;
-use crate::config::{AiConfig, AiError, ChatMessage};
+use crate::config::{AiConfig, AiError, ChatMessage, ContentPart};
 use crate::prompt_library::KnowledgePromptTemplates;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +59,177 @@ impl DocumentKind {
             DocumentKind::Reading => "reading",
             DocumentKind::Syllabus => "syllabus",
         }
+    }
+
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "textbook" | "general" => Some(DocumentKind::Textbook),
+            "grammar" => Some(DocumentKind::Grammar),
+            "dialogue" => Some(DocumentKind::Dialogue),
+            "reading" => Some(DocumentKind::Reading),
+            "syllabus" => Some(DocumentKind::Syllabus),
+            _ => None,
+        }
+    }
+}
+
+/// Textbook content-type extraction presets mirroring `backend/textbook_presets.py`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TextbookPreset {
+    #[default]
+    General,
+    Grammar,
+    Dialogue,
+    Reading,
+    Syllabus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextbookPresetSpec {
+    pub preset: TextbookPreset,
+    pub name: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub temperature: f32,
+    pub vocab_only: bool,
+    pub window_chars: usize,
+    pub overlap_chars: usize,
+    pub lesson_template: &'static str,
+    pub document_kind: DocumentKind,
+    pub prompt_addendum: &'static str,
+}
+
+const SYLLABUS_ADDENDUM: &str = "\n- This document is a TEACHING SYLLABUS / curriculum outline, not a textbook chapter. Its entries are objectives, functions, grammar topics and assessment notes; example sentences are sparse.\n\
+- Extract only what the syllabus explicitly names. Never invent a target-language form for an objective that is written only in the source language; skip that entry instead.\n\
+- Expand a stated objective into at most 3-5 concrete words or fixed expressions that a teacher would obviously need first.\n\
+- Grammar topics named in the syllabus become grammar points even when no example sentence is present; put the syllabus wording into `explanation`.";
+
+impl TextbookPreset {
+    pub const ALL: &'static [TextbookPreset] = &[
+        TextbookPreset::General,
+        TextbookPreset::Grammar,
+        TextbookPreset::Dialogue,
+        TextbookPreset::Reading,
+        TextbookPreset::Syllabus,
+    ];
+
+    pub fn spec(self) -> TextbookPresetSpec {
+        match self {
+            TextbookPreset::General => TextbookPresetSpec {
+                preset: self,
+                name: "general",
+                label: "通用教材",
+                description: "词汇 + 表达 + 语法，均衡抽取。适合大多数课本。",
+                temperature: 0.3,
+                vocab_only: false,
+                window_chars: 8000,
+                overlap_chars: 500,
+                lesson_template: "intro",
+                document_kind: DocumentKind::Textbook,
+                prompt_addendum: "",
+            },
+            TextbookPreset::Grammar => TextbookPresetSpec {
+                preset: self,
+                name: "grammar",
+                label: "语法书",
+                description: "低温抽取，侧重语法点与例句，规则更确定。",
+                temperature: 0.15,
+                vocab_only: false,
+                window_chars: 8000,
+                overlap_chars: 500,
+                lesson_template: "intro",
+                document_kind: DocumentKind::Grammar,
+                prompt_addendum: "\n- Focus on explicit grammar rules, affixes, conjugation tables, and canonical chapter examples.",
+            },
+            TextbookPreset::Dialogue => TextbookPresetSpec {
+                preset: self,
+                name: "dialogue",
+                label: "对话书",
+                description: "略高温抽取，侧重日常表达与口语词汇。",
+                temperature: 0.5,
+                vocab_only: false,
+                window_chars: 8000,
+                overlap_chars: 500,
+                lesson_template: "intro",
+                document_kind: DocumentKind::Dialogue,
+                prompt_addendum: "\n- Prioritize conversational phrases, greetings, polite requests, and situational dialogue expressions.",
+            },
+            TextbookPreset::Reading => TextbookPresetSpec {
+                preset: self,
+                name: "reading",
+                label: "阅读材料",
+                description: "仅抽词汇，忽略隐式语法；适合长篇阅读导入。",
+                temperature: 0.3,
+                vocab_only: true,
+                window_chars: 10000,
+                overlap_chars: 500,
+                lesson_template: "intro",
+                document_kind: DocumentKind::Reading,
+                prompt_addendum: "\n- Extract ONLY vocabulary words (`vocab` / `words`), skipping implicit grammar commentary.",
+            },
+            TextbookPreset::Syllabus => TextbookPresetSpec {
+                preset: self,
+                name: "syllabus",
+                label: "教学纲领 / 课程大纲",
+                description: "按纲领条目抽取：目标、语法主题、必备词汇；不编造纲领没写的词形。",
+                temperature: 0.2,
+                vocab_only: false,
+                window_chars: 12000,
+                overlap_chars: 500,
+                lesson_template: "intro",
+                document_kind: DocumentKind::Syllabus,
+                prompt_addendum: SYLLABUS_ADDENDUM,
+            },
+        }
+    }
+
+    pub fn from_document_kind(kind: DocumentKind) -> Self {
+        match kind {
+            DocumentKind::Textbook => TextbookPreset::General,
+            DocumentKind::Grammar => TextbookPreset::Grammar,
+            DocumentKind::Dialogue => TextbookPreset::Dialogue,
+            DocumentKind::Reading => TextbookPreset::Reading,
+            DocumentKind::Syllabus => TextbookPreset::Syllabus,
+        }
+    }
+
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "grammar" => TextbookPreset::Grammar,
+            "dialogue" => TextbookPreset::Dialogue,
+            "reading" => TextbookPreset::Reading,
+            "syllabus" => TextbookPreset::Syllabus,
+            _ => TextbookPreset::General,
+        }
+    }
+
+    pub fn window_chars(self) -> usize {
+        self.spec().window_chars
+    }
+
+    pub fn overlap_chars(self) -> usize {
+        self.spec().overlap_chars
+    }
+
+    pub fn temperature(self) -> f32 {
+        self.spec().temperature
+    }
+
+    pub fn prompt_addendum(self) -> &'static str {
+        self.spec().prompt_addendum
+    }
+
+    pub fn is_vocab_only(self) -> bool {
+        self.spec().vocab_only
+    }
+
+    pub fn label(self) -> &'static str {
+        self.spec().label
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.spec().name
     }
 }
 
@@ -167,6 +346,77 @@ pub fn profile_document(text: &str) -> DocumentProfile {
     }
 }
 
+/// Optional AI-assisted document classifier mirroring `document_profile.py:classify_document_with_ai`.
+/// Advisory: non-cancel errors fall back cleanly to the deterministic heuristic profile.
+pub async fn classify_document_with_ai(
+    client: &AiClient,
+    cfg: &AiConfig,
+    target_lang: &str,
+    source_lang: &str,
+    text: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<DocumentProfile, AiError> {
+    let heuristic = profile_document(text);
+    let excerpt: String = text.chars().take(6000).collect();
+    let prompt = format!(
+        "Classify the teaching document below into exactly one kind:\n\
+         - textbook: a coursebook chapter with vocabulary, texts and exercises\n\
+         - grammar: a grammar reference (rules, tables, conjugation)\n\
+         - dialogue: a phrasebook / dialogue collection\n\
+         - reading: long reading passages, few exercises\n\
+         - syllabus: a teaching syllabus / curriculum outline (objectives, unit list, assessment)\n\n\
+         Target language: {target_lang}\n\
+         Source language: {source_lang}\n\n\
+         Return STRICT JSON: {{\"kind\": \"...\", \"confidence\": 0.0-1.0, \"reason\": \"<= 40 chars\"}}\n\n\
+         Document excerpt:\n{excerpt}"
+    );
+    let mut probe_cfg = cfg.clone();
+    probe_cfg.temperature = 0.0;
+    match client
+        .chat_json(
+            &probe_cfg,
+            &[
+                ChatMessage::system(
+                    "You classify language-teaching documents. You output ONLY valid JSON, no prose, no markdown fences.",
+                ),
+                ChatMessage::user(prompt),
+            ],
+            None,
+            cancel,
+        )
+        .await
+    {
+        Ok(raw) => {
+            let Some(kind_str) = raw.get("kind").and_then(Value::as_str) else {
+                return Ok(heuristic);
+            };
+            let Some(kind) = DocumentKind::from_str_opt(kind_str) else {
+                return Ok(heuristic);
+            };
+            let conf = raw
+                .get("confidence")
+                .and_then(Value::as_f64)
+                .map(|c| c as f32)
+                .filter(|c| (0.0..=1.0).contains(c) && *c > 0.0)
+                .unwrap_or(heuristic.confidence);
+            let reason = raw
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|r| format!("AI：{r}"))
+                .unwrap_or(heuristic.reason);
+            Ok(DocumentProfile {
+                kind,
+                confidence: conf,
+                reason,
+            })
+        }
+        Err(AiError::Cancelled) => Err(AiError::Cancelled),
+        Err(_) => Ok(heuristic),
+    }
+}
+
 /// Load plain text from `.md`, `.txt`, `.docx`, or `.pdf` (via `pdf-extract`).
 pub fn load_source_text(path: impl AsRef<Path>) -> Result<String, AiError> {
     let p = path.as_ref();
@@ -180,8 +430,12 @@ pub fn load_source_text(path: impl AsRef<Path>) -> Result<String, AiError> {
         "pdf" => extract_pdf_text(p),
         _ => {
             let raw = fs::read(p)?;
-            turna_course_core::decode_utf8_or_gbk(&raw)
-                .map_err(|e| AiError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())))
+            turna_course_core::decode_utf8_or_gbk(&raw).map_err(|e| {
+                AiError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    e.to_string(),
+                ))
+            })
         }
     }
 }
@@ -529,8 +783,7 @@ pub struct ExtractionContext<'a> {
     pub custom_prompt: Option<&'a str>,
 }
 
-/// Extract knowledge items from a chapter via LLM, with fault-tolerant sliding windows
-/// and automatic `standard` -> `vocab_only` cascade fallback.
+/// Extract knowledge items from a chapter via LLM, inferring the `TextbookPreset` from `ctx.doc_kind`.
 pub async fn extract_chapter_knowledge(
     client: &AiClient,
     cfg: &AiConfig,
@@ -538,13 +791,31 @@ pub async fn extract_chapter_knowledge(
     ctx: &ExtractionContext<'_>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(Vec<KnowledgeItem>, bool), AiError> {
-    let windows = slice_chapter_windows(&chapter.markdown, 3500, 300);
+    let preset = TextbookPreset::from_document_kind(ctx.doc_kind);
+    extract_chapter_knowledge_with_preset(client, cfg, chapter, ctx, preset, cancel).await
+}
+
+/// Extract knowledge items from a chapter using an explicit `TextbookPreset`
+/// (`window_chars`, `overlap_chars`, `temperature`, `prompt_addendum`, `vocab_only`).
+pub async fn extract_chapter_knowledge_with_preset(
+    client: &AiClient,
+    cfg: &AiConfig,
+    chapter: &Chapter,
+    ctx: &ExtractionContext<'_>,
+    preset: TextbookPreset,
+    cancel: Option<&AtomicBool>,
+) -> Result<(Vec<KnowledgeItem>, bool), AiError> {
+    let spec = preset.spec();
+    let windows = slice_chapter_windows(&chapter.markdown, spec.window_chars, spec.overlap_chars);
     let mut all_items = Vec::new();
     let mut cascaded = false;
     let mut succeeded_windows = 0usize;
     let mut last_err: Option<AiError> = None;
 
-    let sys = match ctx.custom_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+    let mut run_cfg = cfg.clone();
+    run_cfg.temperature = spec.temperature;
+
+    let mut sys = match ctx.custom_prompt.map(str::trim).filter(|s| !s.is_empty()) {
         Some(p) => p.to_string(),
         None => KnowledgePromptTemplates::render_system_prompt(
             ctx.target_lang,
@@ -553,16 +824,44 @@ pub async fn extract_chapter_knowledge(
             None,
         ),
     };
+    if !spec.prompt_addendum.is_empty() {
+        sys.push_str(spec.prompt_addendum);
+    }
 
     for win in &windows {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Err(AiError::Cancelled);
         }
+        if spec.vocab_only {
+            let vocab_msgs = vec![
+                ChatMessage::system(format!(
+                    "{sys}\nExtract ONLY vocabulary pairs ({} -> {}) as JSON: {{\"vocab\": [{{\"term\": \"...\", \"translation\": \"...\"}}]}}",
+                    ctx.target_lang, ctx.source_lang
+                )),
+                ChatMessage::user(format!("Chapter: {}\n\n{}", chapter.title, win)),
+            ];
+            match client.chat_json(&run_cfg, &vocab_msgs, None, cancel).await {
+                Ok(val) => {
+                    succeeded_windows += 1;
+                    let items: Vec<KnowledgeItem> = parse_knowledge_json(&val, chapter.idx)
+                        .into_iter()
+                        .filter(|k| k.kind == "vocab")
+                        .collect();
+                    all_items.extend(items);
+                }
+                Err(AiError::Cancelled) => return Err(AiError::Cancelled),
+                Err(e) => {
+                    last_err = Some(e);
+                }
+            }
+            continue;
+        }
+
         let msgs = vec![
             ChatMessage::system(&sys),
             ChatMessage::user(format!("Chapter: {}\n\n{}", chapter.title, win)),
         ];
-        match client.chat_json(cfg, &msgs, None, cancel).await {
+        match client.chat_json(&run_cfg, &msgs, None, cancel).await {
             Ok(val) => {
                 succeeded_windows += 1;
                 all_items.extend(parse_knowledge_json(&val, chapter.idx));
@@ -577,7 +876,10 @@ pub async fn extract_chapter_knowledge(
                     )),
                     ChatMessage::user(win.clone()),
                 ];
-                match client.chat_json(cfg, &fallback_msgs, None, cancel).await {
+                match client
+                    .chat_json(&run_cfg, &fallback_msgs, None, cancel)
+                    .await
+                {
                     Ok(val) => {
                         succeeded_windows += 1;
                         all_items.extend(parse_knowledge_json(&val, chapter.idx));
@@ -598,6 +900,35 @@ pub async fn extract_chapter_knowledge(
     }
 
     Ok((merge_extracted_knowledge(chapter, all_items), cascaded))
+}
+
+/// Concurrent batch chapter extraction bounded by `concurrency` using `tokio::sync::Semaphore`.
+/// Returns results in the same order as `chapters`, paired with each chapter's 1-based `chapter.idx`.
+#[allow(clippy::too_many_arguments)]
+pub async fn extract_chapters_concurrent(
+    client: &AiClient,
+    cfg: &AiConfig,
+    chapters: &[Chapter],
+    ctx: &ExtractionContext<'_>,
+    preset: TextbookPreset,
+    concurrency: usize,
+    cancel: Option<&AtomicBool>,
+) -> Vec<(usize, Result<(Vec<KnowledgeItem>, bool), AiError>)> {
+    let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 8)));
+    let futs = chapters.iter().map(|ch| {
+        let sem = Arc::clone(&sem);
+        let ch_idx = ch.idx;
+        async move {
+            let _permit = sem.acquire().await.ok();
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return (ch_idx, Err(AiError::Cancelled));
+            }
+            let res =
+                extract_chapter_knowledge_with_preset(client, cfg, ch, ctx, preset, cancel).await;
+            (ch_idx, res)
+        }
+    });
+    join_all(futs).await
 }
 
 /// Targeted re-extraction of a single knowledge kind (`"vocab"` | `"expression"` | `"grammar"`)
@@ -639,6 +970,101 @@ pub async fn reextract_knowledge_targeted(
     ))
 }
 
+/// Quality-driven targeted re-extraction for a specific selected chapter: feeds the chapter's
+/// current extracted knowledge AND concrete quality issues back to AI, returning a complete
+/// corrected item list for that chapter (mirrors `knowledge_extractor.py:reextract_knowledge_targeted`).
+pub async fn reextract_chapter_by_quality(
+    client: &AiClient,
+    cfg: &AiConfig,
+    chapter: &Chapter,
+    current_items: &[KnowledgeItem],
+    issues: &[String],
+    ctx: &ExtractionContext<'_>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<KnowledgeItem>, AiError> {
+    let cur_vocab: Vec<Value> = current_items
+        .iter()
+        .filter(|k| k.kind == "vocab")
+        .map(|k| json!({"term": k.term, "translation": k.translation, "notes": k.notes}))
+        .collect();
+    let cur_expr: Vec<Value> = current_items
+        .iter()
+        .filter(|k| k.kind == "expression")
+        .map(|k| json!({"term": k.term, "translation": k.translation, "notes": k.notes}))
+        .collect();
+    let cur_gram: Vec<Value> = current_items
+        .iter()
+        .filter(|k| k.kind == "grammar")
+        .map(|k| json!({"title": k.term, "explanation": k.translation}))
+        .collect();
+    let current_json = serde_json::to_string_pretty(&json!({
+        "vocab": cur_vocab,
+        "expressions": cur_expr,
+        "grammar": cur_gram,
+    }))
+    .unwrap_or_default();
+
+    let issues_block = if issues.is_empty() {
+        "- （无具体问题列表，请整体复查并修正缺漏、重复与语言混入问题）".to_string()
+    } else {
+        issues
+            .iter()
+            .map(|i| format!("- {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let sys = match ctx.custom_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => p.to_string(),
+        None => KnowledgePromptTemplates::render_system_prompt(
+            ctx.target_lang,
+            ctx.source_lang,
+            ctx.doc_kind,
+            None,
+        ),
+    };
+    let preset = TextbookPreset::from_document_kind(ctx.doc_kind);
+    let user = format!(
+        "本章（第 {} 章：{}）上一轮抽取结果存在以下质量问题，请基于原文输出一份**完整修正后的 JSON**\
+         （保留全部有效词条并修正每一条质量缺陷）：\n\n\
+         【需修复的质量问题】：\n{issues_block}\n\n\
+         【当前抽取结果】：\n{current_json}\n\n\
+         【章节原文】：\n{}",
+        chapter.idx,
+        chapter.title,
+        chapter
+            .markdown
+            .chars()
+            .take(preset.window_chars())
+            .collect::<String>()
+    );
+    let val = client
+        .chat_json(
+            cfg,
+            &[ChatMessage::system(sys), ChatMessage::user(user)],
+            None,
+            cancel,
+        )
+        .await?;
+    Ok(merge_extracted_knowledge(
+        chapter,
+        parse_knowledge_json(&val, chapter.idx),
+    ))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChapterExtractionQuality {
+    pub chapter_idx: usize,
+    pub chapter_title: String,
+    pub item_count: usize,
+    pub coverage: f32,
+    pub duplicate_rate: f32,
+    pub consistency: f32,
+    pub cjk_leakage: f32,
+    pub cjk_leakage_count: usize,
+    pub issues: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ExtractionQualitySummary {
     pub total_items: usize,
@@ -648,9 +1074,24 @@ pub struct ExtractionQualitySummary {
     pub missing_translation: usize,
     pub duplicate_terms: usize,
     pub course_collisions: Vec<String>,
+    pub cjk_leakage_count: usize,
+    pub chapter_scores: Vec<ChapterExtractionQuality>,
 }
 
-/// Evaluate extracted knowledge quality and cross-course vocabulary/expression collisions
+fn contains_cjk(text: &str) -> bool {
+    text.chars()
+        .any(|c| (0x4E00..=0x9FFF).contains(&(c as u32)))
+}
+
+fn is_cjk_language(lang: &str) -> bool {
+    matches!(
+        lang.trim().to_ascii_lowercase().as_str(),
+        "zh" | "zh-cn" | "zh-tw" | "chinese" | "mandarin" | "cantonese" | "ja" | "japanese" | "ko" | "korean"
+    )
+}
+
+/// Evaluate extracted knowledge quality (global counts + per-chapter `coverage`, `duplicate_rate`,
+/// `consistency`, `cjk_leakage`) and cross-course vocabulary/expression collisions
 /// (mirrors `extraction_quality.py` + `knowledge_merger.py`).
 pub fn analyze_extraction_quality(
     project: &TextbookProject,
@@ -660,11 +1101,14 @@ pub fn analyze_extraction_quality(
     let mut expression_count = 0usize;
     let mut grammar_count = 0usize;
     let mut missing_translation = 0usize;
-    let mut seen_terms = std::collections::HashSet::new();
+    let mut seen_terms = HashSet::new();
     let mut duplicate_terms = 0usize;
     let mut course_collisions = Vec::new();
+    let mut cjk_leakage_count = 0usize;
 
-    let existing_terms: std::collections::HashMap<String, String> = bundle
+    let target_is_cjk = is_cjk_language(&project.target_lang);
+
+    let existing_terms: HashMap<String, String> = bundle
         .map(|b| {
             b.vocab
                 .iter()
@@ -678,6 +1122,15 @@ pub fn analyze_extraction_quality(
         })
         .unwrap_or_default();
 
+    // Count global occurrences per normalized term for intra-project duplicate tracking
+    let mut global_term_counts: HashMap<String, usize> = HashMap::new();
+    for it in &project.knowledge {
+        let norm = fold_turkish(&it.term);
+        if !norm.is_empty() {
+            *global_term_counts.entry(norm).or_insert(0) += 1;
+        }
+    }
+
     for it in &project.knowledge {
         match it.kind.as_str() {
             "vocab" => vocab_count += 1,
@@ -687,6 +1140,9 @@ pub fn analyze_extraction_quality(
         }
         if it.translation.trim().is_empty() {
             missing_translation += 1;
+        }
+        if !target_is_cjk && it.kind != "grammar" && contains_cjk(&it.term) {
+            cjk_leakage_count += 1;
         }
         let norm = fold_turkish(&it.term);
         if !norm.is_empty() {
@@ -704,6 +1160,107 @@ pub fn analyze_extraction_quality(
         }
     }
 
+    // Per-chapter quality scores
+    let mut chapter_scores = Vec::new();
+    let mut chapter_indices: Vec<(usize, String, usize)> = project
+        .chapters
+        .iter()
+        .map(|c| (c.idx, c.title.clone(), c.markdown.trim().chars().count()))
+        .collect();
+    if chapter_indices.is_empty() && !project.knowledge.is_empty() {
+        let mut uniq_idxs: BTreeSet<usize> =
+            project.knowledge.iter().map(|k| k.chapter_idx).collect();
+        if uniq_idxs.is_empty() {
+            uniq_idxs.insert(1);
+        }
+        for idx in uniq_idxs {
+            chapter_indices.push((idx, format!("Chapter {idx}"), 0));
+        }
+    }
+
+    for (ch_idx, ch_title, md_len) in chapter_indices {
+        let ch_items: Vec<&KnowledgeItem> = project
+            .knowledge
+            .iter()
+            .filter(|k| k.chapter_idx == ch_idx)
+            .collect();
+        let count = ch_items.len();
+        let mut issues = Vec::new();
+
+        let expected = (md_len / 200).max(1);
+        let coverage = if count == 0 {
+            issues.push("本章未提取到任何知识点。".to_string());
+            0.0
+        } else if md_len > 0 {
+            let s = (count as f32 / expected as f32).min(1.0);
+            if s < 0.3 {
+                issues.push(format!("覆盖率偏低（{count} 个知识点 / 约 {expected} 个预期）。"));
+            }
+            s
+        } else {
+            1.0
+        };
+
+        let mut ch_dups = 0usize;
+        let mut ch_inconsistent = 0usize;
+        let mut ch_cjk_leaks = 0usize;
+        let mut local_seen = HashSet::new();
+
+        for it in &ch_items {
+            let norm = fold_turkish(&it.term);
+            if it.term.trim().is_empty() {
+                ch_inconsistent += 1;
+                issues.push("存在 term 为空的条目。".to_string());
+            } else {
+                let is_local_dup = !local_seen.insert(norm.clone());
+                let is_cross_dup = global_term_counts.get(&norm).copied().unwrap_or(0) > 1;
+                let is_course_dup = existing_terms.contains_key(&norm);
+                if is_local_dup || is_cross_dup || is_course_dup {
+                    ch_dups += 1;
+                }
+            }
+            if it.translation.trim().is_empty() {
+                ch_inconsistent += 1;
+                issues.push(format!("条目「{}」缺少释义/说明。", it.term));
+            }
+            if !target_is_cjk && it.kind != "grammar" && contains_cjk(&it.term) {
+                ch_cjk_leaks += 1;
+                issues.push(format!(
+                    "条目「{}」的 term 中混入了 {} 字符。",
+                    it.term, project.source_lang
+                ));
+            }
+        }
+
+        let duplicate_rate = if count == 0 {
+            1.0
+        } else {
+            (1.0 - ch_dups as f32 / count as f32).clamp(0.0, 1.0)
+        };
+        let consistency = if count == 0 {
+            1.0
+        } else {
+            (1.0 - ch_inconsistent as f32 / count as f32).clamp(0.0, 1.0)
+        };
+        let cjk_leakage = if count == 0 {
+            1.0
+        } else {
+            (1.0 - ch_cjk_leaks as f32 / count as f32).clamp(0.0, 1.0)
+        };
+
+        chapter_scores.push(ChapterExtractionQuality {
+            chapter_idx: ch_idx,
+            chapter_title: ch_title,
+            item_count: count,
+            coverage,
+            duplicate_rate,
+            consistency,
+            cjk_leakage,
+            cjk_leakage_count: ch_cjk_leaks,
+            issues,
+        });
+    }
+
     ExtractionQualitySummary {
         total_items: project.knowledge.len(),
         vocab_count,
@@ -712,16 +1269,315 @@ pub fn analyze_extraction_quality(
         missing_translation,
         duplicate_terms,
         course_collisions,
+        cjk_leakage_count,
+        chapter_scores,
     }
+}
+
+/// Deterministically build a schema-valid, idempotent `Section` from one `Chapter` and its
+/// extracted `KnowledgeItem` slice (mirrors `backend/textbook_to_course.py`).
+pub fn build_section_from_chapter(
+    chapter: &Chapter,
+    items: &[KnowledgeItem],
+    idx: usize,
+    level: &str,
+    lesson_template: &str,
+) -> Section {
+    let slug = if chapter.slug.trim().is_empty() {
+        slugify(&chapter.title)
+    } else {
+        chapter.slug.clone()
+    };
+    let section_id = format!("ch-{slug}-{idx}");
+    let unit_id = format!("{section_id}-u1");
+    let lesson_id = format!("{unit_id}-l1");
+
+    let selected: Vec<&KnowledgeItem> = items.iter().filter(|k| k.selected).collect();
+    let vocab_items: Vec<&KnowledgeItem> = selected
+        .iter()
+        .copied()
+        .filter(|k| k.kind == "vocab")
+        .collect();
+    let expr_items: Vec<&KnowledgeItem> = selected
+        .iter()
+        .copied()
+        .filter(|k| k.kind == "expression")
+        .collect();
+    let gram_items: Vec<&KnowledgeItem> = selected
+        .iter()
+        .copied()
+        .filter(|k| k.kind == "grammar")
+        .collect();
+
+    let mut words_json: Vec<Value> = vocab_items
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let wid = if k.id.trim().is_empty() {
+                format!("ch-{slug}-w{:03}", i + 1)
+            } else {
+                k.id.clone()
+            };
+            json!({
+                "id": wid,
+                "term": k.term,
+                "translation": if k.translation.trim().is_empty() { "[待补]" } else { k.translation.as_str() },
+                "tags": [],
+            })
+        })
+        .collect();
+
+    let expressions_json: Vec<Value> = expr_items
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let eid = if k.id.trim().is_empty() {
+                format!("ch-{slug}-e{:03}", i + 1)
+            } else {
+                k.id.clone()
+            };
+            json!({
+                "id": eid,
+                "term": k.term,
+                "translation": if k.translation.trim().is_empty() { "[待补]" } else { k.translation.as_str() },
+                "tags": [],
+            })
+        })
+        .collect();
+
+    let grammar_json: Vec<Value> = gram_items
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let gid = if k.id.trim().is_empty() {
+                format!("ch-{slug}-g{:03}", i + 1)
+            } else {
+                k.id.clone()
+            };
+            json!({
+                "id": gid,
+                "title": k.term,
+                "explanation": if k.translation.trim().is_empty() { k.notes.as_str() } else { k.translation.as_str() },
+                "exampleExpressionIds": [],
+                "exampleSentenceIds": [],
+                "practiceItems": [],
+            })
+        })
+        .collect();
+
+    // Ensure at least one word exists if chapter has only expressions or is sparse
+    if words_json.is_empty() {
+        let fallback_term = expr_items
+            .first()
+            .map(|e| e.term.as_str())
+            .unwrap_or(chapter.title.as_str());
+        let fallback_tr = expr_items
+            .first()
+            .map(|e| e.translation.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("核心词条");
+        words_json.push(json!({
+            "id": format!("ch-{slug}-w001"),
+            "term": fallback_term,
+            "translation": fallback_tr,
+            "tags": [],
+        }));
+    }
+
+    let tpl = match lesson_template.trim() {
+        "practice" => "practice",
+        "review" => "review",
+        _ => "intro",
+    };
+
+    // Build deterministic practice items grounded in `words_json`
+    let mut stage_items: Vec<Value> = Vec::new();
+    let mut seq = 0usize;
+    let fallback_distractors = ["谢谢", "再见", "请问", "对不起"];
+
+    for (wi, w) in words_json.iter().take(8).enumerate() {
+        let wid = w["id"].as_str().unwrap_or("");
+        let term = w["term"].as_str().unwrap_or("");
+        let trans = w["translation"].as_str().unwrap_or("");
+
+        if tpl == "intro" {
+            seq += 1;
+            stage_items.push(json!({
+                "id": format!("{lesson_id}-st1-it{seq}"),
+                "runtimeType": "showWord",
+                "wordId": wid,
+                "context": format!("{term} — {trans}"),
+            }));
+        }
+
+        // Build 3-4 distinct options for MCQ
+        let mut opts: Vec<String> = vec![trans.to_string()];
+        for (oj, other) in words_json.iter().enumerate() {
+            if oj == wi {
+                continue;
+            }
+            if let Some(ot) = other["translation"].as_str().map(str::trim) {
+                if !ot.is_empty() && !opts.iter().any(|x| x == ot) {
+                    opts.push(ot.to_string());
+                }
+            }
+            if opts.len() >= 4 {
+                break;
+            }
+        }
+        for fd in fallback_distractors {
+            if opts.len() >= 4 {
+                break;
+            }
+            if !opts.iter().any(|x| x == fd) {
+                opts.push(fd.to_string());
+            }
+        }
+        let target_idx = wi % opts.len();
+        opts.swap(0, target_idx);
+
+        seq += 1;
+        stage_items.push(json!({
+            "id": format!("{lesson_id}-st1-it{seq}"),
+            "runtimeType": "multipleChoice",
+            "prompt": format!("“{term}” 是什么意思？"),
+            "options": opts,
+            "correctIndex": target_idx,
+            "wordId": wid,
+        }));
+
+        seq += 1;
+        stage_items.push(json!({
+            "id": format!("{lesson_id}-st1-it{seq}"),
+            "runtimeType": "translateSentence",
+            "source": trans,
+            "expected": term,
+        }));
+    }
+
+    let mut content = Map::new();
+    if tpl == "review" {
+        content.insert(
+            "stages".to_string(),
+            json!([{
+                "id": format!("{lesson_id}-st1"),
+                "name": format!("{} 复习", chapter.title),
+                "items": stage_items,
+            }]),
+        );
+    } else {
+        content.insert(
+            "subLessons".to_string(),
+            json!([{
+                "id": format!("{lesson_id}-sl1"),
+                "name": chapter.title,
+                "stages": [{
+                    "id": format!("{lesson_id}-sl1-st1"),
+                    "name": "核心练习",
+                    "items": stage_items,
+                }]
+            }]),
+        );
+    }
+
+    let lesson = Lesson {
+        id: lesson_id,
+        name: chapter.title.clone(),
+        description: String::new(),
+        lesson_type: None,
+        template: Some(tpl.to_string()),
+        prerequisite_lesson_ids: Vec::new(),
+        content,
+        extra: BTreeMap::new(),
+    };
+
+    let unit = Unit {
+        id: unit_id,
+        name: format!("Chapter {idx}"),
+        description: String::new(),
+        prerequisite_unit_ids: None,
+        lessons: vec![lesson],
+        extra: BTreeMap::new(),
+    };
+
+    let mut extra = BTreeMap::new();
+    extra.insert("words".to_string(), Value::Array(words_json));
+    extra.insert("expressions".to_string(), Value::Array(expressions_json));
+    extra.insert("grammarPoints".to_string(), Value::Array(grammar_json));
+
+    Section {
+        id: section_id,
+        name: chapter.title.clone(),
+        description: chapter.title.clone(),
+        level: Some(if level.trim().is_empty() {
+            "A1".to_string()
+        } else {
+            level.trim().to_string()
+        }),
+        prerequisite_section_ids: Some(Vec::new()),
+        units: vec![unit],
+        extra,
+    }
+}
+
+/// Convert all chapters in a `TextbookProject` into deterministic, import-ready `Section`s
+/// for direct bulk chapter import (mirrors `backend/textbook_to_course.py`).
+pub fn convert_chapters_to_sections(
+    project: &TextbookProject,
+    level: &str,
+    lesson_template: &str,
+) -> Vec<Section> {
+    if project.chapters.is_empty() {
+        if project.knowledge.is_empty() {
+            return Vec::new();
+        }
+        let fallback_ch = Chapter {
+            idx: 1,
+            level: 2,
+            title: project.name.clone(),
+            slug: slugify(&project.name),
+            markdown: String::new(),
+        };
+        return vec![build_section_from_chapter(
+            &fallback_ch,
+            &project.knowledge,
+            1,
+            level,
+            lesson_template,
+        )];
+    }
+
+    project
+        .chapters
+        .iter()
+        .enumerate()
+        .map(|(i, ch)| {
+            let ch_items: Vec<KnowledgeItem> = project
+                .knowledge
+                .iter()
+                .filter(|k| k.chapter_idx == ch.idx && k.selected)
+                .cloned()
+                .collect();
+            build_section_from_chapter(ch, &ch_items, i + 1, level, lesson_template)
+        })
+        .collect()
 }
 
 fn parse_knowledge_json(val: &Value, chapter_idx: usize) -> Vec<KnowledgeItem> {
     let mut out = Vec::new();
-    if let Some(arr) = val.get("vocab").and_then(Value::as_array) {
+    if let Some(arr) = val
+        .get("vocab")
+        .or_else(|| val.get("words"))
+        .and_then(Value::as_array)
+    {
         for v in arr {
             if let Some(term) = v.get("term").and_then(Value::as_str) {
                 out.push(KnowledgeItem {
-                    id: String::new(),
+                    id: v
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
                     kind: "vocab".to_string(),
                     term: term.to_string(),
                     translation: v
@@ -731,6 +1587,7 @@ fn parse_knowledge_json(val: &Value, chapter_idx: usize) -> Vec<KnowledgeItem> {
                         .to_string(),
                     notes: v
                         .get("notes")
+                        .or_else(|| v.get("pronunciation"))
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string(),
@@ -744,7 +1601,11 @@ fn parse_knowledge_json(val: &Value, chapter_idx: usize) -> Vec<KnowledgeItem> {
         for v in arr {
             if let Some(term) = v.get("term").and_then(Value::as_str) {
                 out.push(KnowledgeItem {
-                    id: String::new(),
+                    id: v
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
                     kind: "expression".to_string(),
                     term: term.to_string(),
                     translation: v
@@ -754,6 +1615,7 @@ fn parse_knowledge_json(val: &Value, chapter_idx: usize) -> Vec<KnowledgeItem> {
                         .to_string(),
                     notes: v
                         .get("notes")
+                        .or_else(|| v.get("pronunciation"))
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string(),
@@ -776,7 +1638,11 @@ fn parse_knowledge_json(val: &Value, chapter_idx: usize) -> Vec<KnowledgeItem> {
                 .unwrap_or("");
             if !title.is_empty() {
                 out.push(KnowledgeItem {
-                    id: String::new(),
+                    id: v
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
                     kind: "grammar".to_string(),
                     term: title.to_string(),
                     translation: v
@@ -867,6 +1733,8 @@ pub struct TextbookProject {
     pub draft_section_json: Option<Value>,
     #[serde(default)]
     pub previous_draft_json: Option<Value>,
+    #[serde(default)]
+    pub imported_section_ids: Vec<String>,
 }
 
 fn default_schema_version() -> u32 {
@@ -879,6 +1747,72 @@ fn default_target_lang() -> String {
 
 fn default_source_lang() -> String {
     "Chinese".to_string()
+}
+
+fn parse_chat_message_compat(v: &Value) -> Option<ChatMessage> {
+    let obj = v.as_object()?;
+    let role = obj
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("user")
+        .to_string();
+    if let Some(content_str) = obj.get("content").and_then(Value::as_str) {
+        let parts = obj
+            .get("parts")
+            .and_then(|p| serde_json::from_value::<Vec<ContentPart>>(p.clone()).ok());
+        return Some(ChatMessage {
+            role,
+            content: content_str.to_string(),
+            parts,
+        });
+    }
+    if let Some(arr) = obj.get("content").and_then(Value::as_array) {
+        let mut parts = Vec::new();
+        for elem in arr {
+            let typ = elem.get("type").and_then(Value::as_str).unwrap_or("");
+            if typ == "text" {
+                if let Some(t) = elem.get("text").and_then(Value::as_str) {
+                    parts.push(ContentPart::Text {
+                        text: t.to_string(),
+                    });
+                }
+            } else if typ == "image_url" {
+                if let Some(url) = elem
+                    .pointer("/image_url/url")
+                    .or_else(|| elem.get("url"))
+                    .and_then(Value::as_str)
+                {
+                    parts.push(ContentPart::ImageUrl {
+                        url: url.to_string(),
+                    });
+                }
+            }
+        }
+        let mut msg = ChatMessage::user_multimodal(parts);
+        msg.role = role;
+        return Some(msg);
+    }
+    None
+}
+
+fn is_legacy_python_project(val: &Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if obj.contains_key("project_id")
+        || obj.contains_key("resource_pool")
+        || obj.contains_key("design")
+        || obj.contains_key("ui_stage")
+        || (obj.contains_key("language") && !obj.contains_key("target_lang"))
+    {
+        return true;
+    }
+    if let Some(chs) = obj.get("chapters").and_then(Value::as_array) {
+        if chs.iter().any(|c| c.get("chapter").is_some()) {
+            return true;
+        }
+    }
+    false
 }
 
 impl TextbookProject {
@@ -898,7 +1832,244 @@ impl TextbookProject {
             chat_history: Vec::new(),
             draft_section_json: None,
             previous_draft_json: None,
+            imported_section_ids: Vec::new(),
         }
+    }
+
+    /// Parse BOTH native Rust `project.json` AND legacy Python `tool/var/textbooks/<id>/project.json`
+    /// (`project_id`, `language`, nested `chapters: [{chapter, keep, knowledge, error}]`,
+    /// `resource_pool`, `design`, `ui_stage`, `imported_section_ids`).
+    pub fn from_json_value(val: &Value, fallback_id: Option<&str>) -> Result<Self, AiError> {
+        if !is_legacy_python_project(val) {
+            if let Ok(proj) = serde_json::from_value::<Self>(val.clone()) {
+                return Ok(proj);
+            }
+        }
+
+        let obj = val
+            .as_object()
+            .ok_or_else(|| AiError::Json("project.json 根元素不是对象".to_string()))?;
+
+        let schema_version = obj
+            .get("schema_version")
+            .or_else(|| obj.get("version"))
+            .and_then(Value::as_u64)
+            .map(|n| n as u32)
+            .unwrap_or(2);
+        let id = obj
+            .get("id")
+            .or_else(|| obj.get("project_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(fallback_id)
+            .unwrap_or("project-imported")
+            .to_string();
+        let name = obj
+            .get("name")
+            .or_else(|| obj.get("title"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&id)
+            .to_string();
+        let target_lang = obj
+            .get("target_lang")
+            .or_else(|| obj.get("language"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("tr")
+            .to_string();
+        let source_lang = obj
+            .get("source_lang")
+            .or_else(|| obj.get("source_language"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Chinese")
+            .to_string();
+        let source_file = obj
+            .get("source_file")
+            .or_else(|| obj.get("source_path"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let stage = obj
+            .get("stage")
+            .and_then(|v| serde_json::from_value::<WorkshopStage>(v.clone()).ok())
+            .or_else(|| {
+                obj.get("ui_stage").and_then(Value::as_u64).map(|idx| match idx {
+                    0 => WorkshopStage::Materials,
+                    1 => WorkshopStage::Knowledge,
+                    2 => WorkshopStage::Draft,
+                    _ => WorkshopStage::Import,
+                })
+            })
+            .or_else(|| {
+                obj.get("current_step")
+                    .and_then(Value::as_u64)
+                    .map(|step| match step {
+                        0..=1 => WorkshopStage::Materials,
+                        2..=3 => WorkshopStage::Knowledge,
+                        4 => WorkshopStage::Draft,
+                        _ => WorkshopStage::Import,
+                    })
+            })
+            .unwrap_or(WorkshopStage::Draft);
+
+        let mut chapters = Vec::new();
+        let mut knowledge = Vec::new();
+
+        if let Some(raw_chapters) = obj.get("chapters").and_then(Value::as_array) {
+            for (i, item) in raw_chapters.iter().enumerate() {
+                if let Some(ch_obj) = item.get("chapter") {
+                    let ch = Chapter {
+                        idx: ch_obj
+                            .get("idx")
+                            .and_then(Value::as_u64)
+                            .map(|n| n as usize)
+                            .unwrap_or(i + 1),
+                        level: ch_obj
+                            .get("level")
+                            .and_then(Value::as_u64)
+                            .map(|n| n as usize)
+                            .unwrap_or(2),
+                        title: ch_obj
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Chapter")
+                            .to_string(),
+                        slug: ch_obj
+                            .get("slug")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| {
+                                slugify(ch_obj.get("title").and_then(Value::as_str).unwrap_or("ch"))
+                            }),
+                        markdown: ch_obj
+                            .get("markdown")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    };
+                    let keep = item.get("keep").and_then(Value::as_bool).unwrap_or(true);
+                    if let Some(kp) = item.get("knowledge").filter(|v| v.is_object()) {
+                        let mut parsed_kp = parse_knowledge_json(kp, ch.idx);
+                        for k in &mut parsed_kp {
+                            k.selected = keep;
+                            if k.id.trim().is_empty() {
+                                k.id = format!("ch-{}-{}", ch.slug, slugify(&k.term));
+                            }
+                        }
+                        knowledge.extend(parsed_kp);
+                    }
+                    chapters.push(ch);
+                } else if let Ok(ch) = serde_json::from_value::<Chapter>(item.clone()) {
+                    chapters.push(ch);
+                }
+            }
+        }
+
+        // Load Rust `knowledge` array if present
+        if knowledge.is_empty() {
+            if let Some(arr) = obj.get("knowledge").and_then(Value::as_array) {
+                for item in arr {
+                    if let Ok(k) = serde_json::from_value::<KnowledgeItem>(item.clone()) {
+                        knowledge.push(k);
+                    }
+                }
+            }
+        }
+
+        // Fall back to Python `resource_pool` snapshot if chapter knowledge was empty
+        if knowledge.is_empty() {
+            if let Some(rp) = obj.get("resource_pool").filter(|v| v.is_object()) {
+                knowledge = parse_knowledge_json(rp, 1);
+            }
+        }
+
+        let chat_history: Vec<ChatMessage> = obj
+            .get("chat_history")
+            .or_else(|| val.pointer("/design/chat_history"))
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(parse_chat_message_compat).collect())
+            .unwrap_or_default();
+
+        let draft_section_json = obj
+            .get("draft_section_json")
+            .filter(|v| !v.is_null())
+            .cloned()
+            .or_else(|| {
+                val.pointer("/design/draft_sections")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.last())
+                    .cloned()
+            });
+
+        let previous_draft_json = obj
+            .get("previous_draft_json")
+            .filter(|v| !v.is_null())
+            .cloned();
+
+        let imported_section_ids: Vec<String> = obj
+            .get("imported_section_ids")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let profile = obj
+            .get("profile")
+            .and_then(|v| serde_json::from_value::<DocumentProfile>(v.clone()).ok())
+            .or_else(|| {
+                obj.get("markdown")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(profile_document)
+            });
+
+        let is_blank = obj
+            .get("is_blank")
+            .and_then(Value::as_bool)
+            .unwrap_or(source_file.is_none() && chapters.is_empty());
+
+        Ok(Self {
+            schema_version,
+            id,
+            name,
+            target_lang,
+            source_lang,
+            is_blank,
+            stage,
+            source_file,
+            profile,
+            chapters,
+            knowledge,
+            chat_history,
+            draft_section_json,
+            previous_draft_json,
+            imported_section_ids,
+        })
+    }
+
+    /// Load a single project from its `project.json` path (supporting both Rust and Python formats).
+    pub fn load_from_path(path: impl AsRef<Path>) -> Result<Self, AiError> {
+        let p = path.as_ref();
+        let raw = fs::read_to_string(p)?;
+        let val: Value = serde_json::from_str(&raw).map_err(|e| AiError::Json(e.to_string()))?;
+        let fallback_id = p
+            .parent()
+            .and_then(|d| d.file_name())
+            .and_then(|s| s.to_str());
+        Self::from_json_value(&val, fallback_id)
     }
 
     pub fn set_draft_preserving_previous(&mut self, new_draft: Value) {
@@ -934,8 +2105,8 @@ impl TextbookProject {
         };
         for entry in rd.flatten() {
             let p = entry.path().join("project.json");
-            if let Ok(raw) = fs::read_to_string(p) {
-                if let Ok(proj) = serde_json::from_str::<Self>(&raw) {
+            if p.is_file() {
+                if let Ok(proj) = Self::load_from_path(&p) {
                     list.push(proj);
                 }
             }

@@ -2,8 +2,9 @@
 
 use egui::{Context, Key, RichText, ScrollArea, TextEdit};
 use turna_course_core::CourseStore;
+use turna_experience::{route_user_intent_meta, SLASH_COMMANDS};
 
-use crate::theme::BRAND_TEAL;
+use crate::theme::{BRAND_TEAL, WARN_AMBER};
 use crate::views::SelectedNode;
 use crate::workspace::WorkspacePreset;
 
@@ -34,6 +35,7 @@ pub enum PaletteAction {
     ToggleTheme,
     ToggleSidebar,
     SelectNode(SelectedNode),
+    ExecuteIntent(String),
 }
 
 struct PaletteItem {
@@ -64,6 +66,8 @@ pub fn show_command_palette(
     ctx: &Context,
     state: &mut CommandPaletteState,
     store: &CourseStore,
+    allow_voice_skill: bool,
+    recent_intents: &[String],
 ) -> Option<PaletteAction> {
     if !state.open {
         return None;
@@ -198,7 +202,7 @@ pub fn show_command_palette(
         },
         PaletteItem {
             category: "动作",
-            title: "运行 course_cli 校验与 Lint".to_string(),
+            title: "运行原生校验与 Lint".to_string(),
             subtitle: "校验当前课程".to_string(),
             action: PaletteAction::ValidateCourse,
         },
@@ -262,9 +266,32 @@ pub fn show_command_palette(
         }
     }
 
-    let q = state.query.trim().to_lowercase();
-    let filtered: Vec<&PaletteItem> = items
-        .iter()
+    // Add recent session intents/skills when query is empty or matching
+    for rec in recent_intents.iter().rev().take(6) {
+        if !rec.trim().is_empty() {
+            items.push(PaletteItem {
+                category: "最近指令",
+                title: rec.clone(),
+                subtitle: "Experience OS 历史".to_string(),
+                action: PaletteAction::ExecuteIntent(rec.clone()),
+            });
+        }
+    }
+
+    // Expose Experience OS slash commands directly inside Command Palette
+    for &(cmd, desc) in SLASH_COMMANDS {
+        items.push(PaletteItem {
+            category: "斜杠技能",
+            title: cmd.to_string(),
+            subtitle: desc.to_string(),
+            action: PaletteAction::ExecuteIntent(cmd.to_string()),
+        });
+    }
+
+    let q_raw = state.query.trim().to_string();
+    let q = q_raw.to_lowercase();
+    let mut filtered: Vec<PaletteItem> = items
+        .into_iter()
         .filter(|it| {
             q.is_empty()
                 || it.title.to_lowercase().contains(&q)
@@ -273,6 +300,22 @@ pub fn show_command_palette(
         })
         .take(50)
         .collect();
+
+    // If user typed a slash command or natural language query, offer direct Experience OS routing
+    if !q_raw.is_empty() {
+        let meta = route_user_intent_meta(&q_raw, store);
+        let confirm_tag = if meta.requires_confirm_s04 {
+            " · S-04 需确认"
+        } else {
+            ""
+        };
+        filtered.push(PaletteItem {
+            category: "意图路由",
+            title: format!("✨ 执行 Experience OS 指令：{q_raw}"),
+            subtitle: format!("自然语言/斜杠路由{confirm_tag}"),
+            action: PaletteAction::ExecuteIntent(q_raw.clone()),
+        });
+    }
 
     if state.selected_idx >= filtered.len() && !filtered.is_empty() {
         state.selected_idx = filtered.len() - 1;
@@ -311,16 +354,21 @@ pub fn show_command_palette(
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mic_tip = if allow_voice_skill {
+                        "离线语音输入命令（结果将填入搜索框，绝不自动按 Enter）"
+                    } else {
+                        "离线语音转写已关闭 — 请在 设置 → 体验 OS 中开启第 10 项开关"
+                    };
                     if ui
-                        .small_button("🎙")
-                        .on_hover_text("离线语音输入命令（受体验 OS 语音开关门控，绝不自动按 Enter）")
+                        .add_enabled(allow_voice_skill, egui::Button::new("🎙").small())
+                        .on_hover_text(mic_tip)
                         .clicked()
                     {
                         chosen = Some(PaletteAction::TriggerVoiceInput);
                     }
                     let resp = ui.add(
                         TextEdit::singleline(&mut state.query)
-                            .hint_text("输入命令、视图名、章节/课时名称或 ID...")
+                            .hint_text("输入命令、/斜杠技能、视图名、自然语言或节点 ID...")
                             .desired_width(f32::INFINITY),
                     );
                     if state.focus_requested {
@@ -340,12 +388,17 @@ pub fn show_command_palette(
                     } else {
                         for (idx, it) in filtered.iter().enumerate() {
                             let is_sel = idx == state.selected_idx;
+                            let cat_col = if it.category == "意图路由" {
+                                WARN_AMBER
+                            } else {
+                                BRAND_TEAL
+                            };
                             let resp = ui
                                 .horizontal(|ui| {
                                     ui.label(
                                         RichText::new(format!("[{}]", it.category))
                                             .small()
-                                            .color(BRAND_TEAL),
+                                            .color(cat_col),
                                     );
                                     let btn = ui.selectable_label(is_sel, &it.title);
                                     if !it.subtitle.is_empty() {

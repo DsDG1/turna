@@ -415,6 +415,121 @@ impl Lesson {
     }
 }
 
+impl Unit {
+    /// Deep-clone a unit and all its lessons with fresh non-colliding IDs.
+    /// Mirrors `lesson_content.py:clone_unit_with_fresh_ids`.
+    pub fn clone_with_fresh_ids(&self, custom_name: Option<String>) -> Unit {
+        let mut cloned = self.clone();
+        cloned.id = CourseBundle::next_short_id("u");
+        if let Some(name) = custom_name {
+            cloned.name = name;
+        }
+        cloned.lessons = self
+            .lessons
+            .iter()
+            .map(|l| l.clone_with_fresh_ids(None))
+            .collect();
+        cloned
+    }
+}
+
+/// Structural location of an interaction item within a course bundle.
+/// Mirrors `course_query.py:find_stage_and_item`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemLocation {
+    pub section_id: String,
+    pub unit_id: String,
+    pub lesson_id: String,
+    pub container_kind: String,
+    pub container_index: usize,
+    pub stage_index: usize,
+    pub item_index: usize,
+}
+
+impl CourseBundle {
+    /// Locate an interaction item by its `id` across all sections/units/lessons/containers.
+    pub fn find_stage_and_item(&self, item_id: &str) -> Option<ItemLocation> {
+        let needle = item_id.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        for sec in &self.sections {
+            for unit in &sec.units {
+                for lesson in &unit.lessons {
+                    if let Some(subs) = lesson.content.get("subLessons").and_then(Value::as_array) {
+                        for (sli, sl) in subs.iter().enumerate() {
+                            if let Some(stages) = sl.get("stages").and_then(Value::as_array) {
+                                for (sti, st) in stages.iter().enumerate() {
+                                    if let Some(items) = st.get("items").and_then(Value::as_array) {
+                                        for (ii, it) in items.iter().enumerate() {
+                                            if it.get("id").and_then(Value::as_str) == Some(needle) {
+                                                return Some(ItemLocation {
+                                                    section_id: sec.id.clone(),
+                                                    unit_id: unit.id.clone(),
+                                                    lesson_id: lesson.id.clone(),
+                                                    container_kind: "subLessons".to_string(),
+                                                    container_index: sli,
+                                                    stage_index: sti,
+                                                    item_index: ii,
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(stages) = lesson.content.get("stages").and_then(Value::as_array) {
+                        for (sti, st) in stages.iter().enumerate() {
+                            if let Some(items) = st.get("items").and_then(Value::as_array) {
+                                for (ii, it) in items.iter().enumerate() {
+                                    if it.get("id").and_then(Value::as_str) == Some(needle) {
+                                        return Some(ItemLocation {
+                                            section_id: sec.id.clone(),
+                                            unit_id: unit.id.clone(),
+                                            lesson_id: lesson.id.clone(),
+                                            container_kind: "stages".to_string(),
+                                            container_index: 0,
+                                            stage_index: sti,
+                                            item_index: ii,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(phases) =
+                        lesson.content.get("listeningPhases").and_then(Value::as_array)
+                    {
+                        for (pi, ph) in phases.iter().enumerate() {
+                            if let Some(items) = ph.get("items").and_then(Value::as_array) {
+                                for (ii, it) in items.iter().enumerate() {
+                                    if it.get("id").and_then(Value::as_str) == Some(needle) {
+                                        return Some(ItemLocation {
+                                            section_id: sec.id.clone(),
+                                            unit_id: unit.id.clone(),
+                                            lesson_id: lesson.id.clone(),
+                                            container_kind: "listeningPhases".to_string(),
+                                            container_index: pi,
+                                            stage_index: 0,
+                                            item_index: ii,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+impl Lesson {
+    // Keep file structure intact for subsequent methods if any.
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ResourceRefs {
     pub words: BTreeSet<String>,

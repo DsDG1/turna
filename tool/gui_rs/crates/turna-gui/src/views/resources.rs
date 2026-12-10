@@ -3,6 +3,7 @@
 //! multi-select batch delete, CSV/resource-pack merge-vs-replace, full dedupe/conflict dialog, and Git Library tab.
 
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use egui::{ComboBox, RichText, ScrollArea, TextEdit, Ui};
 use serde_json::Value;
@@ -21,6 +22,7 @@ use crate::media_player::show_audio_preview_bar_for_lang;
 use crate::settings::AppSettings;
 use crate::theme::{palette, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
 use crate::ui_kit::{primary_button, segmented_tabs};
+use crate::views::editor::show_interaction_item_editor;
 use crate::views::git_library::{show_git_library_view, GitLibraryAction, GitLibraryState};
 
 const POS_CHOICES: &[(&str, &str)] = &[
@@ -66,6 +68,8 @@ pub struct ResourcesState {
     pub practice_add_type: InteractionType,
     pub pending_replace_delete: Option<PendingReplaceDelete>,
     pub git_state: GitLibraryState,
+    undo_pending_base: Option<CourseBundle>,
+    undo_last_touch: Option<Instant>,
 }
 
 impl Default for ResourcesState {
@@ -83,7 +87,21 @@ impl Default for ResourcesState {
             practice_add_type: InteractionType::MultipleChoice,
             pending_replace_delete: None,
             git_state: GitLibraryState::default(),
+            undo_pending_base: None,
+            undo_last_touch: None,
         }
+    }
+}
+
+impl ResourcesState {
+    pub fn reset_for_course_switch(&mut self) {
+        self.selected_ids.clear();
+        self.notice = None;
+        self.audit_modal_open = false;
+        self.practice_editor_grammar_id = None;
+        self.pending_replace_delete = None;
+        self.undo_pending_base = None;
+        self.undo_last_touch = None;
     }
 }
 
@@ -425,9 +443,30 @@ pub fn show_resources_view(
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             open = false;
         }
-        egui::Window::new(format!("语法点配套练习 ({gp_id} · 支持全 17 题型)"))
+        let vocab_opts: Vec<(String, String)> = store
+            .bundle
+            .vocab
+            .iter()
+            .map(|v| (v.id.clone(), format!("{} — {} ({})", v.term, v.translation, v.id)))
+            .collect();
+        let expr_opts: Vec<(String, String)> = store
+            .bundle
+            .expressions
+            .iter()
+            .map(|e| (e.id.clone(), format!("{} — {} ({})", e.term, e.translation, e.id)))
+            .collect();
+        let grammar_opts: Vec<(String, String)> = store
+            .bundle
+            .grammar_points
+            .iter()
+            .map(|g| (g.id.clone(), format!("{} ({})", g.title, g.id)))
+            .collect();
+        let cdir = store.course_dir.clone();
+        let mut media_err: Option<String> = None;
+
+        egui::Window::new(format!("语法点配套练习 ({gp_id} · 全 17 题型完整表单)"))
             .open(&mut open)
-            .default_size([660.0, 440.0])
+            .default_size([760.0, 520.0])
             .resizable(true)
             .show(ui.ctx(), |ui| {
                 if let Some(gp) = store
@@ -468,93 +507,42 @@ pub fn show_resources_view(
                                 let mut rm = None;
                                 let mut swap_pair = None;
                                 for (idx, item) in list.iter_mut().enumerate() {
-                                    if let Some(obj) = item.as_object_mut() {
-                                        let rt = obj
-                                            .get("runtimeType")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("item")
-                                            .to_string();
-                                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.colored_label(
-                                                    BRAND_TEAL,
-                                                    format!("#{} [{rt}]", idx + 1),
-                                                );
-                                                if idx > 0 && ui.small_button("↑").clicked() {
-                                                    swap_pair = Some((idx - 1, idx));
-                                                }
-                                                if idx + 1 < len && ui.small_button("↓").clicked() {
-                                                    swap_pair = Some((idx, idx + 1));
-                                                }
-                                                if ui.small_button("删").clicked() {
-                                                    rm = Some(idx);
-                                                }
-                                            });
-                                            for (field, hint) in [
-                                                ("prompt", "题干 (prompt)"),
-                                                ("sentence", "句子 (sentence)"),
-                                                ("statement", "陈述 (statement)"),
-                                                ("targetText", "朗读文本 (targetText)"),
-                                                ("wordId", "词条 ID (wordId)"),
-                                                ("answer", "标准答案 (answer)"),
-                                                ("expected", "期望译文 (expected)"),
-                                            ] {
-                                                if obj.contains_key(field) {
-                                                    let mut val = obj
-                                                        .get(field)
-                                                        .and_then(Value::as_str)
-                                                        .unwrap_or("")
-                                                        .to_string();
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(format!("{hint}:"));
-                                                        if ui
-                                                            .add(
-                                                                TextEdit::singleline(&mut val)
-                                                                    .desired_width(360.0),
-                                                            )
-                                                            .changed()
-                                                        {
-                                                            obj.insert(
-                                                                field.to_string(),
-                                                                Value::String(val),
-                                                            );
-                                                        }
-                                                    });
-                                                }
+                                    let rt = item
+                                        .get("runtimeType")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("item")
+                                        .to_string();
+                                    let rt_lbl = InteractionType::from_str_opt(&rt)
+                                        .map(|t| t.label())
+                                        .unwrap_or(rt.as_str());
+                                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.colored_label(
+                                                BRAND_TEAL,
+                                                format!("#{} [{rt_lbl}]", idx + 1),
+                                            );
+                                            if idx > 0 && ui.small_button("↑").clicked() {
+                                                swap_pair = Some((idx - 1, idx));
                                             }
-                                            if let Some(opts) =
-                                                obj.get("options").and_then(Value::as_array)
-                                            {
-                                                let mut joined = opts
-                                                    .iter()
-                                                    .filter_map(Value::as_str)
-                                                    .collect::<Vec<_>>()
-                                                    .join(" | ");
-                                                ui.horizontal(|ui| {
-                                                    ui.label("选项 (| 分隔):");
-                                                    if ui
-                                                        .add(
-                                                            TextEdit::singleline(&mut joined)
-                                                                .desired_width(360.0),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        let arr: Vec<Value> = joined
-                                                            .split('|')
-                                                            .map(str::trim)
-                                                            .filter(|s| !s.is_empty())
-                                                            .map(|s| Value::String(s.to_string()))
-                                                            .collect();
-                                                        obj.insert(
-                                                            "options".to_string(),
-                                                            Value::Array(arr),
-                                                        );
-                                                    }
-                                                });
+                                            if idx + 1 < len && ui.small_button("↓").clicked() {
+                                                swap_pair = Some((idx, idx + 1));
+                                            }
+                                            if ui.small_button("删").clicked() {
+                                                rm = Some(idx);
                                             }
                                         });
-                                        ui.add_space(4.0);
-                                    }
+                                        let _ = show_interaction_item_editor(
+                                            ui,
+                                            item,
+                                            &vocab_opts,
+                                            &expr_opts,
+                                            &grammar_opts,
+                                            &format!("gp_{gp_id}_{idx}"),
+                                            cdir.as_deref(),
+                                            &mut media_err,
+                                        );
+                                    });
+                                    ui.add_space(4.0);
                                 }
                                 if let Some((a, b)) = swap_pair {
                                     list.swap(a, b);
@@ -567,6 +555,9 @@ pub fn show_resources_view(
                         });
                 }
             });
+        if let Some(err) = media_err {
+            state.notice = Some((err, true));
+        }
         if !open {
             state.practice_editor_grammar_id = None;
         }
@@ -806,8 +797,21 @@ pub fn show_resources_view(
         }
     }
 
-    if !undo_pushed {
-        store.push_undo_if_changed(before);
+    if undo_pushed {
+        state.undo_pending_base = None;
+        state.undo_last_touch = None;
+    } else if store.bundle != before {
+        if state.undo_pending_base.is_none() {
+            state.undo_pending_base = Some(before);
+        }
+        state.undo_last_touch = Some(Instant::now());
+    } else if let Some(last) = state.undo_last_touch {
+        if last.elapsed() >= Duration::from_millis(800) {
+            if let Some(base) = state.undo_pending_base.take() {
+                state.undo_last_touch = None;
+                store.push_undo_if_changed(base);
+            }
+        }
     }
     GitLibraryAction::None
 }
@@ -845,13 +849,30 @@ fn show_vocab_table(
 
                     for (idx, v) in store.bundle.vocab.iter_mut().enumerate() {
                         let tags_str = v.tags.join(", ");
-                        if !query.is_empty()
-                            && !v.id.to_lowercase().contains(query)
-                            && !v.term.to_lowercase().contains(query)
-                            && !v.translation.to_lowercase().contains(query)
-                            && !tags_str.to_lowercase().contains(query)
-                        {
-                            continue;
+                        if !query.is_empty() {
+                            let haystack = format!(
+                                "{} {} {} {} {} {} {} {} {} {}",
+                                v.id,
+                                v.term,
+                                v.translation,
+                                v.pronunciation.as_deref().unwrap_or(""),
+                                v.level.as_deref().unwrap_or(""),
+                                tags_str,
+                                v.extra.get("pos").and_then(Value::as_str).unwrap_or(""),
+                                v.extra.get("audioAsset").and_then(Value::as_str).unwrap_or(""),
+                                v.extra
+                                    .get("introducedInLessonId")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(""),
+                                v.extra
+                                    .get("learningGoal")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(""),
+                            )
+                            .to_lowercase();
+                            if !haystack.contains(query) {
+                                continue;
+                            }
                         }
                         let mut sel = state.selected_ids.contains(&v.id);
                         if ui.checkbox(&mut sel, "").changed() {
@@ -1043,7 +1064,7 @@ fn show_expressions_table(
         .show(ui, |ui| {
             egui::Grid::new("expr_grid")
                 .striped(true)
-                .num_columns(10)
+                .num_columns(11)
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
                     ui.strong("选");
@@ -1055,18 +1076,35 @@ fn show_expressions_table(
                     ui.strong("标签 (tags)");
                     ui.strong("音频 (audioAsset)");
                     ui.strong("引入课 ID");
+                    ui.strong("学习目标");
                     ui.strong("操作");
                     ui.end_row();
 
                     for (idx, e) in store.bundle.expressions.iter_mut().enumerate() {
                         let tags_str = e.tags.join(", ");
-                        if !query.is_empty()
-                            && !e.id.to_lowercase().contains(query)
-                            && !e.term.to_lowercase().contains(query)
-                            && !e.translation.to_lowercase().contains(query)
-                            && !tags_str.to_lowercase().contains(query)
-                        {
-                            continue;
+                        if !query.is_empty() {
+                            let haystack = format!(
+                                "{} {} {} {} {} {} {} {} {}",
+                                e.id,
+                                e.term,
+                                e.translation,
+                                e.pronunciation.as_deref().unwrap_or(""),
+                                e.level.as_deref().unwrap_or(""),
+                                tags_str,
+                                e.extra.get("audioAsset").and_then(Value::as_str).unwrap_or(""),
+                                e.extra
+                                    .get("introducedInLessonId")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(""),
+                                e.extra
+                                    .get("learningGoal")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(""),
+                            )
+                            .to_lowercase();
+                            if !haystack.contains(query) {
+                                continue;
+                            }
                         }
                         let mut sel = state.selected_ids.contains(&e.id);
                         if ui.checkbox(&mut sel, "").changed() {
@@ -1154,6 +1192,41 @@ fn show_expressions_table(
                                 );
                             }
                         }
+                        let mut goal = e
+                            .extra
+                            .get("learningGoal")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let prev_goal = goal.clone();
+                        ComboBox::from_id_salt(format!("expr_goal_{}", e.id))
+                            .selected_text(match goal.as_str() {
+                                "recognition" => "认读 (recognition)",
+                                "production" => "产出 (production)",
+                                _ => "（默认）",
+                            })
+                            .width(105.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut goal, String::new(), "（默认）");
+                                ui.selectable_value(
+                                    &mut goal,
+                                    "recognition".to_string(),
+                                    "认读 (recognition)",
+                                );
+                                ui.selectable_value(
+                                    &mut goal,
+                                    "production".to_string(),
+                                    "产出 (production)",
+                                );
+                            });
+                        if goal != prev_goal {
+                            if goal.is_empty() {
+                                e.extra.remove("learningGoal");
+                            } else {
+                                e.extra
+                                    .insert("learningGoal".to_string(), Value::String(goal));
+                            }
+                        }
                         if ui.small_button("删").clicked() {
                             delete_idx = Some(idx);
                         }
@@ -1211,12 +1284,20 @@ fn show_grammar_table(
                     ui.end_row();
 
                     for (idx, g) in store.bundle.grammar_points.iter_mut().enumerate() {
-                        if !query.is_empty()
-                            && !g.id.to_lowercase().contains(query)
-                            && !g.title.to_lowercase().contains(query)
-                            && !g.explanation.to_lowercase().contains(query)
-                        {
-                            continue;
+                        if !query.is_empty() {
+                            let haystack = format!(
+                                "{} {} {} {} {} {}",
+                                g.id,
+                                g.title,
+                                g.explanation,
+                                g.level.as_deref().unwrap_or(""),
+                                g.example_expression_ids.join(" "),
+                                g.example_sentence_ids.join(" "),
+                            )
+                            .to_lowercase();
+                            if !haystack.contains(query) {
+                                continue;
+                            }
                         }
                         let mut sel = state.selected_ids.contains(&g.id);
                         if ui.checkbox(&mut sel, "").changed() {

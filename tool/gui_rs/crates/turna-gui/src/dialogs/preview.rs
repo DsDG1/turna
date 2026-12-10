@@ -86,10 +86,34 @@ pub enum PreviewDialogAction {
         section_id: String,
         prompt: String,
         feedback_ids: Vec<String>,
+        expected_section_hash: String,
     },
 }
 
 impl PreviewDialogState {
+    pub fn open_for_section(&mut self, store: &CourseStore, settings: &AppSettings, section_id: &str) {
+        self.ensure_loaded(store, settings);
+        if !section_id.trim().is_empty()
+            && store.bundle.sections.iter().any(|s| s.id == section_id)
+        {
+            self.selected_section_id = section_id.to_string();
+        }
+        self.open = true;
+    }
+
+    pub fn reset_for_course_switch(&mut self) {
+        if let Some(mut srv) = self.server.take() {
+            srv.stop();
+        }
+        self.state_loaded_for = None;
+        self.preview_state = CoursePreviewStateFile::default();
+        self.feedback_items.clear();
+        self.selected_feedback_ids.clear();
+        self.selected_section_id.clear();
+        self.out_dir.clear();
+        self.status = None;
+    }
+
     pub fn ensure_loaded(&mut self, store: &CourseStore, settings: &AppSettings) {
         if let Some(dir) = &store.course_dir {
             if self.state_loaded_for.as_ref() != Some(dir) {
@@ -143,21 +167,62 @@ impl PreviewDialogState {
         }
     }
 
-    /// Called by `app.rs` after an AI revision is applied to the course store:
-    /// hot-updates the local server if running, and auto-republishes via SSH RPC if this section
-    /// has pending feedback and an existing remote `preview_id`.
-    pub fn on_course_updated_after_ai_apply(&mut self, store: &CourseStore) {
+    /// Called by `app.rs` ONLY AFTER an AI revision passes validation and is confirmed/applied
+    /// to `store`: records feedback IDs as pending for `updated_section_id`, hot-updates the
+    /// local preview server if running, auto-republishes via SSH RPC if this section has an
+    /// existing remote `preview_id`, or settles local-only feedback cleanly.
+    pub fn on_course_updated_after_ai_apply(
+        &mut self,
+        store: &CourseStore,
+        updated_section_id: Option<&str>,
+        applied_feedback_ids: &[String],
+    ) {
         if let Some(srv) = &self.server {
             srv.update_bundle(store.bundle.clone());
         }
-        let target_sid = self
+        let Some(sid) = updated_section_id.filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        if !applied_feedback_ids.is_empty() {
+            self.mark_pending_feedback(store, sid, applied_feedback_ids);
+            for fid in applied_feedback_ids {
+                self.selected_feedback_ids.remove(fid);
+            }
+        }
+        let has_remote_preview = self
             .preview_state
             .sections
-            .iter()
-            .find(|(_, st)| !st.pending_feedback_ids.is_empty() && !st.preview_id.is_empty())
-            .map(|(sid, _)| sid.clone());
-        if let Some(sid) = target_sid {
-            self.start_ssh_publish_section(store, &sid);
+            .get(sid)
+            .map(|st| !st.preview_id.is_empty() && !st.pending_feedback_ids.is_empty())
+            .unwrap_or(false);
+        if has_remote_preview {
+            self.start_ssh_publish_section(store, sid);
+        } else if !applied_feedback_ids.is_empty() {
+            // Local-only preview feedback (not tied to a remote SSH preview_id):
+            // settle locally now that the revised section is applied & local server hot-updated.
+            let settled = if let Some(st) = self.preview_state.sections.get_mut(sid) {
+                let ids = std::mem::take(&mut st.pending_feedback_ids);
+                for id in &ids {
+                    if !st.handled_feedback_ids.contains(id) {
+                        st.handled_feedback_ids.push(id.clone());
+                    }
+                }
+                ids
+            } else {
+                applied_feedback_ids.to_vec()
+            };
+            if let Some(dir) = &store.course_dir {
+                let _ = save_preview_state(dir, &self.preview_state);
+                let _ = mark_feedback_handled(dir, &settled);
+                self.feedback_items = load_preview_feedback(dir);
+            }
+            self.status = Some((
+                true,
+                format!(
+                    "已应用 AI 修订并热更新本地预览，已结案 {} 条本地反馈。",
+                    settled.len()
+                ),
+            ));
         }
     }
 
@@ -593,7 +658,11 @@ pub fn show_preview_dialog(
                                         ui.colored_label(WARN_AMBER, "[待处理]");
                                     }
                                     ui.weak(format!("[{}]", fb.category));
-                                    ui.monospace(format!("{}/{}", fb.section_id, fb.lesson_id));
+                                    if !fb.location.trim().is_empty() {
+                                        ui.monospace(&fb.location);
+                                    } else {
+                                        ui.monospace(format!("{}/{}", fb.section_id, fb.lesson_id));
+                                    }
                                     ui.strong(&fb.author);
                                     ui.label(&fb.comment);
                                 });
@@ -646,11 +715,14 @@ pub fn show_preview_dialog(
                                 let target_sec_id = first.section_id.clone();
                                 let fb_ids: Vec<String> =
                                     chosen.iter().map(|f| f.id.clone()).collect();
-                                state.mark_pending_feedback(store, &target_sec_id, &fb_ids);
+                                let expected_section_hash = section_content_hash(sec);
+                                // NOTE: Do NOT call mark_pending_feedback yet — wait until AI revision
+                                // passes validation and is confirmed/applied in Diff dialog!
                                 action = PreviewDialogAction::RequestAiRevisionFromFeedback {
                                     section_id: target_sec_id,
                                     prompt,
                                     feedback_ids: fb_ids,
+                                    expected_section_hash,
                                 };
                             } else {
                                 state.status = Some((

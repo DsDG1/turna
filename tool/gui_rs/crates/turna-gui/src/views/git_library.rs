@@ -16,14 +16,17 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use chrono::Local;
-use egui::{RichText, ScrollArea, TextEdit, Ui};
+use egui::{Key, RichText, ScrollArea, TextEdit, Ui};
 use tokio::runtime::Runtime;
-use turna_course_core::{CourseBundle, CourseStore, NativeCourseValidator};
+use turna_course_core::{
+    CourseStore, ExpressionEntry, GrammarPoint, NativeCourseValidator, VocabEntry,
+};
 use turna_git::{
-    current_system_username, delete_https_token, delete_memo_and_sync, edit_memo_and_sync,
-    get_local_ips, load_memos, load_saved_remotes, post_memo_and_sync, redact_url_secrets,
-    save_saved_remotes, start_lan_share, store_https_token, CommitInfo, ConflictStrategy,
-    GitExecConfig, GitRepo, LanShareConfig, LanShareHandle, MemoEntry, SavedRemote,
+    build_memo_threads, copy_to_assets_checked, current_system_username, delete_https_token,
+    delete_memo_and_sync, edit_memo_and_sync, get_local_ips, load_memos, load_saved_remotes,
+    merge_resources_only_into_bundle, post_memo_and_sync, redact_url_secrets, save_saved_remotes,
+    start_lan_share, store_https_token, CommitInfo, ConflictStrategy, GitError, GitExecConfig,
+    GitRepo, LanShareConfig, LanShareHandle, MemoEntry, MemoThreadNode, SavedRemote,
 };
 
 use crate::settings::AppSettings;
@@ -74,16 +77,27 @@ enum GitJobDone {
     ResourcesSynced {
         ok: bool,
         message: String,
-        merged_bundle: Option<CourseBundle>,
+        synced_tables: Option<(Vec<VocabEntry>, Vec<ExpressionEntry>, Vec<GrammarPoint>)>,
+    },
+    AssetsTargetExists {
+        target: PathBuf,
+        file_count: usize,
+        lang: String,
     },
 }
 
 #[derive(Debug, Clone)]
 enum PendingConfirm {
     PushConfirm { message: String },
+    SoftReset { hash: String, subject: String },
     HardReset { hash: String, subject: String },
     DeleteBranch { name: String },
     DeleteMemo { id: String, preview: String },
+    OverwriteAssets {
+        target: PathBuf,
+        file_count: usize,
+        lang: String,
+    },
 }
 
 pub struct GitLibraryState {
@@ -111,7 +125,9 @@ pub struct GitLibraryState {
     pub remotes_catalog_path: PathBuf,
     pub saved_remotes: Vec<SavedRemote>,
     pub remotes_loaded: bool,
-    pub settings_initialized: bool,
+    last_lan_settings_sig: Option<(u16, String, String, String)>,
+    pub assets_lang_override: String,
+    pub viewing_file: Option<(String, String)>,
 
     // Async worker
     pub running: bool,
@@ -162,7 +178,9 @@ impl Default for GitLibraryState {
             remotes_catalog_path: data_root.join("git_remotes.json"),
             saved_remotes: Vec::new(),
             remotes_loaded: false,
-            settings_initialized: false,
+            last_lan_settings_sig: None,
+            assets_lang_override: String::new(),
+            viewing_file: None,
             running: false,
             rx: None,
             lan_cfg: LanShareConfig::default(),
@@ -184,6 +202,10 @@ impl Default for GitLibraryState {
 
 impl GitLibraryState {
     fn exec_cfg(&self, settings: &AppSettings) -> GitExecConfig {
+        let one_shot_token = {
+            let t = self.https_token_input.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        };
         GitExecConfig {
             git_bin: if settings.git_bin.trim().is_empty() {
                 "git".to_string()
@@ -192,8 +214,43 @@ impl GitLibraryState {
             },
             ssh_key_path: settings.git_ssh_key_path.trim().to_string(),
             timeout_secs: settings.git_timeout_secs.clamp(15, 600),
-            https_token: None, // resolved dynamically from OS Keyring
+            https_token: one_shot_token,
         }
+    }
+
+    pub fn connect_remote_async(&mut self, url: String, target_dir: String, settings: &AppSettings) {
+        let url = url.trim().to_string();
+        if url.is_empty() {
+            return;
+        }
+        let dir = if target_dir.trim().is_empty() {
+            derive_clone_target(&settings.git_clone_root, &url)
+        } else {
+            target_dir.trim().to_string()
+        };
+        self.remote_url = url.clone();
+        self.local_dir = dir.clone();
+        let cfg = self.exec_cfg(settings);
+        self.spawn_job(move || match GitRepo::clone_from_with_config(&url, &dir, cfg) {
+            Ok(repo) => GitJobDone::Command {
+                ok: true,
+                message: format!("同步/克隆成功：{}", redact_url_secrets(&url)),
+                refresh_repo: true,
+                open_dir: Some(repo.dir),
+                pull_conflict: false,
+                mutated_worktree: true,
+                synced_remote: true,
+            },
+            Err(e) => GitJobDone::Command {
+                ok: false,
+                message: e.to_string(),
+                refresh_repo: false,
+                open_dir: None,
+                pull_conflict: false,
+                mutated_worktree: false,
+                synced_remote: false,
+            },
+        });
     }
 
     fn repo(&self, settings: &AppSettings) -> Option<GitRepo> {
@@ -315,16 +372,39 @@ impl GitLibraryState {
                     GitJobDone::ResourcesSynced {
                         ok,
                         message,
-                        merged_bundle,
+                        synced_tables,
                     } => {
                         if ok {
-                            if let Some(merged) = merged_bundle {
+                            if let Some((vocab, exprs, grammar)) = synced_tables {
                                 store.push_undo();
-                                store.bundle = merged;
+                                let (va, ea, ga) = merge_resources_only_into_bundle(
+                                    &mut store.bundle,
+                                    vocab,
+                                    exprs,
+                                    grammar,
+                                );
+                                self.feedback = Some((
+                                    true,
+                                    format!("{message}（合并至当前课程：词+{va} 表达+{ea} 语法+{ga}）"),
+                                ));
+                            } else {
+                                self.feedback = Some((true, message));
                             }
                             should_refresh = true;
+                        } else {
+                            self.feedback = Some((false, message));
                         }
-                        self.feedback = Some((ok, message));
+                    }
+                    GitJobDone::AssetsTargetExists {
+                        target,
+                        file_count,
+                        lang,
+                    } => {
+                        self.pending_confirm = Some(PendingConfirm::OverwriteAssets {
+                            target,
+                            file_count,
+                            lang,
+                        });
                     }
                 }
             }
@@ -343,20 +423,26 @@ pub fn show_git_library_view(
     settings: &AppSettings,
     rt: &Runtime,
 ) -> GitLibraryAction {
-    if !state.settings_initialized {
-        if settings.git_default_lan_port >= 1024 {
-            state.lan_cfg.port = settings.git_default_lan_port;
+    let cur_lan_sig = (
+        settings.git_default_lan_port,
+        settings.git_bin.trim().to_string(),
+        settings.git_lan_bind_address.trim().to_string(),
+        settings.git_lan_token.trim().to_string(),
+    );
+    if state.lan_handle.is_none() && state.last_lan_settings_sig.as_ref() != Some(&cur_lan_sig) {
+        if cur_lan_sig.0 >= 1024 {
+            state.lan_cfg.port = cur_lan_sig.0;
         }
-        if !settings.git_bin.trim().is_empty() {
-            state.lan_cfg.git_bin = settings.git_bin.trim().to_string();
+        if !cur_lan_sig.1.is_empty() {
+            state.lan_cfg.git_bin = cur_lan_sig.1.clone();
         }
-        if !settings.git_lan_bind_address.trim().is_empty() {
-            state.lan_cfg.bind_addr = settings.git_lan_bind_address.trim().to_string();
+        if !cur_lan_sig.2.is_empty() {
+            state.lan_cfg.bind_addr = cur_lan_sig.2.clone();
         }
-        if !settings.git_lan_token.trim().is_empty() && state.lan_cfg.access_token.is_empty() {
-            state.lan_cfg.access_token = settings.git_lan_token.trim().to_string();
+        if !cur_lan_sig.3.is_empty() {
+            state.lan_cfg.access_token = cur_lan_sig.3.clone();
         }
-        state.settings_initialized = true;
+        state.last_lan_settings_sig = Some(cur_lan_sig);
     }
 
     let mut action = state.poll_job(store, settings);
@@ -494,36 +580,9 @@ fn show_sync_tab(
             .add_enabled(!state.running, egui::Button::new("⬇ 克隆/拉取到此目录"))
             .clicked()
         {
-            let url = state.remote_url.trim().to_string();
-            if !url.is_empty() {
-                if state.local_dir.trim().is_empty() {
-                    state.local_dir = derive_clone_target(&settings.git_clone_root, &url);
-                }
-                let dir = state.local_dir.trim().to_string();
-                let cfg = state.exec_cfg(settings);
-                state.spawn_job(move || {
-                    match GitRepo::clone_from_with_config(&url, &dir, cfg) {
-                        Ok(repo) => GitJobDone::Command {
-                            ok: true,
-                            message: format!("同步/克隆成功：{}", redact_url_secrets(&url)),
-                            refresh_repo: true,
-                            open_dir: Some(repo.dir),
-                            pull_conflict: false,
-                            mutated_worktree: true,
-                            synced_remote: true,
-                        },
-                        Err(e) => GitJobDone::Command {
-                            ok: false,
-                            message: e.to_string(),
-                            refresh_repo: false,
-                            open_dir: None,
-                            pull_conflict: false,
-                            mutated_worktree: false,
-                            synced_remote: false,
-                        },
-                    }
-                });
-            }
+            let url = state.remote_url.clone();
+            let dir = state.local_dir.clone();
+            state.connect_remote_async(url, dir, settings);
         }
     });
 
@@ -661,58 +720,93 @@ fn show_sync_tab(
         {
             let r = repo.clone();
             let lang = store.bundle.index.language.clone();
-            let mut bundle_copy = store.bundle.clone();
+            let local_vocab = store.bundle.vocab.clone();
+            let local_exprs = store.bundle.expressions.clone();
+            let local_grammar = store.bundle.grammar_points.clone();
+            let v_ver = store.bundle.vocab_version;
+            let e_ver = store.bundle.expressions_version;
+            let g_ver = store.bundle.grammar_version.unwrap_or(1);
             state.spawn_job(move || {
-                match r.sync_resources_with_course(&mut bundle_copy, &lang) {
-                    Ok(msg) => GitJobDone::ResourcesSynced {
+                match r.sync_resources_tables(
+                    &local_vocab,
+                    &local_exprs,
+                    &local_grammar,
+                    &lang,
+                    v_ver,
+                    e_ver,
+                    g_ver,
+                ) {
+                    Ok((vocab, exprs, grammar, msg)) => GitJobDone::ResourcesSynced {
                         ok: true,
                         message: msg,
-                        merged_bundle: Some(bundle_copy),
+                        synced_tables: Some((vocab, exprs, grammar)),
                     },
                     Err(e) => GitJobDone::ResourcesSynced {
                         ok: false,
                         message: e.to_string(),
-                        merged_bundle: None,
+                        synced_tables: None,
                     },
                 }
             });
         }
+        ui.label("目标语种:");
+        if state.assets_lang_override.is_empty() {
+            state.assets_lang_override = if !store.bundle.index.language.trim().is_empty() {
+                store.bundle.index.language.clone()
+            } else if !settings.git_default_lang_code.trim().is_empty() {
+                settings.git_default_lang_code.clone()
+            } else {
+                "tr".to_string()
+            };
+        }
+        ui.add(TextEdit::singleline(&mut state.assets_lang_override).desired_width(48.0));
         if ui
             .add_enabled(!state.running, egui::Button::new("📦 复制到 assets/courses"))
             .clicked()
         {
-            if let Some(course_dir) = &store.course_dir {
-                if let Some(root) = course_dir
-                    .ancestors()
-                    .find(|a| a.join("assets/courses").is_dir())
-                {
-                    let r = repo.clone();
-                    let target_root = root.join("assets/courses");
-                    let lang = store.bundle.index.language.clone();
-                    state.spawn_job(move || match r.copy_to_assets(&target_root, &lang) {
-                        Ok(n) => GitJobDone::Command {
-                            ok: true,
-                            message: format!("已复制完整课程树（{n} 个文件含媒体）至 assets/courses/{lang}/"),
-                            refresh_repo: false,
-                            open_dir: None,
-                            pull_conflict: false,
-                            mutated_worktree: false,
-                            synced_remote: false,
-                        },
-                        Err(e) => GitJobDone::Command {
-                            ok: false,
-                            message: e.to_string(),
-                            refresh_repo: false,
-                            open_dir: None,
-                            pull_conflict: false,
-                            mutated_worktree: false,
-                            synced_remote: false,
-                        },
-                    });
+            let r = repo.clone();
+            let custom_root = {
+                let s = settings.git_assets_repo_root.trim();
+                if !s.is_empty() {
+                    Some(PathBuf::from(s))
                 } else {
-                    state.feedback = Some((false, "未找到 assets/courses 目录".to_string()));
+                    store.course_dir.as_ref().and_then(|d| {
+                        d.ancestors()
+                            .find(|a| a.join("assets/courses").is_dir())
+                            .map(Path::to_path_buf)
+                    })
                 }
-            }
+            };
+            let lang = state.assets_lang_override.trim().to_string();
+            state.spawn_job(move || {
+                match copy_to_assets_checked(&r.dir, custom_root.as_deref(), &lang, false) {
+                    Ok(target) => GitJobDone::Command {
+                        ok: true,
+                        message: format!("已复制完整课程树至 {}", target.display()),
+                        refresh_repo: false,
+                        open_dir: None,
+                        pull_conflict: false,
+                        mutated_worktree: false,
+                        synced_remote: false,
+                    },
+                    Err(GitError::TargetExists { target, file_count }) => {
+                        GitJobDone::AssetsTargetExists {
+                            target,
+                            file_count,
+                            lang,
+                        }
+                    }
+                    Err(e) => GitJobDone::Command {
+                        ok: false,
+                        message: e.to_string(),
+                        refresh_repo: false,
+                        open_dir: None,
+                        pull_conflict: false,
+                        mutated_worktree: false,
+                        synced_remote: false,
+                    },
+                }
+            });
         }
     });
 
@@ -867,10 +961,13 @@ fn show_remotes_tab(
 
     if let Some(i) = use_idx {
         let r = state.saved_remotes[i].clone();
-        state.remote_url = r.url;
-        state.local_dir = r.local_dir;
         state.sub_tab = GitSubTab::Sync;
-        state.refresh_async(settings);
+        if !r.url.trim().is_empty() {
+            state.connect_remote_async(r.url, r.local_dir, settings);
+        } else {
+            state.local_dir = r.local_dir;
+            state.refresh_async(settings);
+        }
     } else if let Some(i) = edit_idx {
         let r = state.saved_remotes[i].clone();
         state.remote_name = r.name;
@@ -993,30 +1090,12 @@ fn show_branches_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSet
                     ui.label(&c.subject);
                     if ui
                         .add_enabled(!state.running, egui::Button::new("⏪ Soft Reset"))
-                        .on_hover_text("软回退到此次提交（保留工作区改动）")
+                        .on_hover_text("软回退到此次提交（保留工作区改动，需确认）")
                         .clicked()
                     {
-                        let r = repo.clone();
-                        let h = c.hash.clone();
-                        state.spawn_job(move || match r.reset_to(&h, false) {
-                            Ok(_) => GitJobDone::Command {
-                                ok: true,
-                                message: format!("已 reset --soft 至 {h}"),
-                                refresh_repo: true,
-                                open_dir: None,
-                                pull_conflict: false,
-                                mutated_worktree: false,
-                                synced_remote: false,
-                            },
-                            Err(e) => GitJobDone::Command {
-                                ok: false,
-                                message: e.to_string(),
-                                refresh_repo: false,
-                                open_dir: None,
-                                pull_conflict: false,
-                                mutated_worktree: false,
-                                synced_remote: false,
-                            },
+                        state.pending_confirm = Some(PendingConfirm::SoftReset {
+                            hash: c.hash.clone(),
+                            subject: c.subject.clone(),
                         });
                     }
                     if ui
@@ -1088,6 +1167,7 @@ fn render_file_tree(
     local_root: &Path,
     prefix_id: &str,
     action: &mut GitLibraryAction,
+    open_viewer: &mut Option<(String, String)>,
 ) {
     for (dir_name, child) in &node.dirs {
         let id = format!("{prefix_id}/{dir_name}");
@@ -1095,12 +1175,26 @@ fn render_file_tree(
             .id_salt(&id)
             .default_open(prefix_id.is_empty())
             .show(ui, |ui| {
-                render_file_tree(ui, child, local_root, &id, action);
+                render_file_tree(ui, child, local_root, &id, action, open_viewer);
             });
     }
     for (fname, full_rel) in &node.files {
         ui.horizontal(|ui| {
-            ui.monospace(fname);
+            let lbl = ui.selectable_label(false, RichText::new(fname).monospace());
+            if lbl.double_clicked() {
+                let abs = local_root.join(full_rel);
+                if let Ok(bytes) = std::fs::read(&abs) {
+                    let text = if bytes.len() > 256 * 1024 {
+                        format!(
+                            "{}\n\n... (文件过大，已截断前 256 KB)",
+                            String::from_utf8_lossy(&bytes[..256 * 1024])
+                        )
+                    } else {
+                        String::from_utf8_lossy(&bytes).into_owned()
+                    };
+                    *open_viewer = Some((full_rel.clone(), text));
+                }
+            }
             if fname == "index.json" {
                 if let Some(dir) = local_root.join(full_rel).parent().map(PathBuf::from) {
                     if ui.small_button("📖 打开此课程").clicked() {
@@ -1127,6 +1221,7 @@ fn show_files_tab(
         {
             state.refresh_async(settings);
         }
+        ui.weak("（双击任意文本/JSON 文件可只读预览）");
     });
     ui.separator();
 
@@ -1138,11 +1233,30 @@ fn show_files_tab(
         }
     }
     let local_root = PathBuf::from(state.local_dir.trim());
+    let mut open_viewer: Option<(String, String)> = None;
     ScrollArea::vertical()
         .id_salt("git_files_browser_scroll")
         .show(ui, |ui| {
-            render_file_tree(ui, &tree, &local_root, "", &mut action);
+            render_file_tree(ui, &tree, &local_root, "", &mut action, &mut open_viewer);
         });
+    if let Some(v) = open_viewer {
+        state.viewing_file = Some(v);
+    }
+    if let Some((rel, content)) = state.viewing_file.clone() {
+        let mut open = true;
+        egui::Window::new(format!("📄 仓库文件预览: {rel}"))
+            .open(&mut open)
+            .default_size([640.0, 460.0])
+            .resizable(true)
+            .show(ui.ctx(), |ui| {
+                ScrollArea::both().show(ui, |ui| {
+                    ui.monospace(&content);
+                });
+            });
+        if !open {
+            state.viewing_file = None;
+        }
+    }
     action
 }
 
@@ -1292,14 +1406,18 @@ fn show_memo_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSetting
     }
 
     ui.horizontal(|ui| {
-        ui.add(
+        let input_resp = ui.add(
             TextEdit::singleline(&mut state.memo_input)
-                .hint_text("输入团队留言（仅提交 .collaboration_memo.json 并同步远端）...")
+                .hint_text("输入团队留言（回车发送；仅提交 .collaboration_memo.json 并同步远端）...")
                 .desired_width(400.0),
         );
-        if ui
-            .add_enabled(!state.running, egui::Button::new("发送并同步"))
-            .clicked()
+        let enter_send = input_resp.lost_focus()
+            && ui.input(|i| i.key_pressed(Key::Enter))
+            && !state.running;
+        if (enter_send
+            || ui
+                .add_enabled(!state.running, egui::Button::new("发送并同步"))
+                .clicked())
             && !state.memo_input.trim().is_empty()
         {
             let r = repo.clone();
@@ -1334,36 +1452,19 @@ fn show_memo_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSetting
     ui.separator();
     let q = state.memo_search.trim().to_lowercase();
 
-    // Group into top-level threads and nested replies (paginate top-level threads 20/page)
-    let mut children_map: BTreeMap<String, Vec<MemoEntry>> = BTreeMap::new();
-    let mut roots: Vec<MemoEntry> = Vec::new();
-    for m in &state.memos {
-        if let Some(pid) = m.parent_id_opt() {
-            children_map.entry(pid.to_string()).or_default().push(m.clone());
-        } else {
-            roots.push(m.clone());
+    // Build recursive arbitrary-depth thread forest and paginate top-level threads 20/page
+    fn thread_matches(node: &MemoThreadNode, q: &str) -> bool {
+        if q.is_empty() {
+            return true;
         }
+        node.entry.content.to_lowercase().contains(q)
+            || node.entry.author.to_lowercase().contains(q)
+            || node.replies.iter().any(|r| thread_matches(r, q))
     }
-    // Keep newest threads first or preserve order while filtering by query on thread or replies
-    let filtered_roots: Vec<MemoEntry> = roots
+    let forest = build_memo_threads(&state.memos);
+    let filtered_roots: Vec<MemoThreadNode> = forest
         .into_iter()
-        .filter(|root| {
-            if q.is_empty() {
-                return true;
-            }
-            let root_match = root.content.to_lowercase().contains(&q)
-                || root.author.to_lowercase().contains(&q);
-            let child_match = children_map
-                .get(&root.id)
-                .map(|kids| {
-                    kids.iter().any(|c| {
-                        c.content.to_lowercase().contains(&q)
-                            || c.author.to_lowercase().contains(&q)
-                    })
-                })
-                .unwrap_or(false);
-            root_match || child_match
-        })
+        .filter(|root| thread_matches(root, &q))
         .collect();
 
     const PAGE_SIZE: usize = 20;
@@ -1381,16 +1482,8 @@ fn show_memo_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSetting
         .max_height(260.0)
         .show(ui, |ui| {
             for root in &filtered_roots[start..end] {
-                render_memo_row(ui, root, 0, &locked_user, state, &mut save_edit);
-                if let Some(replies) = children_map.get(&root.id) {
-                    for rep in replies {
-                        render_memo_row(ui, rep, 1, &locked_user, state, &mut save_edit);
-                        if let Some(sub_replies) = children_map.get(&rep.id) {
-                            for sub in sub_replies {
-                                render_memo_row(ui, sub, 2, &locked_user, state, &mut save_edit);
-                            }
-                        }
-                    }
+                for (depth, entry) in root.flatten() {
+                    render_memo_row(ui, entry, depth, &locked_user, state, &mut save_edit);
                 }
             }
         });
@@ -1586,6 +1679,110 @@ fn show_confirm_modal(
                                     },
                                 });
                             }
+                        }
+                    }
+                    if ui.button("取消").clicked() {
+                        close = true;
+                    }
+                });
+            }
+            PendingConfirm::SoftReset { hash, subject } => {
+                ui.colored_label(
+                    WARN_AMBER,
+                    RichText::new(format!("确认软重置 (git reset --soft {hash})？")).strong(),
+                );
+                ui.label(format!("目标提交：{subject}"));
+                ui.label("将移动分支指针至该提交，工作区与暂存区改动会被保留。");
+                ui.horizontal(|ui| {
+                    if ui.button("⏪ 确认软重置").clicked() {
+                        close = true;
+                        if let Some(r) = state.repo(settings) {
+                            let h = hash.clone();
+                            state.spawn_job(move || match r.reset_to(&h, false) {
+                                Ok(_) => GitJobDone::Command {
+                                    ok: true,
+                                    message: format!("已 reset --soft 至 {h}"),
+                                    refresh_repo: true,
+                                    open_dir: None,
+                                    pull_conflict: false,
+                                    mutated_worktree: false,
+                                    synced_remote: false,
+                                },
+                                Err(e) => GitJobDone::Command {
+                                    ok: false,
+                                    message: e.to_string(),
+                                    refresh_repo: false,
+                                    open_dir: None,
+                                    pull_conflict: false,
+                                    mutated_worktree: false,
+                                    synced_remote: false,
+                                },
+                            });
+                        }
+                    }
+                    if ui.button("取消").clicked() {
+                        close = true;
+                    }
+                });
+            }
+            PendingConfirm::OverwriteAssets {
+                target,
+                file_count,
+                lang,
+            } => {
+                ui.colored_label(
+                    WARN_AMBER,
+                    RichText::new(format!(
+                        "目标目录已存在且非空（共 {file_count} 个文件）：{}",
+                        target.display()
+                    ))
+                    .strong(),
+                );
+                ui.label("确认覆盖复制当前仓库内容至该目录？");
+                ui.horizontal(|ui| {
+                    if ui.button("✅ 确认覆盖复制").clicked() {
+                        close = true;
+                        if let Some(r) = state.repo(settings) {
+                            let custom_root = {
+                                let s = settings.git_assets_repo_root.trim();
+                                if !s.is_empty() {
+                                    Some(PathBuf::from(s))
+                                } else {
+                                    store.course_dir.as_ref().and_then(|d| {
+                                        d.ancestors()
+                                            .find(|a| a.join("assets/courses").is_dir())
+                                            .map(Path::to_path_buf)
+                                    })
+                                }
+                            };
+                            let lang_c = lang.clone();
+                            state.spawn_job(move || {
+                                match copy_to_assets_checked(
+                                    &r.dir,
+                                    custom_root.as_deref(),
+                                    &lang_c,
+                                    true,
+                                ) {
+                                    Ok(dest) => GitJobDone::Command {
+                                        ok: true,
+                                        message: format!("已覆盖复制完整课程树至 {}", dest.display()),
+                                        refresh_repo: false,
+                                        open_dir: None,
+                                        pull_conflict: false,
+                                        mutated_worktree: false,
+                                        synced_remote: false,
+                                    },
+                                    Err(e) => GitJobDone::Command {
+                                        ok: false,
+                                        message: e.to_string(),
+                                        refresh_repo: false,
+                                        open_dir: None,
+                                        pull_conflict: false,
+                                        mutated_worktree: false,
+                                        synced_remote: false,
+                                    },
+                                }
+                            });
                         }
                     }
                     if ui.button("取消").clicked() {

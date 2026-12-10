@@ -12,6 +12,24 @@ use crate::theme::{BRAND_TEAL, WARN_AMBER};
 
 static ACTIVE_PLAYER: Mutex<Option<Child>> = Mutex::new(None);
 static ACTIVE_PATH: Mutex<Option<String>> = Mutex::new(None);
+static LAST_PLAY_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// Strip Windows `\\?\` / `\\?\UNC\` verbatim path prefix so `.NET [Uri]::new(...)`
+/// and `file:///` image loaders accept the path cleanly.
+pub fn normalize_os_path_str(path: &Path) -> String {
+    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let raw = abs.to_string_lossy().to_string();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{unc}");
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return stripped.to_string();
+        }
+    }
+    raw
+}
 
 /// Stop any currently playing local audio preview.
 pub fn stop_audio() {
@@ -29,26 +47,37 @@ pub fn stop_audio() {
 /// Play a local audio file (MP3/WAV/M4A/OGG) in a managed background process.
 pub fn play_audio_file(path: &Path) -> Result<(), String> {
     if !path.is_file() {
-        return Err(format!("音频文件不存在：{}", path.display()));
+        let msg = format!("音频文件不存在：{}", path.display());
+        if let Ok(mut err) = LAST_PLAY_ERROR.lock() {
+            *err = Some(msg.clone());
+        }
+        return Err(msg);
     }
     stop_audio();
+    if let Ok(mut err) = LAST_PLAY_ERROR.lock() {
+        *err = None;
+    }
 
-    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let abs_str = abs.to_string_lossy().to_string();
+    let abs_str = normalize_os_path_str(path);
 
     #[cfg(target_os = "windows")]
     let child = {
         let escaped = abs_str.replace('\'', "''");
-        // Use WPF MediaPlayer (supports MP3/WAV/M4A/WMA natively on Windows without extra deps)
+        // Use WPF MediaPlayer (supports MP3/WAV/M4A/WMA natively on Windows without extra deps).
+        // Guard against corrupt/unopenable files via MediaFailed flag + 180s wall-clock timeout.
         let ps_script = format!(
             "Add-Type -AssemblyName presentationCore; \
+             $failed = $false; \
              $p = New-Object System.Windows.Media.MediaPlayer; \
+             $p.Add_MediaFailed({{ $script:failed = $true }}); \
              $p.Open([Uri]::new('{escaped}')); \
              $p.Play(); \
-             Start-Sleep -Milliseconds 350; \
-             while ($p.Position -lt $p.NaturalDuration.TimeSpan -or -not $p.NaturalDuration.HasTimeSpan) {{ \
-               Start-Sleep -Milliseconds 150; \
-               if ($p.NaturalDuration.HasTimeSpan -and $p.Position -ge $p.NaturalDuration.TimeSpan) {{ break }} \
+             $sw = [System.Diagnostics.Stopwatch]::StartNew(); \
+             Start-Sleep -Milliseconds 300; \
+             while (-not $failed -and $sw.Elapsed.TotalSeconds -lt 180) {{ \
+               if ($p.NaturalDuration.HasTimeSpan -and $p.Position -ge $p.NaturalDuration.TimeSpan) {{ break }}; \
+               if (-not $p.NaturalDuration.HasTimeSpan -and $sw.Elapsed.TotalSeconds -gt 8) {{ break }}; \
+               Start-Sleep -Milliseconds 120; \
              }}; \
              $p.Close()"
         );
@@ -81,6 +110,22 @@ pub fn play_audio_file(path: &Path) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .or_else(|_| {
+            Command::new("mpv")
+                .args(["--no-video", "--really-quiet", &abs_str])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        })
+        .or_else(|_| {
+            Command::new("mpg123")
+                .args(["-q", &abs_str])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        })
+        .or_else(|_| {
             Command::new("paplay")
                 .arg(&abs_str)
                 .stdin(Stdio::null())
@@ -88,7 +133,7 @@ pub fn play_audio_file(path: &Path) -> Result<(), String> {
                 .stderr(Stdio::null())
                 .spawn()
         })
-        .map_err(|e| format!("启动音频播放失败: {e}"))?;
+        .map_err(|e| format!("启动音频播放失败（请安装 ffplay/mpv/mpg123）: {e}"))?;
 
     if let Ok(mut guard) = ACTIVE_PLAYER.lock() {
         *guard = Some(child);
@@ -117,8 +162,7 @@ pub fn is_playing(path: &Path) -> bool {
         }
         return false;
     }
-    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let abs_str = abs.to_string_lossy().to_string();
+    let abs_str = normalize_os_path_str(path);
     ACTIVE_PATH
         .lock()
         .ok()
@@ -182,9 +226,18 @@ pub fn show_audio_preview_bar_for_lang(
                     ui.colored_label(BRAND_TEAL, format!("🔊 播放中：{trimmed}"));
                 } else {
                     if ui.small_button("▶ 试听").clicked() {
-                        let _ = play_audio_file(abs);
+                        if let Err(e) = play_audio_file(abs) {
+                            if let Ok(mut guard) = LAST_PLAY_ERROR.lock() {
+                                *guard = Some(e);
+                            }
+                        }
                     }
                     ui.weak(format!("🔊 {trimmed}"));
+                    if let Ok(err) = LAST_PLAY_ERROR.lock() {
+                        if let Some(ref e) = *err {
+                            ui.colored_label(WARN_AMBER, RichText::new(e).small());
+                        }
+                    }
                 }
             } else {
                 ui.colored_label(WARN_AMBER, format!("⚠ 音频缺失：{trimmed}"));
@@ -214,7 +267,7 @@ pub fn show_image_preview_for_lang(
     }
     if let Some(abs) = resolve_course_asset_for_lang(course_dir, language, trimmed) {
         if abs.is_file() {
-            let norm = abs.to_string_lossy().replace('\\', "/");
+            let norm = normalize_os_path_str(&abs).replace('\\', "/");
             let uri = if norm.starts_with('/') {
                 format!("file://{norm}")
             } else {

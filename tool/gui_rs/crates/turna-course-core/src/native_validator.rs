@@ -354,7 +354,7 @@ fn validate_bundle_impl(bundle: &CourseBundle, problems: &mut Vec<Problem>) {
             "expressions.json"
         };
         if let Some(lv) = level {
-            if !is_valid_cefr_level(lv) {
+            if lv.trim() != lv || !is_valid_cefr_level(lv) {
                 err(
                     problems,
                     format!("{kind} {id} has unknown level {lv:?}"),
@@ -363,22 +363,19 @@ fn validate_bundle_impl(bundle: &CourseBundle, problems: &mut Vec<Problem>) {
             }
         }
         if let Some(goal_val) = extra.get("learningGoal") {
-            if !goal_val.is_null() {
-                match goal_val.as_str() {
-                    Some("recognition") | Some("production") => {}
-                    _ => err(
-                        problems,
-                        format!("{kind} {id} learningGoal must be recognition or production"),
-                        file,
-                    ),
-                }
+            match goal_val.as_str() {
+                Some("recognition") | Some("production") => {}
+                _ => err(
+                    problems,
+                    format!("{kind} {id} learningGoal must be recognition or production"),
+                    file,
+                ),
             }
         }
         if let Some(intro_val) = extra.get("introducedInLessonId") {
             if !intro_val.is_null() {
                 match intro_val.as_str() {
                     Some(intro_lid) if !intro_lid.is_empty() && lesson_ids.contains(intro_lid) => {}
-                    Some("") => {}
                     Some(intro_lid) => err(
                         problems,
                         format!("{kind} {id} has unknown introducedInLessonId {intro_lid}"),
@@ -1969,7 +1966,12 @@ fn lint_bundle_impl(
 
     // 3. Per-lesson pedagogy & dangling references (`course_cli.py:1992-2032`)
     for sec in &bundle.sections {
-        let level = sec.level.as_deref().unwrap_or("A1");
+        let level = sec
+            .level
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("A1");
         for unit in &sec.units {
             for lesson in &unit.lessons {
                 let loc = format!("{}/{}/{}", sec.id, unit.id, lesson.id);
@@ -2020,7 +2022,19 @@ fn lint_bundle_impl(
 
     // 4. Audio asset lint (`course_cli.py:2036-2085`)
     for (asset, locations) in &referenced_audio {
-        if is_internal_media_uri(asset) || asset.contains("://") {
+        if is_internal_media_uri(asset) {
+            continue;
+        }
+        if asset.contains("://") {
+            let locs: Vec<&str> = locations.iter().map(|(l, _)| l.as_str()).collect();
+            err(
+                problems,
+                format!(
+                    "Disallowed external URL audioAsset '{asset}' (referenced in {}; only relative paths, anki://, or turnapack:// are allowed)",
+                    locs.join(", ")
+                ),
+                "",
+            );
             continue;
         }
         if vocab_ids.contains(asset.as_str()) || expr_ids.contains(asset.as_str()) {

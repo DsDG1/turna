@@ -616,8 +616,8 @@ impl MediaManifestEntry {
             asset: asset.into(),
             kind: "image".to_string(),
             alt: String::new(),
-            source: "course-author".to_string(),
-            generated_by: String::new(),
+            source: "author-added".to_string(),
+            generated_by: "manual".to_string(),
             review_status: "pending".to_string(),
             extra: BTreeMap::new(),
         }
@@ -645,6 +645,34 @@ impl Default for MediaManifestDoc {
             assets: Vec::new(),
             extra: BTreeMap::new(),
         }
+    }
+}
+
+impl MediaManifestDoc {
+    /// Register missing image references from `bundle` in-memory without writing to disk.
+    /// Newly added entries use `source = "author-added"`, `generated_by = "manual"`,
+    /// `review_status = "pending"` (matching `manifest_service.py:225-249`).
+    /// Returns the number of entries added.
+    pub fn register_missing_in_memory(&mut self, bundle: &CourseBundle) -> usize {
+        let refs = collect_course_media_references(bundle);
+        let mut existing: BTreeSet<String> = self
+            .assets
+            .iter()
+            .map(|e| e.asset.trim().replace('\\', "/"))
+            .collect();
+        let mut added = 0usize;
+        for img in refs.images {
+            if existing.insert(img.clone()) {
+                self.assets.push(MediaManifestEntry::new(img));
+                added += 1;
+            }
+        }
+        added
+    }
+
+    /// Alias of [`MediaManifestDoc::register_missing_in_memory`].
+    pub fn register_missing_references(&mut self, bundle: &CourseBundle) -> usize {
+        self.register_missing_in_memory(bundle)
     }
 }
 
@@ -722,6 +750,27 @@ impl Default for AudioManifestDoc {
             assets: Vec::new(),
             extra: BTreeMap::new(),
         }
+    }
+}
+
+impl AudioManifestDoc {
+    /// Register missing non-TTS audio references from `bundle` in-memory without writing to disk.
+    /// Returns the number of entries added.
+    pub fn register_missing_in_memory(&mut self, bundle: &CourseBundle) -> usize {
+        let refs = collect_course_media_references(bundle);
+        let mut existing: BTreeSet<String> = self
+            .assets
+            .iter()
+            .map(|e| e.asset.trim().replace('\\', "/"))
+            .collect();
+        let mut added = 0usize;
+        for aud in refs.audios {
+            if existing.insert(aud.clone()) {
+                self.assets.push(AudioManifestEntry::new(aud));
+                added += 1;
+            }
+        }
+        added
     }
 }
 
@@ -817,7 +866,23 @@ pub fn load_audio_manifest_doc(course_dir: &Path) -> AudioManifestDoc {
 
 pub fn save_audio_manifest_doc(course_dir: &Path, doc: &AudioManifestDoc) -> Result<(), String> {
     let path = course_dir.join("audio_manifest.json");
+    if doc.assets.is_empty() && !path.is_file() {
+        return Ok(());
+    }
     write_json_atomic(&path, doc).map_err(|e| format!("写入 audio_manifest.json 失败: {e}"))
+}
+
+/// Save both `media_manifest.json` and `audio_manifest.json` atomically.
+/// Skips creating an empty `audio_manifest.json` if `audio_doc.assets.is_empty()` and
+/// the file did not previously exist (matching Python `manifest_dialog.py`).
+pub fn save_manifests(
+    course_dir: &Path,
+    media_doc: &MediaManifestDoc,
+    audio_doc: &AudioManifestDoc,
+) -> Result<(), String> {
+    save_media_manifest_doc(course_dir, media_doc)?;
+    save_audio_manifest_doc(course_dir, audio_doc)?;
+    Ok(())
 }
 
 pub fn load_audio_manifest_entries(course_dir: &Path) -> Vec<AudioManifestEntry> {
@@ -839,24 +904,11 @@ pub fn register_missing_media_entries(
     bundle: &CourseBundle,
     course_dir: &Path,
 ) -> Result<(usize, usize), String> {
-    let refs = collect_course_media_references(bundle);
     let mut media_doc = load_media_manifest_doc(course_dir);
     let mut audio_doc = load_audio_manifest_doc(course_dir);
 
-    let mut added_img = 0usize;
-    for img in &refs.images {
-        if !media_doc.assets.iter().any(|e| e.asset == *img) {
-            media_doc.assets.push(MediaManifestEntry::new(img.clone()));
-            added_img += 1;
-        }
-    }
-    let mut added_aud = 0usize;
-    for aud in &refs.audios {
-        if !audio_doc.assets.iter().any(|e| e.asset == *aud) {
-            audio_doc.assets.push(AudioManifestEntry::new(aud.clone()));
-            added_aud += 1;
-        }
-    }
+    let added_img = media_doc.register_missing_in_memory(bundle);
+    let added_aud = audio_doc.register_missing_in_memory(bundle);
 
     if added_img > 0 {
         save_media_manifest_doc(course_dir, &media_doc)?;
@@ -891,6 +943,24 @@ pub fn bump_semver_patch(ver: &str) -> String {
         .map(|n| n.to_string())
         .collect::<Vec<_>>()
         .join(".")
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FinalizeDeliveryOptions {
+    /// Whether to bump `index.version` (and `expressions_version` when vocab/expressions changed).
+    /// Defaults to `false` so finalization never mutates version numbers unless explicitly requested.
+    pub bump_version: bool,
+}
+
+/// Finalize and atomically save the course according to `options`.
+/// When `options.bump_version == false`, neither `index.version` nor `expressions_version`
+/// (nor `index.extra["expressionsVersion"]`) is touched.
+pub fn finalize_course_delivery(
+    store: &mut turna_course_core::CourseStore,
+    validator: &dyn turna_course_core::CourseValidator,
+    options: &FinalizeDeliveryOptions,
+) -> turna_course_core::SaveResult {
+    finalize_course_with_bump(store, validator, options.bump_version)
 }
 
 /// Confirm finalization: optionally bump `index.version` (and `expressions_version` when vocab
@@ -1720,6 +1790,24 @@ fn load_documents_from_bundle(bundle: &CourseBundle) -> Result<Map<String, Value
     Ok(docs)
 }
 
+/// Options for `.turnapack` v1/v2 export (supports custom `display_name` and `license` overrides).
+#[derive(Debug, Clone, Default)]
+pub struct TurnapackOptions {
+    pub display_name: Option<String>,
+    pub license: Option<String>,
+    pub repo_root: Option<PathBuf>,
+}
+
+impl TurnapackOptions {
+    pub fn for_course(course_dir: &Path) -> Self {
+        Self {
+            display_name: None,
+            license: None,
+            repo_root: find_workspace_or_repo_root(course_dir),
+        }
+    }
+}
+
 /// Export a Flutter-compatible `.turnapack` (`turnapack/1` JSON when no media, or `turnapack/2` ZIP
 /// with `pack.json` + `media/...` when media exists), rewriting all course IDs to `ll-<code>-`.
 pub fn deliver_turnapack(
@@ -1739,15 +1827,39 @@ pub fn deliver_turnapack_with_repo(
     license: &str,
     repo_root: Option<&Path>,
 ) -> Result<String, String> {
+    let opts = TurnapackOptions {
+        display_name: None,
+        license: (!license.trim().is_empty()).then(|| license.trim().to_string()),
+        repo_root: repo_root.map(Path::to_path_buf),
+    };
+    deliver_turnapack_with_options(bundle, course_dir, out_path, &opts)
+}
+
+/// Export a `.turnapack` with full options (including custom `display_name` override).
+pub fn deliver_turnapack_with_options(
+    bundle: &CourseBundle,
+    course_dir: &Path,
+    out_path: &Path,
+    options: &TurnapackOptions,
+) -> Result<String, String> {
     let docs = load_documents_from_bundle(bundle)?;
     let index_obj = docs
         .get("index.json")
         .and_then(Value::as_object)
         .ok_or_else(|| "index.json 必须是对象".to_string())?;
-    let license_override = (!license.trim().is_empty()).then_some(license.trim());
-    let profile = resolve_language_profile(index_obj, None, None, license_override)?;
+    let display_override = options
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let license_override = options
+        .license
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let profile = resolve_language_profile(index_obj, None, display_override, license_override)?;
 
-    let reserved = builtin_codes(repo_root)?;
+    let reserved = builtin_codes(options.repo_root.as_deref())?;
     if reserved.contains(&profile.code) {
         return Err(format!(
             "语言代码 {} 是内置课，不能导出为外部包",

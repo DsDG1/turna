@@ -31,6 +31,13 @@ pub struct UsageSummary {
     pub total: UsageSnapshot,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelPricing {
+    pub input_per_million: f64,
+    pub output_per_million: f64,
+    pub currency: &'static str,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct UsageRecord {
     ts: String,
@@ -39,6 +46,8 @@ struct UsageRecord {
     prompt_tokens: u64,
     completion_tokens: u64,
     cost_usd: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cost_cny: Option<f64>,
     ok: bool,
 }
 
@@ -108,9 +117,16 @@ impl UsageTracker {
     }
 
     pub fn record(&self, model: &str, prompt_tokens: u64, completion_tokens: u64) {
-        let (in_per_m, out_per_m) = price_per_million_usd(model);
-        let cost_usd = (prompt_tokens as f64 / 1_000_000.0) * in_per_m
-            + (completion_tokens as f64 / 1_000_000.0) * out_per_m;
+        let (cost_usd, cost_cny) = if let Some((in_cny, out_cny)) = price_per_million_cny(model) {
+            let cny = (prompt_tokens as f64 / 1_000_000.0) * in_cny
+                + (completion_tokens as f64 / 1_000_000.0) * out_cny;
+            (cny / USD_TO_CNY, cny)
+        } else {
+            let (in_per_m, out_per_m) = price_per_million_usd(model);
+            let usd = (prompt_tokens as f64 / 1_000_000.0) * in_per_m
+                + (completion_tokens as f64 / 1_000_000.0) * out_per_m;
+            (usd, usd * USD_TO_CNY)
+        };
         let now = Local::now();
         let rec = UsageRecord {
             ts: now.format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -119,6 +135,7 @@ impl UsageTracker {
             prompt_tokens,
             completion_tokens,
             cost_usd,
+            cost_cny: Some(cost_cny),
             ok: true,
         };
         self.commit_record(rec);
@@ -133,6 +150,7 @@ impl UsageTracker {
             prompt_tokens: 0,
             completion_tokens: 0,
             cost_usd: 0.0,
+            cost_cny: Some(0.0),
             ok: false,
         };
         self.commit_record(rec);
@@ -208,7 +226,105 @@ fn apply_record(snap: &mut UsageSnapshot, rec: &UsageRecord) {
     snap.completion_tokens += rec.completion_tokens;
     snap.total_tokens += rec.prompt_tokens + rec.completion_tokens;
     snap.estimated_cost_usd += rec.cost_usd;
-    snap.estimated_cost_cny = snap.estimated_cost_usd * USD_TO_CNY;
+    snap.estimated_cost_cny += rec.cost_cny.unwrap_or(rec.cost_usd * USD_TO_CNY);
+}
+
+/// Native model pricing entry (per 1M tokens) aligned with `ai_presets.py`.
+/// Returns `None` for unknown or local models so callers can render token-only displays.
+pub fn pricing_for_model(model: &str) -> Option<ModelPricing> {
+    let m = model.trim().to_ascii_lowercase();
+    if m.is_empty() || m.contains("ollama") || m.contains(":7b") || m.contains(":14b") {
+        return None;
+    }
+    match m.as_str() {
+        "deepseek-v4.1-flash" | "deepseek-v4-flash" => Some(ModelPricing {
+            input_per_million: 0.5,
+            output_per_million: 2.0,
+            currency: "CNY",
+        }),
+        "deepseek-v4.1-pro" | "deepseek-v4-pro" => Some(ModelPricing {
+            input_per_million: 2.0,
+            output_per_million: 8.0,
+            currency: "CNY",
+        }),
+        "deepseek-chat" => Some(ModelPricing {
+            input_per_million: 1.0,
+            output_per_million: 4.0,
+            currency: "CNY",
+        }),
+        "deepseek-reasoner" => Some(ModelPricing {
+            input_per_million: 4.0,
+            output_per_million: 16.0,
+            currency: "CNY",
+        }),
+        "mimo-v2.6-pro" | "mimo-v2.5-pro" => Some(ModelPricing {
+            input_per_million: 1.0,
+            output_per_million: 4.0,
+            currency: "CNY",
+        }),
+        "mimo-v2.6" | "mimo-v2.5" => Some(ModelPricing {
+            input_per_million: 0.8,
+            output_per_million: 3.2,
+            currency: "CNY",
+        }),
+        "gpt-4o" => Some(ModelPricing {
+            input_per_million: 2.5,
+            output_per_million: 10.0,
+            currency: "USD",
+        }),
+        "gpt-4o-mini" => Some(ModelPricing {
+            input_per_million: 0.15,
+            output_per_million: 0.60,
+            currency: "USD",
+        }),
+        _ if m.starts_with("deepseek-") => Some(ModelPricing {
+            input_per_million: 1.0,
+            output_per_million: 4.0,
+            currency: "CNY",
+        }),
+        _ if m.starts_with("mimo-") => Some(ModelPricing {
+            input_per_million: 1.0,
+            output_per_million: 4.0,
+            currency: "CNY",
+        }),
+        _ if m.starts_with("gpt-") => Some(ModelPricing {
+            input_per_million: 2.5,
+            output_per_million: 10.0,
+            currency: "USD",
+        }),
+        _ => None,
+    }
+}
+
+/// Native CNY price per 1M tokens `(input_cny, output_cny)`.
+/// Returns `None` for unknown or local models (mirroring `ai_usage.py`).
+pub fn price_per_million_cny(model: &str) -> Option<(f64, f64)> {
+    let p = pricing_for_model(model)?;
+    if p.currency == "CNY" {
+        Some((p.input_per_million, p.output_per_million))
+    } else {
+        Some((p.input_per_million * USD_TO_CNY, p.output_per_million * USD_TO_CNY))
+    }
+}
+
+/// Token estimation heuristic matching `ai_usage.py`:
+/// `ascii_chars / 4.0 + non_ascii_chars / 2.0` (returns 0 for empty string, >= 1 otherwise).
+pub fn estimate_tokens_from_text(text: &str) -> u64 {
+    if text.is_empty() {
+        return 0;
+    }
+    let mut ascii_chars = 0usize;
+    let mut non_ascii_chars = 0usize;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii_chars += 1;
+        } else {
+            non_ascii_chars += 1;
+        }
+    }
+    ((ascii_chars as f64 / 4.0) + (non_ascii_chars as f64 / 2.0))
+        .ceil()
+        .max(1.0) as u64
 }
 
 pub fn price_per_million_usd(model: &str) -> (f64, f64) {

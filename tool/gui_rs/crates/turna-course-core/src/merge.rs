@@ -213,11 +213,29 @@ pub fn validate_section_for_merge(
 
     let mut local_units = HashSet::new();
     let mut local_lessons = HashSet::new();
+    let mut other_units = HashSet::new();
+    let mut other_lessons = HashSet::new();
+    for s in &bundle.sections {
+        if !check_existing_ids && s.id == incoming.id {
+            continue;
+        }
+        for u in &s.units {
+            other_units.insert(u.id.as_str());
+            for l in &u.lessons {
+                other_lessons.insert(l.id.as_str());
+            }
+        }
+    }
     for u in &incoming.units {
         if u.id.trim().is_empty() {
             errs.push("存在空 unit id".to_string());
-        } else if !local_units.insert(u.id.clone()) {
-            errs.push(format!("section 内重复 unit id「{}」", u.id));
+        } else {
+            if !local_units.insert(u.id.clone()) {
+                errs.push(format!("section 内重复 unit id「{}」", u.id));
+            }
+            if other_units.contains(u.id.as_str()) {
+                errs.push(format!("unit id「{}」与其他章节冲突", u.id));
+            }
         }
         if u.lessons.len() > 40 {
             errs.push(format!(
@@ -229,8 +247,43 @@ pub fn validate_section_for_merge(
         for l in &u.lessons {
             if l.id.trim().is_empty() {
                 errs.push(format!("unit「{}」中存在空 lesson id", u.id));
-            } else if !local_lessons.insert(l.id.clone()) {
-                errs.push(format!("section 内重复 lesson id「{}」", l.id));
+            } else {
+                if !local_lessons.insert(l.id.clone()) {
+                    errs.push(format!("section 内重复 lesson id「{}」", l.id));
+                }
+                if other_lessons.contains(l.id.as_str()) {
+                    errs.push(format!("lesson id「{}」与其他章节冲突", l.id));
+                }
+            }
+        }
+    }
+
+    // Run NativeCourseValidator on a transient single-section bundle containing existing + embedded resources.
+    if errs.is_empty() {
+        let mut probe_sec = incoming.clone();
+        let mut probe_bundle = CourseBundle {
+            index: bundle.index.clone(),
+            sections: vec![],
+            vocab: bundle.vocab.clone(),
+            expressions: bundle.expressions.clone(),
+            grammar_points: bundle.grammar_points.clone(),
+            ..CourseBundle::default()
+        };
+        let _ = merge_section_resources_into_bundle(&mut probe_bundle, &mut probe_sec);
+        probe_bundle.index.sections = vec![SectionShell {
+            id: probe_sec.id.clone(),
+            name: probe_sec.name.clone(),
+            description: probe_sec.description.clone(),
+            level: probe_sec.level.clone(),
+            prerequisite_section_ids: probe_sec.prerequisite_section_ids.clone(),
+            file: format!("sections/{}.json", probe_sec.id),
+            extra: BTreeMap::new(),
+        }];
+        probe_bundle.sections.push(probe_sec);
+        let val = crate::native_validator::NativeCourseValidator.validate_bundle(&probe_bundle);
+        if !val.ok {
+            for p in val.problems.into_iter().filter(|p| p.level == crate::validator::ProblemLevel::Error) {
+                errs.push(format!("[{}] {}", p.path, p.message));
             }
         }
     }
@@ -595,6 +648,133 @@ pub fn apply_lessons_into_unit(
         }
     }
     (added, replaced)
+}
+
+/// Import incoming units into a specific existing `target_section_id`
+/// (mirrors `ImportTargetDialog` `into_section` target).
+pub fn apply_units_into_section(
+    store: &mut CourseStore,
+    target_section_id: &str,
+    mut incoming: Section,
+    overwrite: bool,
+) -> (usize, usize) {
+    store.push_undo();
+    let _ = merge_section_resources_into_bundle(&mut store.bundle, &mut incoming);
+
+    let mut used_unit_ids: HashSet<String> = HashSet::new();
+    let mut used_lesson_ids: HashSet<String> = HashSet::new();
+    for s in &store.bundle.sections {
+        for u in &s.units {
+            used_unit_ids.insert(u.id.clone());
+            for l in &u.lessons {
+                used_lesson_ids.insert(l.id.clone());
+            }
+        }
+    }
+
+    let mut added_units = 0usize;
+    let mut replaced_units = 0usize;
+    if let Some(sec) = store
+        .bundle
+        .sections
+        .iter_mut()
+        .find(|s| s.id == target_section_id)
+    {
+        for mut inc_u in incoming.units {
+            if let Some(pos) = sec.units.iter().position(|ex| ex.id == inc_u.id) {
+                if overwrite {
+                    sec.units[pos] = inc_u;
+                    replaced_units += 1;
+                }
+                continue;
+            }
+            if used_unit_ids.contains(&inc_u.id) {
+                inc_u.id = unique_suffixed_id(&inc_u.id, &used_unit_ids, "u");
+            }
+            used_unit_ids.insert(inc_u.id.clone());
+            for l in &mut inc_u.lessons {
+                if used_lesson_ids.contains(&l.id) {
+                    let new_id = unique_suffixed_id(&l.id, &used_lesson_ids, "l");
+                    let name = l.name.clone();
+                    *l = l.clone_with_fresh_ids(Some(name));
+                    l.id = new_id;
+                }
+                used_lesson_ids.insert(l.id.clone());
+            }
+            sec.units.push(inc_u);
+            added_units += 1;
+        }
+    }
+    crate::io::project_section_shells(&mut store.bundle.index, &store.bundle.sections);
+    (added_units, replaced_units)
+}
+
+/// Bulk multi-section import plan item (mirrors `import_strategy.py:plan_bulk_import`).
+#[derive(Debug, Clone)]
+pub struct BulkImportItem {
+    pub incoming_id: String,
+    pub incoming_name: String,
+    pub strategy: ImportStrategy,
+    pub preview: MergePreviewSummary,
+    pub validation_errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BulkImportPlan {
+    pub items: Vec<BulkImportItem>,
+}
+
+impl BulkImportPlan {
+    pub fn total_errors(&self) -> usize {
+        self.items.iter().map(|i| i.validation_errors.len()).sum()
+    }
+}
+
+pub fn plan_bulk_import(
+    bundle: &CourseBundle,
+    sections: &[Section],
+    strategy: ImportStrategy,
+) -> BulkImportPlan {
+    let mut items = Vec::with_capacity(sections.len());
+    for sec in sections {
+        let preview = preview_section_merge(bundle, sec, strategy);
+        let check_existing = strategy == ImportStrategy::AppendAsNew;
+        let validation_errors = validate_section_for_merge(bundle, sec, check_existing);
+        items.push(BulkImportItem {
+            incoming_id: sec.id.clone(),
+            incoming_name: sec.name.clone(),
+            strategy,
+            preview,
+            validation_errors,
+        });
+    }
+    BulkImportPlan { items }
+}
+
+/// Atomically import multiple sections in a single Undo step (mirrors `CompositeImportCommand`).
+pub fn apply_bulk_import(
+    store: &mut CourseStore,
+    sections: Vec<Section>,
+    strategy: ImportStrategy,
+) -> Vec<(String, MergePreviewSummary)> {
+    if sections.is_empty() {
+        return Vec::new();
+    }
+    let snapshot_before = store.bundle.clone();
+    let mut results = Vec::with_capacity(sections.len());
+    for sec in sections {
+        let res = apply_section_merge(store, sec, strategy);
+        results.push(res);
+    }
+    // Collapse intermediate undo snapshots from individual merges into one atomic composite undo.
+    let after = store.bundle.clone();
+    for _ in 0..results.len() {
+        let _ = store.undo();
+    }
+    store.bundle = snapshot_before;
+    store.push_undo();
+    store.bundle = after;
+    results
 }
 
 /// Helper to parse a `serde_json::Value` draft into a `Section` for merge preview/apply.

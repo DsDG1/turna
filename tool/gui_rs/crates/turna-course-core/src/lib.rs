@@ -32,8 +32,9 @@ pub use grading::{
     K_READ_ALOUD_PASS_RATIO,
 };
 pub use health::{
-    audit_course, build_repair_plan, compute_section_quality_mean, iter_lesson_interactions,
-    HealthFinding, HealthSeverity, RepairStep,
+    action_title, audit_course, audit_course_summary, build_repair_plan,
+    compute_section_quality_mean, is_completion_finding, iter_lesson_interactions,
+    HealthAuditSummary, HealthFinding, HealthSeverity, RepairStep,
 };
 pub use io::{
     decode_utf8_or_gbk, export_vocab_csv, import_vocab_csv, is_course_dir, load_course,
@@ -46,19 +47,21 @@ pub use media_service::{
     ALLOWED_AUDIO_EXTENSIONS, ALLOWED_IMAGE_EXTENSIONS,
 };
 pub use merge::{
-    apply_lessons_into_unit, apply_section_merge, build_section_merge_plan,
-    extract_section_resources, merge_section_resources_into_bundle, parse_section_draft,
-    preview_section_merge, unique_suffixed_id, validate_section_for_merge, ImportStrategy,
-    LessonMergePlan, MergeItemAction, MergePreviewSummary, SectionMergePlan, UnitMergePlan,
+    apply_bulk_import, apply_lessons_into_unit, apply_section_merge, apply_units_into_section,
+    build_section_merge_plan, extract_section_resources, merge_section_resources_into_bundle,
+    parse_section_draft, plan_bulk_import, preview_section_merge, unique_suffixed_id,
+    validate_section_for_merge, BulkImportItem, BulkImportPlan, ImportStrategy, LessonMergePlan,
+    MergeItemAction, MergePreviewSummary, SectionMergePlan, UnitMergePlan,
 };
 pub use model::{
-    CourseBundle, CourseIndex, ExpressionEntry, GrammarPoint, Lesson, ResourceKind, ResourceRefs,
-    Section, SectionShell, Unit, VocabEntry,
+    CourseBundle, CourseIndex, ExpressionEntry, GrammarPoint, ItemLocation, Lesson, ResourceKind,
+    ResourceRefs, Section, SectionShell, Unit, VocabEntry,
 };
 pub use native_validator::NativeCourseValidator;
 pub use pedagogy::{
-    arrange_choice, evaluate_lesson_pedagogy, is_valid_cefr_level, level_rule,
-    phase_two_prompt_block, LevelRule, PedagogyFinding,
+    arrange_choice, distractor_rules_block, evaluate_lesson_pedagogy, is_valid_cefr_level,
+    language_pack_block, level_guide_block, level_rule, pedagogy_prompt_block,
+    phase_two_prompt_block, template_gradient_block, LevelRule, PedagogyFinding,
 };
 pub use presets::{
     apply_preset_to_lesson, apply_preset_to_lesson_with_vocab, build_preset_lesson,
@@ -67,8 +70,9 @@ pub use presets::{
 pub use scaffold::{init_new_course, NewCourseConfig};
 pub use schema::{
     default_guide_block, default_guide_page, empty_dialogue_scene, empty_reading_passage,
-    switch_runtime_type, switch_template, FieldKind, FieldSpec, InteractionType,
-    ListeningPhaseType, TemplateType, ALLOWED_TAGS, GUIDE_BLOCK_TYPES, LESSON_TYPES, POS_TAGS,
+    normalize_item, slugify, switch_runtime_type, switch_template, FieldKind, FieldSpec,
+    InteractionType, ListeningPhaseType, TemplateType, ALLOWED_TAGS, GUIDE_BLOCK_TYPES,
+    LESSON_TYPES, POS_TAGS,
 };
 pub use stats::{OverviewStats, SectionSummary};
 pub use store::{humanize_problem, CourseStore, SaveResult};

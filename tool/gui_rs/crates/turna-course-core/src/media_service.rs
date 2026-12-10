@@ -6,8 +6,7 @@
 use std::path::{Component, Path, PathBuf};
 
 pub const ALLOWED_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "svg"];
-pub const ALLOWED_AUDIO_EXTENSIONS: &[&str] =
-    &["mp3", "ogg", "wav", "m4a", "aac", "opus", "flac"];
+pub const ALLOWED_AUDIO_EXTENSIONS: &[&str] = &["mp3", "ogg", "wav", "m4a", "aac", "opus"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
@@ -31,6 +30,8 @@ impl MediaKind {
 }
 
 /// Map a course language code (e.g. `tr`, `tr-TR`, `fr`) to the canonical `assets/sounds/<dir>` name.
+/// Mirrors `tool/course_cli.py:sound_directory_for_language` (only `tr` maps to `turkish`; other
+/// ISO base codes are preserved verbatim).
 pub fn language_sound_dir(language: &str) -> String {
     let base = language
         .trim()
@@ -39,20 +40,8 @@ pub fn language_sound_dir(language: &str) -> String {
         .unwrap_or("")
         .to_ascii_lowercase();
     match base.as_str() {
-        "tr" => "turkish".to_string(),
-        "fr" => "french".to_string(),
-        "de" => "german".to_string(),
-        "es" => "spanish".to_string(),
-        "ja" => "japanese".to_string(),
-        "ko" => "korean".to_string(),
-        "zh" => "chinese".to_string(),
-        "en" => "english".to_string(),
-        "ar" => "arabic".to_string(),
-        "ru" => "russian".to_string(),
-        "it" => "italian".to_string(),
-        "pt" => "portuguese".to_string(),
-        other if !other.is_empty() => other.to_string(),
-        _ => "turkish".to_string(),
+        "tr" | "turkish" | "" => "turkish".to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -257,11 +246,17 @@ pub fn resolve_course_asset_path(
     asset_ref: &str,
 ) -> Option<PathBuf> {
     let trimmed = asset_ref.trim();
-    if trimmed.is_empty() || is_internal_media_uri(trimmed) || trimmed.contains("://") {
+    if trimmed.is_empty() || is_internal_media_uri(trimmed) {
+        return None;
+    }
+    if reject_unsafe_media_value(trimmed).is_err() {
         return None;
     }
 
     let norm = trimmed.replace('\\', "/");
+    if norm.starts_with("media/media/") {
+        return None;
+    }
     let mut roots: Vec<PathBuf> = vec![course_dir.to_path_buf()];
     if let Some(parent) = course_dir.parent() {
         if !roots.iter().any(|r| r == parent) {

@@ -9,13 +9,20 @@ use egui_dock::{DockArea, NodeIndex, SurfaceIndex, TabViewer};
 use tokio::runtime::Runtime;
 use turna_ai::AiClient;
 use turna_course_core::{
-    convert_apkg_to_sections, humanize_problem, init_new_course, parse_apkg, CourseCliValidator,
-    CourseStore, NativeCourseValidator, NewCourseConfig, ProblemLevel,
+    apply_bulk_import, convert_apkg_to_sections, humanize_problem, init_new_course, parse_apkg,
+    project_section_shells, CourseCliValidator, CourseStore, ImportStrategy,
+    NativeCourseValidator, NewCourseConfig, ProblemLevel, TemplateType,
 };
 use turna_experience::{
-    build_publish_brief, build_save_brief, run_git_skill_summary, run_pos_skill,
-    run_save_pipeline, run_soft_autopilot, run_term_conflict_skill, MemoryStore, PolicyDecision,
-    RoutedIntent, SuggestionAction,
+    ai_balance_lesson_skill, ai_batch_polish_resources, ai_batch_regenerate_lessons_skill,
+    ai_batch_regenerate_units_skill, ai_boost_distractors, ai_explain_git_diff,
+    ai_fill_listening_gaps_skill, ai_fill_listening_transcript_gap_skill,
+    ai_fill_resource_stubs_batch, ai_generate_commit_message, ai_generate_reading_passage_skill,
+    ai_generate_similar_item, ai_regenerate_lesson_skill, ai_regenerate_unit_skill,
+    ai_spiral_vocab_unit_skill, batch_set_lesson_template, build_publish_brief, build_save_brief,
+    convert_item_to_listening, route_user_intent_meta, run_git_skill_summary, run_pos_skill,
+    run_save_pipeline, run_soft_autopilot, run_term_conflict_skill, CoursePatch, MemoryStore,
+    PolicyDecision, RoutedIntent, SuggestionAction,
 };
 
 use crate::dialogs::ai_tools::{show_ai_tools_dialogs, AiToolsExternalAction, AiToolsState};
@@ -23,7 +30,9 @@ use crate::dialogs::audio::{show_audio_dialog, AudioDialogState};
 use crate::dialogs::command_palette::{
     show_command_palette, CommandPaletteState, PaletteAction,
 };
-use crate::dialogs::course_plan::{show_course_plan_window, CoursePlanWindowState};
+use crate::dialogs::course_plan::{
+    show_course_plan_window, CoursePlanAction, CoursePlanWindowState,
+};
 use crate::dialogs::delivery::{
     show_delivery_dialog, DeliveryDialogAction, DeliveryDialogState,
 };
@@ -50,7 +59,7 @@ use crate::ui_kit::{
 use crate::views::copilot::{
     show_ambient_banner, show_copilot_dock, show_experience_review_modals,
     show_goal_sandbox_dialog, show_job_tray_button, show_job_tray_window, show_preview_host_strip,
-    CopilotOutput, CopilotState,
+    CopilotBgEvent, CopilotOutput, CopilotState, PreviewHostOutcome,
 };
 use crate::views::editor::{show_editor_panel, EditorExternalAction, EditorState};
 use crate::views::git_library::GitLibraryAction;
@@ -58,7 +67,7 @@ use crate::views::overview::{show_overview_view, OverviewAction, OverviewState};
 use crate::views::resources::{show_resources_view, ResourceTab, ResourcesState};
 use crate::views::teacher::{show_teacher_view, TeacherAction, TeacherViewState};
 use crate::views::tree::{show_course_tree, TreeExternalAction, TreeState};
-use crate::views::workshop::{show_workshop_view, WorkshopState};
+use crate::views::workshop::{show_workshop_view, WorkshopAction, WorkshopState};
 use crate::views::SelectedNode;
 use crate::workspace::{build_dock_style, Pane, WorkspacePreset, WorkspaceState};
 
@@ -91,6 +100,15 @@ pub struct TurnaEditorApp {
     new_lesson_dialog: NewLessonDialogState,
     pending_dirty_action: Option<PendingDirtyAction>,
     allow_close: bool,
+    gallery_mode: bool,
+    #[allow(dead_code)]
+    gallery_tab: u8,
+    #[allow(dead_code)]
+    active_surface: &'static str,
+    #[allow(dead_code)]
+    last_saved_hhmm: Option<String>,
+    #[allow(dead_code)]
+    last_window_title: String,
     status_message: String,
     status_is_error: bool,
     validation_selected: BTreeSet<usize>,
@@ -113,7 +131,10 @@ impl TurnaEditorApp {
         let data_root = directories::ProjectDirs::from("com", "turna", "TurnaCourseEditor")
             .map(|d| d.data_local_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from(".turna_var"));
-        let ai_client = Arc::new(AiClient::with_usage_log(data_root.join("ai_usage.jsonl")));
+        let ai_client = Arc::new(
+            AiClient::with_usage_log(data_root.join("ai_usage.jsonl"))
+                .with_cache_dir(data_root.join("ai_cache")),
+        );
         let workshop_root =
             turna_ai::default_workshop_root(initial_dir.as_deref(), data_root.join("textbooks"));
         let plans_root = turna_ai::default_course_plans_root(
@@ -127,8 +148,11 @@ impl TurnaEditorApp {
         copilot_state
             .bus
             .attach_defer_store(data_root.join("experience_defer.json"));
-        copilot_state.memory = MemoryStore::with_author_path(data_root.join("author_profile.json"));
+        copilot_state.memory = MemoryStore::with_data_root(data_root.clone());
         copilot_state.policy.config = settings.to_policy_config();
+
+        let mut teacher_state = TeacherViewState::default();
+        teacher_state.preview_fix_suggest_enabled = settings.experience_preview_fix_suggest;
 
         let mut app = Self {
             rt,
@@ -145,7 +169,7 @@ impl TurnaEditorApp {
             workshop_state: WorkshopState::new(workshop_root),
             overview_state: OverviewState::default(),
             resources_state: ResourcesState::default(),
-            teacher_state: TeacherViewState::default(),
+            teacher_state,
             copilot_state,
             course_plan_state: CoursePlanWindowState::new(plans_root),
             delivery_dialog: DeliveryDialogState::default(),
@@ -159,6 +183,11 @@ impl TurnaEditorApp {
             new_lesson_dialog: NewLessonDialogState::default(),
             pending_dirty_action: None,
             allow_close: false,
+            gallery_mode: false,
+            gallery_tab: 0,
+            active_surface: "editor",
+            last_saved_hhmm: None,
+            last_window_title: String::new(),
             status_message: "就绪 — 选择或新建本地课程开始创作".to_string(),
             status_is_error: false,
             validation_selected: BTreeSet::new(),
@@ -169,6 +198,19 @@ impl TurnaEditorApp {
             app.open_course_dir_immediate(&dir);
         }
         app
+    }
+
+    pub fn enable_gallery_mode(&mut self) {
+        self.gallery_mode = true;
+    }
+
+    fn is_ai_configured(&self) -> bool {
+        let cfg = self.settings.to_ai_config();
+        !cfg.api_key.trim().is_empty()
+            || cfg.is_local_ollama()
+            || std::env::var("DEEPSEEK_API_KEY").is_ok()
+            || std::env::var("OPENAI_API_KEY").is_ok()
+            || std::env::var("TURNA_AI_API_KEY").is_ok()
     }
 
     fn set_status(&mut self, msg: impl Into<String>, is_err: bool) {
@@ -204,6 +246,18 @@ impl TurnaEditorApp {
         }
         match self.store.load(dir) {
             Ok(()) => {
+                // Full course-switch state teardown across all views & dialogs
+                self.editor_state.reset_for_course_switch();
+                self.tree_state.reset_for_course_switch();
+                self.resources_state.reset_for_course_switch();
+                self.teacher_state.reset_for_course_switch();
+                self.delivery_dialog.reset_for_course_switch();
+                self.audio_dialog.reset_for_course_switch();
+                self.preview_dialog.reset_for_course_switch();
+                self.validation_selected.clear();
+                self.last_saved_hhmm = None;
+                self.copilot_state.memory.clear_session();
+
                 self.selected = self
                     .store
                     .bundle
@@ -212,6 +266,10 @@ impl TurnaEditorApp {
                     .map(|s| SelectedNode::Section(s.id.clone()))
                     .unwrap_or(SelectedNode::None);
                 self.overview_state.health.scanned = false;
+
+                // Automatic fast native validation on course open so P0 & badges are accurate immediately
+                let _ = self.store.run_validation(&NativeCourseValidator);
+
                 let persist_proj = self
                     .copilot_state
                     .policy
@@ -219,6 +277,7 @@ impl TurnaEditorApp {
                     .flags
                     .persist_project_memory;
                 self.copilot_state.memory.attach_course(dir, persist_proj);
+                self.copilot_state.suggestion_ctx.ai_configured = self.is_ai_configured();
                 self.copilot_state.refresh(&self.store);
                 self.settings.record_recent_dir(dir);
                 self.status_message = format!("已加载课程目录: {}", dir.display());
@@ -236,6 +295,10 @@ impl TurnaEditorApp {
     fn create_and_open_course(&mut self, dir: PathBuf, cfg: NewCourseConfig) {
         match init_new_course(&dir, &cfg) {
             Ok(_) => {
+                if let Some(parent) = dir.parent() {
+                    self.settings.last_init_dir = parent.display().to_string();
+                    self.settings.save();
+                }
                 self.op_log.record("新建课程", dir.display().to_string());
                 self.open_course_dir_immediate(&dir);
             }
@@ -248,8 +311,9 @@ impl TurnaEditorApp {
     }
 
     fn do_save(&mut self) -> bool {
+        let eff = self.copilot_state.policy.effective_flags();
         let include_brief = self.copilot_state.policy.config.flags.auto_save_brief;
-        let run_auto = self.settings.experience_soft_autopilot_on_save;
+        let run_auto = eff.soft_autopilot_on_save;
         let pipe = match (&self.cli_validator, self.use_cli_validator) {
             (Some(v), true) => run_save_pipeline(&mut self.store, v, run_auto, include_brief),
             _ => run_save_pipeline(
@@ -260,6 +324,14 @@ impl TurnaEditorApp {
             ),
         };
         let ok = pipe.ok;
+        if ok {
+            self.last_saved_hhmm = Some(chrono::Local::now().format("%H:%M").to_string());
+            if let Some(ref a) = pipe.autopilot_summary {
+                if a.total_changes() > 0 {
+                    self.copilot_state.bus.metrics.soft_runs += 1;
+                }
+            }
+        }
         let auto_suffix = match &pipe.autopilot_summary {
             Some(a) if a.total_changes() > 0 => format!("（{}）", a.human_summary()),
             _ => String::new(),
@@ -269,11 +341,19 @@ impl TurnaEditorApp {
         if !ok || pipe.warnings_count > 0 {
             self.workspace.focus_or_open(Pane::Validation);
         }
-        if let Some(hint) = pipe.quality_hint {
-            self.toasts.push(hint.clone(), ToastKind::Warn);
-            self.copilot_state.last_feedback = Some(hint);
-        } else if let Some(brief) = pipe.save_brief {
-            self.copilot_state.last_feedback = Some(brief);
+        match (&pipe.save_brief, &pipe.quality_hint) {
+            (Some(brief), Some(hint)) => {
+                self.toasts.push(hint.clone(), ToastKind::Warn);
+                self.copilot_state.last_feedback = Some(format!("{brief}\n{hint}"));
+            }
+            (None, Some(hint)) => {
+                self.toasts.push(hint.clone(), ToastKind::Warn);
+                self.copilot_state.last_feedback = Some(hint.clone());
+            }
+            (Some(brief), None) => {
+                self.copilot_state.last_feedback = Some(brief.clone());
+            }
+            (None, None) => {}
         }
         self.copilot_state.refresh(&self.store);
         self.op_log.record_with_telemetry(
@@ -306,33 +386,15 @@ impl TurnaEditorApp {
                     self.set_status("该 .apkg 文件中未解析到可导入的卡片/牌组", true);
                     return;
                 }
-                self.store.push_undo();
-                let mut added_secs = 0usize;
-                let mut first_sid = None;
-                for sec in sections {
-                    if first_sid.is_none() {
-                        first_sid = Some(sec.id.clone());
-                    }
-                    let file = format!("sections/{}.json", sec.id);
-                    self.store.bundle.index.sections.push(turna_course_core::SectionShell {
-                        id: sec.id.clone(),
-                        name: sec.name.clone(),
-                        description: sec.description.clone(),
-                        level: sec.level.clone(),
-                        prerequisite_section_ids: sec.prerequisite_section_ids.clone(),
-                        file,
-                        extra: Default::default(),
-                    });
-                    self.store.bundle.sections.push(sec);
-                    added_secs += 1;
-                }
-                if let Some(sid) = first_sid {
-                    self.selected = SelectedNode::Section(sid);
+                let results = apply_bulk_import(&mut self.store, sections, ImportStrategy::AppendAsNew);
+                if let Some((first_sid, _)) = results.first() {
+                    self.selected = SelectedNode::Section(first_sid.clone());
                     self.workspace.focus_or_open(Pane::Editor);
                 }
                 self.copilot_state.refresh(&self.store);
                 let msg = format!(
-                    "已导入 Anki 牌组：新增 {added_secs} 个章节（含 {} 张卡片，支持 Ctrl+Z 撤销）",
+                    "已安全导入 Anki 牌组：新增 {} 个章节（含 {} 张卡片，自动去重 ID 并支持单步 Ctrl+Z 撤销）",
+                    results.len(),
                     col.cards.len()
                 );
                 self.op_log.record_with_telemetry(
@@ -379,13 +441,15 @@ impl TurnaEditorApp {
             PaletteAction::OpenCoursePlan => self.course_plan_state.open = true,
             PaletteAction::OpenDeliveryCheck => {
                 if self.store.is_loaded() {
+                    self.delivery_dialog.teacher_mode = self.workspace.is_open(Pane::Teacher);
+                    self.delivery_dialog.publish_brief = build_publish_brief(&self.store);
                     self.delivery_dialog.run_check(&self.store);
                     self.delivery_dialog.open = true;
                 }
             }
             PaletteAction::OpenAudioGenerator => {
                 if self.store.is_loaded() {
-                    self.audio_dialog.scan(&self.store);
+                    self.audio_dialog.scan(&self.store, &self.settings);
                     self.audio_dialog.open = true;
                 }
             }
@@ -417,7 +481,37 @@ impl TurnaEditorApp {
             PaletteAction::NewCourse => self.request_new_course_dialog(),
             PaletteAction::ImportAnkiApkg => self.do_import_anki_apkg(),
             PaletteAction::TriggerVoiceInput => {
-                self.handle_routed_intent(RoutedIntent::RunVoiceSkill);
+                let dec = self
+                    .copilot_state
+                    .policy
+                    .evaluate("voice.capture", false, false, 0.0);
+                if let PolicyDecision::Deny(msg) = dec {
+                    self.set_status(msg, true);
+                } else {
+                    let lang = self.store.bundle.index.language.clone();
+                    self.copilot_state.start_voice_capture(
+                        self.settings.voice_whisper_cli.clone(),
+                        true,
+                        lang,
+                    );
+                }
+            }
+            PaletteAction::ExecuteIntent(raw) => {
+                let meta = route_user_intent_meta(&raw, &self.store);
+                self.copilot_state.memory.session.push_intent(&raw);
+                if raw.trim_start().starts_with('/') {
+                    let base = raw.split_whitespace().next().unwrap_or(&raw);
+                    self.copilot_state.memory.record_slash(
+                        base,
+                        self.copilot_state
+                            .policy
+                            .config
+                            .flags
+                            .persist_author_memory,
+                    );
+                }
+                self.copilot_state.bus.metrics.commands_executed += 1;
+                self.handle_routed_intent(meta.intent);
             }
             PaletteAction::SaveCourse => {
                 if self.store.is_loaded() {
@@ -512,27 +606,57 @@ impl TurnaEditorApp {
             }
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::D) {
                 let msg = self.copilot_state.policy.emergency_demote();
-                self.settings.experience_mode = "observer".to_string();
+                self.settings.experience_mode = "copilot".to_string();
                 self.settings.experience_flags.dangerous_skill_lock = true;
                 self.settings.save();
                 self.copilot_state.last_feedback = Some(msg.clone());
                 self.copilot_state.refresh(&self.store);
                 self.set_status(msg, false);
-            } else if i.consume_key(Modifiers::COMMAND, Key::D) {
-                if let SelectedNode::Lesson {
-                    section_id,
-                    unit_id,
-                    lesson_id,
-                } = self.selected.clone()
-                {
-                    if let Some(new_id) = self.store.clone_lesson(&section_id, &unit_id, &lesson_id)
-                    {
-                        self.selected = SelectedNode::Lesson {
+            } else if i.consume_key(Modifiers::COMMAND, Key::D) && !wants_kb {
+                if !self.tree_state.multi_selected.is_empty() {
+                    let targets: Vec<(String, String, String)> =
+                        self.tree_state.multi_selected.iter().cloned().collect();
+                    let mut cloned = 0usize;
+                    let mut last_node = None;
+                    for (sid, uid, lid) in targets {
+                        if let Some(new_id) = self.store.clone_lesson(&sid, &uid, &lid) {
+                            cloned += 1;
+                            last_node = Some(SelectedNode::Lesson {
+                                section_id: sid,
+                                unit_id: uid,
+                                lesson_id: new_id,
+                            });
+                        }
+                    }
+                    if let Some(n) = last_node {
+                        self.selected = n;
+                    }
+                    self.set_status(format!("已批量克隆 {cloned} 节课时"), false);
+                } else {
+                    match self.selected.clone() {
+                        SelectedNode::Lesson {
                             section_id,
                             unit_id,
-                            lesson_id: new_id,
-                        };
-                        self.status_message = "已克隆课时".to_string();
+                            lesson_id,
+                        } => {
+                            if let Some(new_id) =
+                                self.store.clone_lesson(&section_id, &unit_id, &lesson_id)
+                            {
+                                self.selected = SelectedNode::Lesson {
+                                    section_id,
+                                    unit_id,
+                                    lesson_id: new_id,
+                                };
+                                self.set_status("已克隆课时", false);
+                            }
+                        }
+                        SelectedNode::Unit { .. } | SelectedNode::Section(_) => {
+                            self.set_status(
+                                "Ctrl+D 快捷克隆仅针对课时生效；可在课程树右键克隆单元或章节",
+                                false,
+                            );
+                        }
+                        SelectedNode::None => {}
                     }
                 }
             }
@@ -573,7 +697,7 @@ impl eframe::App for TurnaEditorApp {
         }
 
         self.handle_shortcuts(ctx);
-        self.copilot_state.poll_bg_events();
+        self.copilot_state.poll_bg_events(&mut self.store);
 
         // Capture completed viewport screenshot for Experience OS `screenshot_skill`
         if self.copilot_state.pending_screenshot_question.is_some() {
@@ -847,7 +971,7 @@ impl eframe::App for TurnaEditorApp {
                                 )
                                 .clicked()
                             {
-                                self.audio_dialog.scan(&self.store);
+                                self.audio_dialog.scan(&self.store, &self.settings);
                                 self.audio_dialog.open = true;
                                 ui.close_menu();
                             }
@@ -929,7 +1053,7 @@ impl eframe::App for TurnaEditorApp {
             });
 
         // Bottom status bar + optional PreviewHost strip on distinct chrome surface
-        let mut confirmed_action: Option<SuggestionAction> = None;
+        let mut preview_outcome = PreviewHostOutcome::None;
         egui::TopBottomPanel::bottom("status_bar")
             .frame(
                 egui::Frame::new()
@@ -938,9 +1062,7 @@ impl eframe::App for TurnaEditorApp {
                     .inner_margin(egui::Margin::symmetric(14, 6)),
             )
             .show(ctx, |ui| {
-            if let Some(act) = show_preview_host_strip(ui, &mut self.copilot_state) {
-                confirmed_action = Some(act);
-            }
+            preview_outcome = show_preview_host_strip(ui, &mut self.copilot_state);
 
             ui.horizontal(|ui| {
                 let color = if self.status_is_error {
@@ -976,8 +1098,42 @@ impl eframe::App for TurnaEditorApp {
             });
         });
 
-        if let Some(act) = confirmed_action {
-            self.apply_suggestion_action(act);
+        match preview_outcome {
+            PreviewHostOutcome::None => {}
+            PreviewHostOutcome::ConfirmSuggestion(act) => {
+                self.apply_suggestion_action(act);
+            }
+            PreviewHostOutcome::ApplyPendingPatch {
+                title,
+                skill_id,
+                patch,
+                snapshot,
+            } => {
+                match snapshot.apply_patch_atomic(&mut self.store, &patch) {
+                    Ok(n) => {
+                        project_section_shells(
+                            &mut self.store.bundle.index,
+                            &self.store.bundle.sections,
+                        );
+                        self.copilot_state.bus.push_timeline_entry(
+                            &skill_id,
+                            format!("应用补丁：{title}（{n} 处变更）"),
+                            &skill_id,
+                            "",
+                            "Ctrl+Z 可撤销",
+                            false,
+                        );
+                        let msg = format!("✅ 已应用补丁：{title}（{n} 处变更，支持 Ctrl+Z 撤销）");
+                        self.set_status(msg.clone(), false);
+                        self.copilot_state.last_feedback = Some(msg);
+                        self.copilot_state.refresh(&self.store);
+                    }
+                    Err(e) => {
+                        self.set_status(format!("应用补丁失败：{e}"), true);
+                        self.copilot_state.last_feedback = Some(format!("⚠ 应用补丁失败：{e}"));
+                    }
+                }
+            }
         }
 
         // Sync Copilot open state & handle quick `[` / `]` suggestion navigation
@@ -1227,7 +1383,9 @@ impl eframe::App for TurnaEditorApp {
                 self.manifest_dialog.open_and_load(&self.store);
             }
         }
-        show_manifest_dialog(ctx, &mut self.manifest_dialog, &self.store);
+        if show_manifest_dialog(ctx, &mut self.manifest_dialog, &self.store) {
+            self.delivery_dialog.refresh_async(&self.store);
+        }
         show_audio_dialog(
             ctx,
             &mut self.audio_dialog,
@@ -1247,12 +1405,18 @@ impl eframe::App for TurnaEditorApp {
                 section_id,
                 prompt,
                 feedback_ids,
+                expected_section_hash,
             } => {
+                let fb_cnt = feedback_ids.len();
                 self.selected = SelectedNode::Section(section_id.clone());
-                self.ai_tools
-                    .open_node_edit(SelectedNode::Section(section_id), &prompt);
+                self.ai_tools.open_feedback_revision(
+                    section_id,
+                    &prompt,
+                    feedback_ids,
+                    expected_section_hash,
+                );
                 self.set_status(
-                    format!("已载入 {} 条审校批注至 AI 局部编辑器", feedback_ids.len()),
+                    format!("已载入 {fb_cnt} 条审校批注至 AI 局部编辑器"),
                     false,
                 );
             }
@@ -1273,14 +1437,21 @@ impl eframe::App for TurnaEditorApp {
                 self.selected = node;
                 self.workspace.focus_or_open(Pane::Editor);
             }
-            AiToolsExternalAction::Applied(msg) => {
-                self.set_status(msg, false);
+            AiToolsExternalAction::Applied {
+                message,
+                section_id,
+                feedback_ids,
+            } => {
+                self.set_status(message, false);
                 self.copilot_state.refresh(&self.store);
-                self.preview_dialog
-                    .on_course_updated_after_ai_apply(&self.store);
+                self.preview_dialog.on_course_updated_after_ai_apply(
+                    &self.store,
+                    section_id.as_deref(),
+                    &feedback_ids,
+                );
             }
         }
-        if let Some(target) = show_course_plan_window(
+        match show_course_plan_window(
             ctx,
             &mut self.course_plan_state,
             &mut self.store,
@@ -1288,8 +1459,15 @@ impl eframe::App for TurnaEditorApp {
             &ai_cfg,
             &self.rt,
         ) {
-            self.selected = target;
-            self.workspace.focus_or_open(Pane::Editor);
+            CoursePlanAction::None => {}
+            CoursePlanAction::JumpToNode(target) => {
+                self.selected = target;
+                self.workspace.focus_or_open(Pane::Editor);
+            }
+            CoursePlanAction::OpenWebPreview(sec_id) => {
+                self.preview_dialog
+                    .open_for_section(&self.store, &self.settings, &sec_id);
+            }
         }
 
         if let Some(msg) = show_goal_sandbox_dialog(
@@ -1316,7 +1494,23 @@ impl eframe::App for TurnaEditorApp {
             self.set_status(msg, false);
             self.copilot_state.refresh(&self.store);
         }
-        show_job_tray_window(ctx, &mut self.copilot_state);
+        if let Some(node_id) = show_job_tray_window(ctx, &mut self.copilot_state) {
+            if let Some((sid, uid, lid)) = self.store.locate_node_by_path(&node_id) {
+                self.selected = match (uid, lid) {
+                    (Some(u), Some(l)) => SelectedNode::Lesson {
+                        section_id: sid,
+                        unit_id: u,
+                        lesson_id: l,
+                    },
+                    (Some(u), None) => SelectedNode::Unit {
+                        section_id: sid,
+                        unit_id: u,
+                    },
+                    _ => SelectedNode::Section(sid),
+                };
+                self.workspace.focus_or_open(Pane::Editor);
+            }
+        }
 
         if show_settings_dialog(
             ctx,
@@ -1333,7 +1527,21 @@ impl eframe::App for TurnaEditorApp {
             self.copilot_state.refresh(&self.store);
         }
 
-        if let Some(action) = show_command_palette(ctx, &mut self.palette_state, &self.store) {
+        let recent_intents: Vec<String> = self
+            .copilot_state
+            .memory
+            .session
+            .recent_intents
+            .iter()
+            .cloned()
+            .collect();
+        if let Some(action) = show_command_palette(
+            ctx,
+            &mut self.palette_state,
+            &self.store,
+            self.copilot_state.policy.config.flags.allow_voice_skill,
+            &recent_intents,
+        ) {
             self.execute_palette_action(ctx, action);
         }
 
@@ -1456,6 +1664,67 @@ impl TurnaEditorApp {
             SuggestionAction::OpenTermConflicts => {
                 self.handle_routed_intent(RoutedIntent::RunTermConflictSkill);
             }
+            SuggestionAction::FillEmptyLessonAi {
+                section_id,
+                unit_id,
+                lesson_id,
+            } => {
+                self.selected = SelectedNode::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                };
+                self.handle_routed_intent(RoutedIntent::FillEmptyLesson);
+            }
+            SuggestionAction::FillResourceStubs => {
+                self.handle_routed_intent(RoutedIntent::FillResourceStubs);
+            }
+            SuggestionAction::BatchPolishResources => {
+                self.handle_routed_intent(RoutedIntent::BatchPolishResources);
+            }
+            SuggestionAction::FillListeningGaps { section_id } => {
+                self.selected = SelectedNode::Section(section_id);
+                self.handle_routed_intent(RoutedIntent::FillListeningGaps);
+            }
+            SuggestionAction::GenerateReadingPassage {
+                section_id,
+                unit_id,
+                lesson_id,
+            } => {
+                self.selected = SelectedNode::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                };
+                self.handle_routed_intent(RoutedIntent::GenerateReadingPassage);
+            }
+            SuggestionAction::SpiralVocabUnit {
+                section_id,
+                unit_id,
+            } => {
+                self.selected = SelectedNode::Unit {
+                    section_id,
+                    unit_id,
+                };
+                self.handle_routed_intent(RoutedIntent::SpiralVocabUnit);
+            }
+            SuggestionAction::EditFocusedNode { kind, node_id } => {
+                if let Some((sid, uid, lid)) = self.store.locate_node_by_path(&node_id) {
+                    self.selected = match (kind.as_str(), uid, lid) {
+                        ("lesson", Some(u), Some(l)) => SelectedNode::Lesson {
+                            section_id: sid,
+                            unit_id: u,
+                            lesson_id: l,
+                        },
+                        ("unit", Some(u), _) => SelectedNode::Unit {
+                            section_id: sid,
+                            unit_id: u,
+                        },
+                        _ => SelectedNode::Section(sid),
+                    };
+                }
+                self.handle_routed_intent(RoutedIntent::TriggerAiNodeEdit(String::new()));
+            }
         }
     }
 
@@ -1510,7 +1779,7 @@ impl TurnaEditorApp {
             }
             RoutedIntent::OpenAudioGenerator => {
                 if self.store.is_loaded() {
-                    self.audio_dialog.scan(&self.store);
+                    self.audio_dialog.scan(&self.store, &self.settings);
                     self.audio_dialog.open = true;
                 }
             }
@@ -1663,10 +1932,14 @@ impl TurnaEditorApp {
                     return;
                 }
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("图片", &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"])
+                    .add_filter(
+                        "图片或 PDF",
+                        &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "pdf"],
+                    )
                     .pick_file()
                 {
-                    self.copilot_state.start_ocr_file(path);
+                    let lang = self.store.bundle.index.language.clone();
+                    self.copilot_state.start_ocr_file(path, lang);
                 }
             }
             RoutedIntent::RunScreenshotSkill(question) => {
@@ -1693,8 +1966,12 @@ impl TurnaEditorApp {
                     self.copilot_state.last_feedback = Some(msg);
                     return;
                 }
-                self.copilot_state
-                    .start_voice_capture(self.settings.voice_whisper_cli.clone());
+                let lang = self.store.bundle.index.language.clone();
+                self.copilot_state.start_voice_capture(
+                    self.settings.voice_whisper_cli.clone(),
+                    false,
+                    lang,
+                );
             }
             RoutedIntent::RunPosSkill => {
                 if self.store.is_loaded() {
@@ -1837,6 +2114,906 @@ impl TurnaEditorApp {
             RoutedIntent::ResetCircuitBreakers => {
                 self.copilot_state.bus.reset_all_circuits();
                 self.copilot_state.last_feedback = Some("⚡ 已重置全部技能熔断器".to_string());
+            }
+            RoutedIntent::GenerateReadingPassage => {
+                if let SelectedNode::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                } = self.selected.clone()
+                {
+                    if let Some((sec, lesson)) = self
+                        .store
+                        .bundle
+                        .sections
+                        .iter()
+                        .find(|s| s.id == section_id)
+                        .and_then(|s| {
+                            s.units
+                                .iter()
+                                .find(|u| u.id == unit_id)
+                                .and_then(|u| u.lessons.iter().find(|l| l.id == lesson_id))
+                                .map(|l| (s, l.clone()))
+                        })
+                    {
+                        let level = sec.level.clone().unwrap_or_else(|| "A1".to_string());
+                        let vocab = self.store.bundle.vocab.clone();
+                        let client = Arc::clone(&self.ai_client);
+                        let cfg = self.settings.to_ai_config();
+                        let tx = self.copilot_state.bg_tx.clone();
+                        self.copilot_state.preview_busy = true;
+                        let _ = self.copilot_state.register_cancellable_job(
+                            "skill.reading_gen",
+                            "AI 生成阅读篇章",
+                            Some(lesson_id.clone()),
+                        );
+                        self.rt.spawn(async move {
+                            match ai_generate_reading_passage_skill(
+                                &client, &cfg, &lesson, &level, &vocab,
+                            )
+                            .await
+                            {
+                                Ok(after) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
+                                        job_id: "skill.reading_gen".to_string(),
+                                        skill_id: "reading.passages_gen".to_string(),
+                                        title: format!("生成阅读篇章：{}", lesson.name),
+                                        summary: "已生成 readingPassage 与阅读理解题".to_string(),
+                                        patch: CoursePatch::LessonPatch {
+                                            section_id,
+                                            unit_id,
+                                            lesson_id,
+                                            before: lesson,
+                                            after,
+                                        },
+                                    });
+                                }
+                                Err(error) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                        job_id: "skill.reading_gen".to_string(),
+                                        skill_id: "reading.passages_gen".to_string(),
+                                        error,
+                                    });
+                                }
+                            }
+                        });
+                    }
+                } else {
+                    self.copilot_state.last_feedback =
+                        Some("请先在课程树中选中一节阅读课时再执行 `/reading-gen`".to_string());
+                }
+            }
+            RoutedIntent::FillEmptyLesson => {
+                if let SelectedNode::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                } = self.selected.clone()
+                {
+                    if let Some((sec, lesson)) = self
+                        .store
+                        .bundle
+                        .sections
+                        .iter()
+                        .find(|s| s.id == section_id)
+                        .and_then(|s| {
+                            s.units
+                                .iter()
+                                .find(|u| u.id == unit_id)
+                                .and_then(|u| u.lessons.iter().find(|l| l.id == lesson_id))
+                                .map(|l| (s.clone(), l.clone()))
+                        })
+                    {
+                        let client = Arc::clone(&self.ai_client);
+                        let cfg = self.settings.to_ai_config();
+                        let lang = self.store.bundle.index.language.clone();
+                        let tx = self.copilot_state.bg_tx.clone();
+                        self.copilot_state.preview_busy = true;
+                        let _ = self.copilot_state.register_cancellable_job(
+                            "skill.fill_empty",
+                            "AI 填充空课时",
+                            Some(lesson_id.clone()),
+                        );
+                        self.rt.spawn(async move {
+                            match ai_regenerate_lesson_skill(
+                                &client,
+                                &cfg,
+                                &sec,
+                                &unit_id,
+                                &lesson_id,
+                                "为空课时补齐完整教学阶段、互动题型与词库引用",
+                                &lang,
+                            )
+                            .await
+                            {
+                                Ok(patch) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
+                                        job_id: "skill.fill_empty".to_string(),
+                                        skill_id: "lesson.fill_empty".to_string(),
+                                        title: format!("填充空课：{}", lesson.name),
+                                        summary: "已生成课时完整内容补丁".to_string(),
+                                        patch,
+                                    });
+                                }
+                                Err(error) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                        job_id: "skill.fill_empty".to_string(),
+                                        skill_id: "lesson.fill_empty".to_string(),
+                                        error,
+                                    });
+                                }
+                            }
+                        });
+                    }
+                } else {
+                    self.copilot_state.last_feedback =
+                        Some("请先在课程树选中一节空课时再执行 `/lesson.fill_empty`".to_string());
+                }
+            }
+            RoutedIntent::SpiralVocabUnit => {
+                let target = match &self.selected {
+                    SelectedNode::Unit {
+                        section_id,
+                        unit_id,
+                    }
+                    | SelectedNode::Lesson {
+                        section_id,
+                        unit_id,
+                        ..
+                    } => Some((section_id.clone(), unit_id.clone())),
+                    SelectedNode::Section(sid) => self
+                        .store
+                        .bundle
+                        .sections
+                        .iter()
+                        .find(|s| s.id == *sid)
+                        .and_then(|s| s.units.first())
+                        .map(|u| (sid.clone(), u.id.clone())),
+                    SelectedNode::None => None,
+                };
+                if let Some((sid, uid)) = target {
+                    if let Some(before) = self
+                        .store
+                        .bundle
+                        .sections
+                        .iter()
+                        .find(|s| s.id == sid)
+                        .cloned()
+                    {
+                        let vocab = self.store.bundle.vocab.clone();
+                        let client = Arc::clone(&self.ai_client);
+                        let cfg = self.settings.to_ai_config();
+                        let tx = self.copilot_state.bg_tx.clone();
+                        self.copilot_state.preview_busy = true;
+                        let _ = self.copilot_state.register_cancellable_job(
+                            "skill.spiral_vocab",
+                            "AI 单元词汇螺旋复现",
+                            Some(uid.clone()),
+                        );
+                        self.rt.spawn(async move {
+                            match ai_spiral_vocab_unit_skill(&client, &cfg, &before, &uid, &vocab)
+                                .await
+                            {
+                                Ok(after) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
+                                        job_id: "skill.spiral_vocab".to_string(),
+                                        skill_id: "unit.spiral_vocab".to_string(),
+                                        title: format!("单元词汇螺旋复现：{uid}"),
+                                        summary: "已为单元后续课时织入新授词汇巩固练习".to_string(),
+                                        patch: CoursePatch::SectionPatch {
+                                            section_id: sid,
+                                            before,
+                                            after,
+                                        },
+                                    });
+                                }
+                                Err(error) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                        job_id: "skill.spiral_vocab".to_string(),
+                                        skill_id: "unit.spiral_vocab".to_string(),
+                                        error,
+                                    });
+                                }
+                            }
+                        });
+                    }
+                } else {
+                    self.copilot_state.last_feedback =
+                        Some("请先选中一个单元再执行 `/spiral`".to_string());
+                }
+            }
+            RoutedIntent::FillListeningGaps | RoutedIntent::FillListeningTranscriptGap => {
+                let is_transcript_only = matches!(intent, RoutedIntent::FillListeningTranscriptGap);
+                let sid = match &self.selected {
+                    SelectedNode::Section(s)
+                    | SelectedNode::Unit { section_id: s, .. }
+                    | SelectedNode::Lesson { section_id: s, .. } => Some(s.clone()),
+                    SelectedNode::None => self.store.bundle.sections.first().map(|s| s.id.clone()),
+                };
+                if let Some(section_id) = sid {
+                    if let Some(before) = self
+                        .store
+                        .bundle
+                        .sections
+                        .iter()
+                        .find(|s| s.id == section_id)
+                        .cloned()
+                    {
+                        let client = Arc::clone(&self.ai_client);
+                        let cfg = self.settings.to_ai_config();
+                        let tx = self.copilot_state.bg_tx.clone();
+                        let (job_id, skill_id, title) = if is_transcript_only {
+                            (
+                                "skill.listening_transcript",
+                                "listening.transcript_gap",
+                                format!("补全听力原文：{section_id}"),
+                            )
+                        } else {
+                            (
+                                "skill.listening_gaps",
+                                "listening.fill_gaps",
+                                format!("补全听力音频与练习：{section_id}"),
+                            )
+                        };
+                        self.copilot_state.preview_busy = true;
+                        let _ = self.copilot_state.register_cancellable_job(
+                            job_id,
+                            &title,
+                            Some(section_id.clone()),
+                        );
+                        self.rt.spawn(async move {
+                            let res = if is_transcript_only {
+                                ai_fill_listening_transcript_gap_skill(&client, &cfg, &before).await
+                            } else {
+                                ai_fill_listening_gaps_skill(&client, &cfg, &before).await
+                            };
+                            match res {
+                                Ok(after) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
+                                        job_id: job_id.to_string(),
+                                        skill_id: skill_id.to_string(),
+                                        title,
+                                        summary: "已补全听力阶段内容".to_string(),
+                                        patch: CoursePatch::SectionPatch {
+                                            section_id,
+                                            before,
+                                            after,
+                                        },
+                                    });
+                                }
+                                Err(error) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                        job_id: job_id.to_string(),
+                                        skill_id: skill_id.to_string(),
+                                        error,
+                                    });
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+            RoutedIntent::DedupeResources => {
+                if self.store.is_loaded() {
+                    self.resources_state.last_duplicates =
+                        turna_course_core::detect_duplicates(&self.store.bundle);
+                    self.resources_state.last_conflicts =
+                        turna_course_core::detect_term_conflicts(&self.store.bundle);
+                    self.resources_state.audit_modal_open = true;
+                    self.workspace.focus_or_open(Pane::Resources);
+                    self.copilot_state.last_feedback =
+                        Some("已打开资源库重复项检查与合并弹窗".to_string());
+                }
+            }
+            RoutedIntent::FillResourceStubs => {
+                if self.store.is_loaded() {
+                    let bundle = self.store.bundle.clone();
+                    let client = Arc::clone(&self.ai_client);
+                    let cfg = self.settings.to_ai_config();
+                    let tx = self.copilot_state.bg_tx.clone();
+                    self.copilot_state.preview_busy = true;
+                    let _ = self.copilot_state.register_cancellable_job(
+                        "skill.fill_stubs",
+                        "AI 批量补全待补资源",
+                        None,
+                    );
+                    self.rt.spawn(async move {
+                        match ai_fill_resource_stubs_batch(&client, &cfg, &bundle, &[]).await {
+                            Ok(patches) if patches.is_empty() => {
+                                let _ = tx.send(CopilotBgEvent::SkillTextReport {
+                                    job_id: "skill.fill_stubs".to_string(),
+                                    skill_id: "resource.fill_stubs_batch".to_string(),
+                                    title: "资源补全检查".to_string(),
+                                    body: "未发现待补 `[待补]` 或 `needs-review` 资源条目。".to_string(),
+                                });
+                            }
+                            Ok(patches) => {
+                                let cnt = patches.len();
+                                let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
+                                    job_id: "skill.fill_stubs".to_string(),
+                                    skill_id: "resource.fill_stubs_batch".to_string(),
+                                    title: format!("批量补全 {cnt} 条待补资源"),
+                                    summary: format!("将更新 {cnt} 个字段并清理 needs-review 标签"),
+                                    patch: CoursePatch::BatchPatch {
+                                        label: "批量补全资源".to_string(),
+                                        patches,
+                                    },
+                                });
+                            }
+                            Err(error) => {
+                                let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                    job_id: "skill.fill_stubs".to_string(),
+                                    skill_id: "resource.fill_stubs_batch".to_string(),
+                                    error,
+                                });
+                            }
+                        }
+                    });
+                }
+            }
+            RoutedIntent::BatchPolishResources => {
+                if self.store.is_loaded() {
+                    let ids: Vec<String> =
+                        self.resources_state.selected_ids.iter().cloned().collect();
+                    let table = match self.resources_state.tab {
+                        ResourceTab::Expressions => "expressions",
+                        ResourceTab::Grammar => "grammar",
+                        _ => "vocab",
+                    };
+                    let bundle = self.store.bundle.clone();
+                    let client = Arc::clone(&self.ai_client);
+                    let cfg = self.settings.to_ai_config();
+                    let tx = self.copilot_state.bg_tx.clone();
+                    self.copilot_state.preview_busy = true;
+                    let _ = self.copilot_state.register_cancellable_job(
+                        "skill.polish_resources",
+                        "AI 批量润色资源",
+                        None,
+                    );
+                    self.rt.spawn(async move {
+                        match ai_batch_polish_resources(&client, &cfg, &bundle, table, &ids).await {
+                            Ok(patches) if patches.is_empty() => {
+                                let _ = tx.send(CopilotBgEvent::SkillTextReport {
+                                    job_id: "skill.polish_resources".to_string(),
+                                    skill_id: "resource.batch_polish".to_string(),
+                                    title: "资源润色结果".to_string(),
+                                    body: "所选资源无需修改或未生成有效字段补丁。".to_string(),
+                                });
+                            }
+                            Ok(patches) => {
+                                let cnt = patches.len();
+                                let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
+                                    job_id: "skill.polish_resources".to_string(),
+                                    skill_id: "resource.batch_polish".to_string(),
+                                    title: format!("批量润色资源（{cnt} 处修改）"),
+                                    summary: format!("表 `{table}` 润色补丁已就绪"),
+                                    patch: CoursePatch::BatchPatch {
+                                        label: "批量润色资源".to_string(),
+                                        patches,
+                                    },
+                                });
+                            }
+                            Err(error) => {
+                                let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                    job_id: "skill.polish_resources".to_string(),
+                                    skill_id: "resource.batch_polish".to_string(),
+                                    error,
+                                });
+                            }
+                        }
+                    });
+                }
+            }
+            RoutedIntent::RegenerateNode(instr) => {
+                match self.selected.clone() {
+                    SelectedNode::Lesson {
+                        section_id,
+                        unit_id,
+                        lesson_id,
+                    } => {
+                        if let Some(sec) = self
+                            .store
+                            .bundle
+                            .sections
+                            .iter()
+                            .find(|s| s.id == section_id)
+                            .cloned()
+                        {
+                            let client = Arc::clone(&self.ai_client);
+                            let cfg = self.settings.to_ai_config();
+                            let lang = self.store.bundle.index.language.clone();
+                            let tx = self.copilot_state.bg_tx.clone();
+                            self.copilot_state.preview_busy = true;
+                            let _ = self.copilot_state.register_cancellable_job(
+                                "skill.regen_node",
+                                "AI 重生成课时",
+                                Some(lesson_id.clone()),
+                            );
+                            self.rt.spawn(async move {
+                                match ai_regenerate_lesson_skill(
+                                    &client, &cfg, &sec, &unit_id, &lesson_id, &instr, &lang,
+                                )
+                                .await
+                                {
+                                    Ok(patch) => {
+                                        let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
+                                            job_id: "skill.regen_node".to_string(),
+                                            skill_id: "lesson.regenerate".to_string(),
+                                            title: format!("重生成课时：{lesson_id}"),
+                                            summary: "已完成课时重生成".to_string(),
+                                            patch,
+                                        });
+                                    }
+                                    Err(error) => {
+                                        let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                            job_id: "skill.regen_node".to_string(),
+                                            skill_id: "lesson.regenerate".to_string(),
+                                            error,
+                                        });
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    SelectedNode::Unit {
+                        section_id,
+                        unit_id,
+                    } => {
+                        if let Some(sec) = self
+                            .store
+                            .bundle
+                            .sections
+                            .iter()
+                            .find(|s| s.id == section_id)
+                            .cloned()
+                        {
+                            let client = Arc::clone(&self.ai_client);
+                            let cfg = self.settings.to_ai_config();
+                            let lang = self.store.bundle.index.language.clone();
+                            let tx = self.copilot_state.bg_tx.clone();
+                            self.copilot_state.preview_busy = true;
+                            let _ = self.copilot_state.register_cancellable_job(
+                                "skill.regen_unit",
+                                "AI 重生成单元",
+                                Some(unit_id.clone()),
+                            );
+                            self.rt.spawn(async move {
+                                match ai_regenerate_unit_skill(
+                                    &client, &cfg, &sec, &unit_id, &instr, &lang,
+                                )
+                                .await
+                                {
+                                    Ok(patch) => {
+                                        let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
+                                            job_id: "skill.regen_unit".to_string(),
+                                            skill_id: "unit.regenerate".to_string(),
+                                            title: format!("重生成单元：{unit_id}"),
+                                            summary: "已完成单元重生成".to_string(),
+                                            patch,
+                                        });
+                                    }
+                                    Err(error) => {
+                                        let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                            job_id: "skill.regen_unit".to_string(),
+                                            skill_id: "unit.regenerate".to_string(),
+                                            error,
+                                        });
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    SelectedNode::Section(_) => {
+                        self.handle_routed_intent(RoutedIntent::TriggerAiNodeEdit(instr));
+                    }
+                    SelectedNode::None => {
+                        self.copilot_state.last_feedback =
+                            Some("请先选中一个章节/单元/课时再执行 `/regenerate`".to_string());
+                    }
+                }
+            }
+            RoutedIntent::BatchRegenerateLessons(instr) => {
+                let mut by_sec: std::collections::BTreeMap<String, Vec<(String, String)>> =
+                    Default::default();
+                for (sid, uid, lid) in &self.tree_state.multi_selected {
+                    by_sec
+                        .entry(sid.clone())
+                        .or_default()
+                        .push((uid.clone(), lid.clone()));
+                }
+                if let Some((sid, targets)) = by_sec.into_iter().next() {
+                    if let Some(sec) = self.store.bundle.sections.iter().find(|s| s.id == sid).cloned() {
+                        let client = Arc::clone(&self.ai_client);
+                        let cfg = self.settings.to_ai_config();
+                        let lang = self.store.bundle.index.language.clone();
+                        let tx = self.copilot_state.bg_tx.clone();
+                        self.copilot_state.preview_busy = true;
+                        let _ = self.copilot_state.register_cancellable_job(
+                            "skill.batch_regen_lessons",
+                            "AI 批量重生成课时",
+                            Some(sid),
+                        );
+                        self.rt.spawn(async move {
+                            match ai_batch_regenerate_lessons_skill(
+                                &client, &cfg, &sec, &targets, &instr, &lang,
+                            )
+                            .await
+                            {
+                                Ok(patch) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
+                                        job_id: "skill.batch_regen_lessons".to_string(),
+                                        skill_id: "lesson.batch_regenerate".to_string(),
+                                        title: format!("批量重生成 {} 节课时", targets.len()),
+                                        summary: "批量课时补丁已就绪".to_string(),
+                                        patch,
+                                    });
+                                }
+                                Err(error) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                        job_id: "skill.batch_regen_lessons".to_string(),
+                                        skill_id: "lesson.batch_regenerate".to_string(),
+                                        error,
+                                    });
+                                }
+                            }
+                        });
+                    }
+                } else {
+                    self.copilot_state.last_feedback =
+                        Some("请在课程树多选课时后再执行 `/batch-regen`".to_string());
+                }
+            }
+            RoutedIntent::BatchRegenerateUnits(instr) => {
+                let sid = match &self.selected {
+                    SelectedNode::Section(s)
+                    | SelectedNode::Unit { section_id: s, .. }
+                    | SelectedNode::Lesson { section_id: s, .. } => Some(s.clone()),
+                    SelectedNode::None => self.store.bundle.sections.first().map(|s| s.id.clone()),
+                };
+                if let Some(section_id) = sid {
+                    if let Some(sec) = self
+                        .store
+                        .bundle
+                        .sections
+                        .iter()
+                        .find(|s| s.id == section_id)
+                        .cloned()
+                    {
+                        let unit_ids: Vec<String> = sec.units.iter().map(|u| u.id.clone()).collect();
+                        let client = Arc::clone(&self.ai_client);
+                        let cfg = self.settings.to_ai_config();
+                        let lang = self.store.bundle.index.language.clone();
+                        let tx = self.copilot_state.bg_tx.clone();
+                        self.copilot_state.preview_busy = true;
+                        let _ = self.copilot_state.register_cancellable_job(
+                            "skill.batch_regen_units",
+                            "AI 批量重生成单元",
+                            Some(section_id),
+                        );
+                        self.rt.spawn(async move {
+                            match ai_batch_regenerate_units_skill(
+                                &client, &cfg, &sec, &unit_ids, &instr, &lang,
+                            )
+                            .await
+                            {
+                                Ok(patch) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
+                                        job_id: "skill.batch_regen_units".to_string(),
+                                        skill_id: "unit.batch_regenerate".to_string(),
+                                        title: format!("批量重生成 {} 个单元", unit_ids.len()),
+                                        summary: "批量单元补丁已就绪".to_string(),
+                                        patch,
+                                    });
+                                }
+                                Err(error) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                        job_id: "skill.batch_regen_units".to_string(),
+                                        skill_id: "unit.batch_regenerate".to_string(),
+                                        error,
+                                    });
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+            RoutedIntent::BalanceLesson => {
+                if let SelectedNode::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                } = self.selected.clone()
+                {
+                    if let Some((sec, lesson)) = self
+                        .store
+                        .bundle
+                        .sections
+                        .iter()
+                        .find(|s| s.id == section_id)
+                        .and_then(|s| {
+                            s.units
+                                .iter()
+                                .find(|u| u.id == unit_id)
+                                .and_then(|u| u.lessons.iter().find(|l| l.id == lesson_id))
+                                .map(|l| (s, l.clone()))
+                        })
+                    {
+                        let level = sec.level.clone().unwrap_or_else(|| "A1".to_string());
+                        let client = Arc::clone(&self.ai_client);
+                        let cfg = self.settings.to_ai_config();
+                        let tx = self.copilot_state.bg_tx.clone();
+                        self.copilot_state.preview_busy = true;
+                        let _ = self.copilot_state.register_cancellable_job(
+                            "skill.balance",
+                            "AI 平衡题型配比",
+                            Some(lesson_id.clone()),
+                        );
+                        self.rt.spawn(async move {
+                            match ai_balance_lesson_skill(&client, &cfg, &lesson, &level).await {
+                                Ok(after) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
+                                        job_id: "skill.balance".to_string(),
+                                        skill_id: "lesson.balance".to_string(),
+                                        title: format!("平衡题型配比：{}", lesson.name),
+                                        summary: "已优化本课互动题型梯度".to_string(),
+                                        patch: CoursePatch::LessonPatch {
+                                            section_id,
+                                            unit_id,
+                                            lesson_id,
+                                            before: lesson,
+                                            after,
+                                        },
+                                    });
+                                }
+                                Err(error) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                        job_id: "skill.balance".to_string(),
+                                        skill_id: "lesson.balance".to_string(),
+                                        error,
+                                    });
+                                }
+                            }
+                        });
+                    }
+                } else {
+                    self.copilot_state.last_feedback =
+                        Some("请先在课程树选中一节课时再执行 `/balance`".to_string());
+                }
+            }
+            RoutedIntent::BatchSetTemplate(tpl_str) => {
+                let tpl = TemplateType::from_str_lossy(&tpl_str);
+                let mut targets: Vec<(String, String, String)> =
+                    self.tree_state.multi_selected.iter().cloned().collect();
+                if targets.is_empty() {
+                    if let SelectedNode::Lesson {
+                        section_id,
+                        unit_id,
+                        lesson_id,
+                    } = self.selected.clone()
+                    {
+                        targets.push((section_id, unit_id, lesson_id));
+                    }
+                }
+                if targets.is_empty() {
+                    self.copilot_state.last_feedback =
+                        Some("请先选中或勾选课时再执行 `/batch-template`".to_string());
+                } else {
+                    match batch_set_lesson_template(&mut self.store, &targets, tpl) {
+                        Ok(n) => {
+                            let msg = format!("已批量切换 {n} 节课时课型为 {}", tpl.label());
+                            self.set_status(msg.clone(), false);
+                            self.copilot_state.last_feedback = Some(msg);
+                            self.copilot_state.refresh(&self.store);
+                        }
+                        Err(e) => self.copilot_state.last_feedback = Some(e),
+                    }
+                }
+            }
+            RoutedIntent::ConvertItemToListening => {
+                if let SelectedNode::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                } = self.selected.clone()
+                {
+                    match convert_item_to_listening(&mut self.store, &section_id, &unit_id, &lesson_id, 0) {
+                        Ok(patch) => {
+                            let msg = format!("已转为听力题（可 Ctrl+Z 撤销）：{}", patch.summary());
+                            self.set_status(msg.clone(), false);
+                            self.copilot_state.last_feedback = Some(msg);
+                        }
+                        Err(e) => self.copilot_state.last_feedback = Some(e),
+                    }
+                } else {
+                    self.copilot_state.last_feedback =
+                        Some("请先选中一节课时再执行 `/to-listening`".to_string());
+                }
+            }
+            RoutedIntent::GenerateSimilarItem | RoutedIntent::BoostDistractors => {
+                let is_similar = matches!(intent, RoutedIntent::GenerateSimilarItem);
+                if let SelectedNode::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                } = self.selected.clone()
+                {
+                    let info = self
+                        .store
+                        .bundle
+                        .sections
+                        .iter()
+                        .find(|s| s.id == section_id)
+                        .and_then(|s| {
+                            s.units
+                                .iter()
+                                .find(|u| u.id == unit_id)
+                                .and_then(|u| u.lessons.iter().find(|l| l.id == lesson_id))
+                                .and_then(|l| {
+                                    turna_course_core::iter_lesson_interactions(l)
+                                        .into_iter()
+                                        .next()
+                                        .cloned()
+                                        .map(|it| {
+                                            (
+                                                s.level.clone().unwrap_or_else(|| "A1".to_string()),
+                                                it,
+                                            )
+                                        })
+                                })
+                        });
+                    if let Some((level, before)) = info {
+                        let client = Arc::clone(&self.ai_client);
+                        let cfg = self.settings.to_ai_config();
+                        let tx = self.copilot_state.bg_tx.clone();
+                        let (job_id, skill_id, title) = if is_similar {
+                            ("skill.similar_item", "item.similar", "生成平行巩固题".to_string())
+                        } else {
+                            (
+                                "skill.boost_distractors",
+                                "item.distractor_boost",
+                                "强化选择题干扰项".to_string(),
+                            )
+                        };
+                        self.copilot_state.preview_busy = true;
+                        let _ = self.copilot_state.register_cancellable_job(
+                            job_id,
+                            &title,
+                            Some(lesson_id.clone()),
+                        );
+                        self.rt.spawn(async move {
+                            let res = if is_similar {
+                                ai_generate_similar_item(&client, &cfg, &before, &level).await
+                            } else {
+                                ai_boost_distractors(&client, &cfg, &before, &level).await
+                            };
+                            match res {
+                                Ok(after) => {
+                                    let item_id = before
+                                        .get("id")
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(ToString::to_string);
+                                    let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
+                                        job_id: job_id.to_string(),
+                                        skill_id: skill_id.to_string(),
+                                        title,
+                                        summary: "单题 AI 补丁已就绪".to_string(),
+                                        patch: CoursePatch::ItemPatch {
+                                            section_id,
+                                            unit_id,
+                                            lesson_id,
+                                            item_index: 0,
+                                            item_id,
+                                            before,
+                                            after,
+                                        },
+                                    });
+                                }
+                                Err(error) => {
+                                    let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                        job_id: job_id.to_string(),
+                                        skill_id: skill_id.to_string(),
+                                        error,
+                                    });
+                                }
+                            }
+                        });
+                    } else {
+                        self.copilot_state.last_feedback =
+                            Some("当前课时暂无可处理的互动题项".to_string());
+                    }
+                } else {
+                    self.copilot_state.last_feedback =
+                        Some("请先选中一节课时再执行单题 AI 技能".to_string());
+                }
+            }
+            RoutedIntent::ExplainGitDiff => {
+                if let Some(ref dir) = self.store.course_dir {
+                    let repo_dir = dir.clone();
+                    let client = Arc::clone(&self.ai_client);
+                    let cfg = self.settings.to_ai_config();
+                    let tx = self.copilot_state.bg_tx.clone();
+                    self.copilot_state.preview_busy = true;
+                    let _ = self.copilot_state.register_cancellable_job(
+                        "skill.explain_diff",
+                        "AI 解释 Git 改动",
+                        None,
+                    );
+                    self.rt.spawn(async move {
+                        match ai_explain_git_diff(&client, &cfg, &repo_dir).await {
+                            Ok(body) => {
+                                let _ = tx.send(CopilotBgEvent::SkillTextReport {
+                                    job_id: "skill.explain_diff".to_string(),
+                                    skill_id: "git.explain_diff".to_string(),
+                                    title: "🔀 Git Diff 智能解释".to_string(),
+                                    body,
+                                });
+                            }
+                            Err(error) => {
+                                let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                    job_id: "skill.explain_diff".to_string(),
+                                    skill_id: "git.explain_diff".to_string(),
+                                    error,
+                                });
+                            }
+                        }
+                    });
+                } else {
+                    self.copilot_state.last_feedback = Some("尚未打开本地课程目录".to_string());
+                }
+            }
+            RoutedIntent::GenerateGitCommitMessage => {
+                if let Some(ref dir) = self.store.course_dir {
+                    let repo_dir = dir.clone();
+                    let client = Arc::clone(&self.ai_client);
+                    let cfg = self.settings.to_ai_config();
+                    let tx = self.copilot_state.bg_tx.clone();
+                    self.copilot_state.preview_busy = true;
+                    let _ = self.copilot_state.register_cancellable_job(
+                        "skill.commit_msg",
+                        "AI 生成提交信息",
+                        None,
+                    );
+                    self.rt.spawn(async move {
+                        match ai_generate_commit_message(&client, &cfg, &repo_dir).await {
+                            Ok(body) => {
+                                let _ = tx.send(CopilotBgEvent::SkillTextReport {
+                                    job_id: "skill.commit_msg".to_string(),
+                                    skill_id: "git.commit_message".to_string(),
+                                    title: "📝 建议 Git Commit Message".to_string(),
+                                    body,
+                                });
+                            }
+                            Err(error) => {
+                                let _ = tx.send(CopilotBgEvent::SkillFailed {
+                                    job_id: "skill.commit_msg".to_string(),
+                                    skill_id: "git.commit_message".to_string(),
+                                    error,
+                                });
+                            }
+                        }
+                    });
+                } else {
+                    self.copilot_state.last_feedback = Some("尚未打开本地课程目录".to_string());
+                }
+            }
+            RoutedIntent::ExpandGoalWithAi(goal_text) => {
+                if self.store.is_loaded() {
+                    let ai_cfg = self.settings.to_ai_config();
+                    self.copilot_state.start_goal_expand_llm(
+                        goal_text,
+                        &self.store,
+                        Arc::clone(&self.ai_client),
+                        ai_cfg,
+                        &self.rt,
+                    );
+                }
+            }
+            RoutedIntent::ImportWorkshopDraft | RoutedIntent::RunGroundedFill(_) => {
+                self.workspace.focus_or_open(Pane::Workshop);
+                self.copilot_state.last_feedback = Some(
+                    "已打开 AI 课程工坊：可在「④ 导入与审阅」导入或运行基于词汇池的定稿补全"
+                        .to_string(),
+                );
             }
             RoutedIntent::JumpToLesson {
                 section_id,
@@ -2037,12 +3214,37 @@ impl TurnaEditorApp {
                     self.set_status("Git 变更后已自动重载当前课程", false);
                 }
             }
+            DeferredAppAction::ToggleTeacherPane => {
+                self.workspace.toggle_pane(Pane::Teacher);
+            }
+            DeferredAppAction::JumpToTeacher(target) => {
+                self.selected = target;
+                self.workspace.focus_or_open(Pane::Teacher);
+            }
+            DeferredAppAction::OpenWebPreviewForSection(sec_id) => {
+                self.preview_dialog
+                    .open_for_section(&self.store, &self.settings, &sec_id);
+            }
+            DeferredAppAction::RunOcrFile(path) => {
+                let lang = self.store.bundle.index.language.clone();
+                self.copilot_state.start_ocr_file(path, lang);
+            }
+            DeferredAppAction::RunValidation => {
+                if self.store.is_loaded() {
+                    self.do_validate();
+                }
+            }
         }
     }
 }
 
 enum DeferredAppAction {
     JumpToEditor(SelectedNode),
+    ToggleTeacherPane,
+    JumpToTeacher(SelectedNode),
+    OpenWebPreviewForSection(String),
+    RunOcrFile(PathBuf),
+    RunValidation,
     OpenNewLessonWizard {
         section_id: String,
         unit_id: String,
@@ -2194,6 +3396,14 @@ impl<'a> TabViewer for TurnaDockViewer<'a> {
                     TreeExternalAction::Toast(msg, is_err) => {
                         self.deferred.push(DeferredAppAction::Toast(msg, is_err));
                     }
+                    TreeExternalAction::FocusEditorName => {
+                        self.editor_state.focus_name_requested = true;
+                        self.deferred
+                            .push(DeferredAppAction::JumpToEditor(self.selected.clone()));
+                    }
+                    TreeExternalAction::ToggleTeacherPane => {
+                        self.deferred.push(DeferredAppAction::ToggleTeacherPane);
+                    }
                 }
             }
             Pane::Editor => {
@@ -2218,7 +3428,7 @@ impl<'a> TabViewer for TurnaDockViewer<'a> {
                 }
             }
             Pane::Workshop => {
-                if let Some(target) = show_workshop_view(
+                match show_workshop_view(
                     self.ctx,
                     ui,
                     self.store,
@@ -2228,7 +3438,20 @@ impl<'a> TabViewer for TurnaDockViewer<'a> {
                     self.ai_cfg,
                     self.rt,
                 ) {
-                    self.deferred.push(DeferredAppAction::JumpToEditor(target));
+                    WorkshopAction::None => {}
+                    WorkshopAction::JumpToEditor(target) => {
+                        self.deferred.push(DeferredAppAction::JumpToEditor(target));
+                    }
+                    WorkshopAction::JumpToTeacher(target) => {
+                        self.deferred.push(DeferredAppAction::JumpToTeacher(target));
+                    }
+                    WorkshopAction::OpenWebPreview(sec_id) => {
+                        self.deferred
+                            .push(DeferredAppAction::OpenWebPreviewForSection(sec_id));
+                    }
+                    WorkshopAction::TriggerOcrFile(path) => {
+                        self.deferred.push(DeferredAppAction::RunOcrFile(path));
+                    }
                 }
             }
             Pane::Overview => match show_overview_view(ui, self.store, self.overview_state) {
@@ -2238,6 +3461,9 @@ impl<'a> TabViewer for TurnaDockViewer<'a> {
                 }
                 OverviewAction::OpenValidationPane => {
                     self.deferred.push(DeferredAppAction::OpenValidationPane);
+                }
+                OverviewAction::RunValidation => {
+                    self.deferred.push(DeferredAppAction::RunValidation);
                 }
                 OverviewAction::ExecuteHealthStep { action_id, node } => {
                     self.deferred

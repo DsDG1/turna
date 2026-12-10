@@ -15,10 +15,16 @@ use chrono::Local;
 use egui::{ComboBox, Context, Key, RichText, ScrollArea, TextEdit};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
-use turna_ai::{AiClient, KnowledgePromptTemplates, PROVIDER_PRESETS};
+use turna_ai::{
+    migrate_deprecated_model, AiClient, KnowledgePromptTemplates, EXTRACTION_PROMPT_BLOCKS,
+    PROVIDER_PRESETS,
+};
 use turna_experience::{redact_memory_text, ContextBus, ExperienceFeatureFlags, ExperienceMode};
 
-use crate::theme::{apply_theme_with_density, ThemeMode, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
+use crate::theme::{
+    apply_theme_with_density, apply_ui_scale, ThemeMode, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN,
+    WARN_AMBER,
+};
 
 const LOG_ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 const LOG_RETENTION_DAYS: u64 = 7;
@@ -37,6 +43,9 @@ pub struct AppSettings {
     pub max_undo: usize,
     pub auto_save_on_close: bool,
     pub recent_dirs: Vec<String>,
+    pub recent_dir_timestamps: BTreeMap<String, i64>,
+    pub last_init_dir: String,
+    pub last_settings_page: String,
     pub sidebar_visible: bool,
     pub window_width: f32,
     pub window_height: f32,
@@ -66,6 +75,9 @@ pub struct AppSettings {
     pub experience_mode: String, // "observer" | "copilot" | "active" | "immersive"
     pub experience_ambient_enabled: bool,
     pub experience_soft_autopilot_on_save: bool,
+    pub experience_immersive_full_auto: bool,
+    pub experience_immersive_opaque: bool,
+    pub experience_preview_fix_suggest: bool,
     pub experience_daily_budget_usd: f32,
     pub experience_flags: ExperienceFeatureFlags,
     pub voice_whisper_cli: String,
@@ -92,6 +104,7 @@ pub struct AppSettings {
     pub tts_speed: f32,
     pub tts_normalization_mode: String,
     pub tts_group_id: String,
+    pub tts_only_missing: bool,
 
     // Web Preview SSH alias
     pub preview_ssh_target: String,
@@ -108,6 +121,9 @@ impl Default for AppSettings {
             max_undo: 100,
             auto_save_on_close: false,
             recent_dirs: Vec::new(),
+            recent_dir_timestamps: BTreeMap::new(),
+            last_init_dir: String::new(),
+            last_settings_page: "appearance".to_string(),
             sidebar_visible: true,
             window_width: 1360.0,
             window_height: 840.0,
@@ -116,8 +132,8 @@ impl Default for AppSettings {
             window_maximized: false,
             ai_provider: "deepseek".to_string(),
             ai_base_url: "https://api.deepseek.com/v1".to_string(),
-            ai_model_chat: "deepseek-chat".to_string(),
-            ai_model_json: "deepseek-chat".to_string(),
+            ai_model_chat: "deepseek-v4.1-flash".to_string(),
+            ai_model_json: "deepseek-v4.1-flash".to_string(),
             ai_timeout_secs: 120,
             ai_temperature: 0.4,
             ai_max_retries: 2,
@@ -131,6 +147,9 @@ impl Default for AppSettings {
             experience_mode: "copilot".to_string(),
             experience_ambient_enabled: true,
             experience_soft_autopilot_on_save: false,
+            experience_immersive_full_auto: true,
+            experience_immersive_opaque: true,
+            experience_preview_fix_suggest: true,
             experience_daily_budget_usd: 5.0,
             experience_flags: ExperienceFeatureFlags::default(),
             voice_whisper_cli: String::new(),
@@ -151,6 +170,7 @@ impl Default for AppSettings {
             tts_speed: 0.9,
             tts_normalization_mode: "quality".to_string(),
             tts_group_id: String::new(),
+            tts_only_missing: true,
             preview_ssh_target: "turna".to_string(),
         }
     }
@@ -176,10 +196,74 @@ impl AppSettings {
         let Some(path) = Self::config_path() else {
             return Self::default();
         };
-        let Ok(raw) = fs::read_to_string(&path) else {
-            return Self::default();
+        let mut settings = match fs::read_to_string(&path) {
+            Ok(raw) => toml::from_str::<Self>(&raw).unwrap_or_default(),
+            Err(_) => {
+                let mut migrated = Self::default();
+                migrated.try_import_legacy_qsettings();
+                migrated
+            }
         };
-        toml::from_str::<Self>(&raw).unwrap_or_default()
+        settings.migrate_deprecated_fields();
+        settings
+    }
+
+    pub fn migrate_deprecated_fields(&mut self) {
+        if self.ai_provider.eq_ignore_ascii_case("kimi") {
+            self.ai_provider = "moonshot".to_string();
+        }
+        let chat_mig = migrate_deprecated_model(&self.ai_model_chat);
+        if chat_mig != self.ai_model_chat {
+            self.ai_model_chat = chat_mig;
+        }
+        let json_mig = migrate_deprecated_model(&self.ai_model_json);
+        if json_mig != self.ai_model_json {
+            self.ai_model_json = json_mig;
+        }
+    }
+
+    /// Best-effort one-time non-destructive migration of non-secret preferences from legacy
+    /// Python PySide6 QSettings (`HKCU\Software\Turna\CourseEditor` on Windows or INI on Unix).
+    /// API keys are NEVER imported from legacy plaintext storage.
+    fn try_import_legacy_qsettings(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let out = std::process::Command::new("reg")
+                .args(["query", r"HKCU\Software\Turna\CourseEditor", "/s"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            if let Ok(o) = out {
+                if o.status.success() {
+                    let stdout = String::from_utf8_lossy(&o.stdout);
+                    for line in stdout.lines() {
+                        let trimmed = line.trim();
+                        if let Some((key, rest)) = trimmed.split_once("REG_SZ") {
+                            let k = key.trim().to_ascii_lowercase();
+                            let v = rest.trim();
+                            if v.is_empty() || k.contains("key") || k.contains("token") {
+                                continue;
+                            }
+                            match k.as_str() {
+                                "theme" | "theme_id" => self.theme_id = v.to_string(),
+                                "ai_provider" | "provider" => self.ai_provider = v.to_string(),
+                                "ai_base_url" | "base_url" => self.ai_base_url = v.to_string(),
+                                "ai_model_chat" | "model_chat" => self.ai_model_chat = v.to_string(),
+                                "ai_model_json" | "model_json" => self.ai_model_json = v.to_string(),
+                                "git_bin" => self.git_bin = v.to_string(),
+                                "git_clone_root" => self.git_clone_root = v.to_string(),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = self;
+        }
     }
 
     pub fn save(&self) {
@@ -212,9 +296,29 @@ impl AppSettings {
     pub fn record_recent_dir(&mut self, dir: &Path) {
         let s = dir.display().to_string();
         self.recent_dirs.retain(|x| x != &s);
-        self.recent_dirs.insert(0, s);
+        self.recent_dirs.insert(0, s.clone());
         self.recent_dirs.truncate(10);
+        self.recent_dir_timestamps
+            .insert(s, chrono::Utc::now().timestamp());
+        self.recent_dir_timestamps
+            .retain(|k, _| self.recent_dirs.contains(k));
         self.save();
+    }
+
+    #[allow(dead_code)]
+    pub fn recent_dir_relative_time(&self, dir: &str) -> Option<String> {
+        let ts = *self.recent_dir_timestamps.get(dir)?;
+        let now = chrono::Utc::now().timestamp();
+        let diff = (now - ts).max(0);
+        Some(if diff < 60 {
+            "刚刚".to_string()
+        } else if diff < 3600 {
+            format!("{} 分钟前", diff / 60)
+        } else if diff < 86400 {
+            format!("{} 小时前", diff / 3600)
+        } else {
+            format!("{} 天前", diff / 86400)
+        })
     }
 
     pub fn apply_provider_preset(&mut self, provider: &str) {
@@ -223,6 +327,7 @@ impl AppSettings {
             self.ai_base_url = p.base_url.to_string();
             self.ai_model_chat = p.model_chat.to_string();
             self.ai_model_json = p.model_json.to_string();
+            self.ai_reasoning = matches!(p.id, "deepseek" | "mimo");
         } else {
             self.ai_provider = provider.to_string();
         }
@@ -258,6 +363,9 @@ impl AppSettings {
         let mut flags = self.experience_flags.clone();
         flags.ambient_banner = self.experience_ambient_enabled;
         flags.soft_autopilot_on_save = self.experience_soft_autopilot_on_save;
+        flags.immersive_full_auto = self.experience_immersive_full_auto;
+        flags.immersive_opaque = self.experience_immersive_opaque;
+        flags.preview_fix_suggest = self.experience_preview_fix_suggest;
         turna_experience::PolicyConfig {
             mode: ExperienceMode::from_str_id(&self.experience_mode),
             daily_ai_budget_usd: self.experience_daily_budget_usd as f64,
@@ -367,10 +475,10 @@ impl OperationLog {
         self.entries.len()
     }
 
+    /// Clear ONLY `operations.jsonl` and in-memory log entries, preserving `telemetry.jsonl`.
     pub fn clear(&mut self) {
         self.entries.clear();
         let _ = fs::write(&self.log_path, "");
-        let _ = fs::write(&self.telemetry_path, "");
     }
 
     pub fn log_dir(&self) -> PathBuf {
@@ -427,6 +535,34 @@ pub enum SettingsCategory {
     OperationLog,
 }
 
+impl SettingsCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Appearance => "appearance",
+            Self::Editor => "editor",
+            Self::Ai => "ai",
+            Self::AiUsage => "ai_usage",
+            Self::Experience => "experience",
+            Self::ExtractionPrompt => "extraction_prompt",
+            Self::GitLibrary => "git_library",
+            Self::OperationLog => "operation_log",
+        }
+    }
+
+    pub fn from_str_id(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "editor" => Self::Editor,
+            "ai" => Self::Ai,
+            "ai_usage" => Self::AiUsage,
+            "experience" => Self::Experience,
+            "extraction_prompt" => Self::ExtractionPrompt,
+            "git_library" => Self::GitLibrary,
+            "operation_log" => Self::OperationLog,
+            _ => Self::Appearance,
+        }
+    }
+}
+
 pub struct SettingsDialogState {
     pub open: bool,
     pub category: SettingsCategory,
@@ -444,6 +580,12 @@ pub struct SettingsDialogState {
     pub keyring_origin: String,
     pub keyring_token: String,
     pub keyring_status: Option<String>,
+    pub keyring_backend_info: Option<(bool, String)>,
+    pub saved_remotes_cache: Vec<turna_git::SavedRemote>,
+    pub saved_remotes_loaded: bool,
+    pub new_remote_name: String,
+    pub new_remote_url: String,
+    pub log_prefix_filter: String,
     pub log_filter_cat: String,
     pub log_search: String,
 }
@@ -466,6 +608,12 @@ impl Default for SettingsDialogState {
             keyring_origin: "https://github.com".to_string(),
             keyring_token: String::new(),
             keyring_status: None,
+            keyring_backend_info: None,
+            saved_remotes_cache: Vec::new(),
+            saved_remotes_loaded: false,
+            new_remote_name: String::new(),
+            new_remote_url: String::new(),
+            log_prefix_filter: "all".to_string(),
             log_filter_cat: String::new(),
             log_search: String::new(),
         }
@@ -501,10 +649,15 @@ pub fn show_settings_dialog(
         return false;
     }
 
-    // Initialize transactional draft on open
+    // Initialize transactional draft on open & restore last opened category
     if state.draft.is_none() {
         state.draft = Some(settings.clone());
+        state.category = SettingsCategory::from_str_id(&settings.last_settings_page);
         state.prompt_loaded_pair.clear();
+        state.saved_remotes_loaded = false;
+        if state.keyring_backend_info.is_none() {
+            state.keyring_backend_info = Some(turna_git::keyring_backend_status());
+        }
     }
 
     if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -537,7 +690,10 @@ pub fn show_settings_dialog(
                     (SettingsCategory::GitLibrary, "Git 与凭据"),
                     (SettingsCategory::OperationLog, "操作日志"),
                 ] {
-                    cols[0].selectable_value(&mut state.category, cat, label);
+                    if cols[0].selectable_value(&mut state.category, cat, label).clicked() {
+                        draft.last_settings_page = cat.as_str().to_string();
+                        settings.last_settings_page = cat.as_str().to_string();
+                    }
                 }
 
                 let ui = &mut cols[1];
@@ -682,13 +838,13 @@ pub fn show_settings_dialog(
                                     ui.horizontal(|ui| {
                                         ui.add(
                                             egui::DragValue::new(&mut draft.ai_timeout_secs)
-                                                .range(15..=600)
+                                                .range(5..=600)
                                                 .suffix("s"),
                                         );
                                         ui.add(
                                             egui::DragValue::new(&mut draft.ai_temperature)
                                                 .speed(0.05)
-                                                .range(0.0..=1.5)
+                                                .range(0.0..=2.0)
                                                 .prefix("T="),
                                         );
                                         ui.add(
@@ -983,6 +1139,18 @@ pub fn show_settings_dialog(
                                 &mut draft.experience_flags.dangerous_skill_lock,
                                 "14. 危险操作锁 (Set C 强制确认)",
                             );
+                            ui.checkbox(
+                                &mut draft.experience_immersive_full_auto,
+                                "15. Immersive 静默白名单全自动应用 (immersive_full_auto)",
+                            );
+                            ui.checkbox(
+                                &mut draft.experience_immersive_opaque,
+                                "16. Immersive 后台状态条不透明显示 (immersive_opaque)",
+                            );
+                            ui.checkbox(
+                                &mut draft.experience_preview_fix_suggest,
+                                "17. 教师试做答错时显示 AI 修改建议按钮 (preview_fix_suggest)",
+                            );
 
                             ui.horizontal(|ui| {
                                 ui.label("本地 whisper-cli 路径 (可选):");
@@ -1028,22 +1196,19 @@ pub fn show_settings_dialog(
                                         draft.extraction_prompts.get(state.prompt_pair_key.trim())
                                     {
                                         state.prompt_templates =
-                                            serde_json::from_str(raw).unwrap_or(KnowledgePromptTemplates {
-                                                syllabus_rules: raw.clone(),
-                                                ..base
-                                            });
+                                            match serde_json::from_str::<serde_json::Value>(raw) {
+                                                Ok(val) => {
+                                                    KnowledgePromptTemplates::from_json_compat(
+                                                        &val, src, dst,
+                                                    )
+                                                }
+                                                Err(_) => KnowledgePromptTemplates {
+                                                    system_role: raw.clone(),
+                                                    ..base
+                                                },
+                                            };
                                     } else {
                                         state.prompt_templates = base;
-                                    }
-                                }
-                                if ui.small_button("保存 7 块至草稿").clicked() {
-                                    let k = state.prompt_pair_key.trim().to_string();
-                                    if !k.is_empty() {
-                                        if let Ok(json_str) =
-                                            serde_json::to_string_pretty(&state.prompt_templates)
-                                        {
-                                            draft.extraction_prompts.insert(k, json_str);
-                                        }
                                     }
                                 }
                                 if ui.small_button("恢复默认").clicked() {
@@ -1051,6 +1216,11 @@ pub fn show_settings_dialog(
                                     state.prompt_loaded_pair.clear();
                                 }
                             });
+                            ui.weak(format!(
+                                "编辑后自动实时同步至草稿（含 {} 块标准键），点击底部「应用/确定」即生效。",
+                                EXTRACTION_PROMPT_BLOCKS.len()
+                            ));
+                            let mut prompt_changed = false;
                             for (lbl, buf) in [
                                 ("1. 系统角色与输出契约 (system_role)", &mut state.prompt_templates.system_role),
                                 ("2. 词汇抽取规则 (vocab_rules)", &mut state.prompt_templates.vocab_rules),
@@ -1061,11 +1231,26 @@ pub fn show_settings_dialog(
                                 ("7. 教学大纲专项补充 (syllabus_rules)", &mut state.prompt_templates.syllabus_rules),
                             ] {
                                 ui.label(RichText::new(lbl).small().strong());
-                                ui.add(
-                                    TextEdit::multiline(buf)
-                                        .desired_rows(2)
-                                        .desired_width(f32::INFINITY),
-                                );
+                                if ui
+                                    .add(
+                                        TextEdit::multiline(buf)
+                                            .desired_rows(2)
+                                            .desired_width(f32::INFINITY),
+                                    )
+                                    .changed()
+                                {
+                                    prompt_changed = true;
+                                }
+                            }
+                            if prompt_changed {
+                                let k = state.prompt_pair_key.trim().to_string();
+                                if !k.is_empty() {
+                                    if let Ok(json_str) =
+                                        serde_json::to_string_pretty(&state.prompt_templates)
+                                    {
+                                        draft.extraction_prompts.insert(k, json_str);
+                                    }
+                                }
                             }
                         }
                         SettingsCategory::GitLibrary => {
@@ -1158,7 +1343,15 @@ pub fn show_settings_dialog(
                                 });
 
                             ui.separator();
-                            ui.strong("OS Keyring HTTPS Token 管理（安全存储于系统凭据库）");
+                            ui.horizontal(|ui| {
+                                ui.strong("OS Keyring HTTPS Token 管理（安全存储于系统凭据库）");
+                                if let Some((avail, desc)) = &state.keyring_backend_info {
+                                    ui.colored_label(
+                                        if *avail { SUCCESS_GREEN } else { WARN_AMBER },
+                                        format!("· {desc}"),
+                                    );
+                                }
+                            });
                             ui.horizontal(|ui| {
                                 ui.add(
                                     TextEdit::singleline(&mut state.keyring_origin)
@@ -1193,6 +1386,75 @@ pub fn show_settings_dialog(
                             if let Some(ref st) = state.keyring_status {
                                 ui.weak(st);
                             }
+
+                            ui.separator();
+                            let remotes_path = directories::ProjectDirs::from(
+                                "com",
+                                "turna",
+                                "TurnaCourseEditor",
+                            )
+                            .map(|d| d.data_local_dir().join("git_remotes.json"))
+                            .unwrap_or_else(|| PathBuf::from(".turna_var/git_remotes.json"));
+                            if !state.saved_remotes_loaded {
+                                state.saved_remotes_cache =
+                                    turna_git::load_saved_remotes(&remotes_path);
+                                state.saved_remotes_loaded = true;
+                            }
+                            ui.strong(format!(
+                                "已保存的 Git 远程目录 ({} 项)",
+                                state.saved_remotes_cache.len()
+                            ));
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    TextEdit::singleline(&mut state.new_remote_name)
+                                        .hint_text("名称")
+                                        .desired_width(110.0),
+                                );
+                                ui.add(
+                                    TextEdit::singleline(&mut state.new_remote_url)
+                                        .hint_text("https://... / http://...")
+                                        .desired_width(220.0),
+                                );
+                                if ui.small_button("➕ 添加远程").clicked()
+                                    && !state.new_remote_url.trim().is_empty()
+                                {
+                                    let name = if state.new_remote_name.trim().is_empty() {
+                                        format!("remote-{}", state.saved_remotes_cache.len() + 1)
+                                    } else {
+                                        state.new_remote_name.trim().to_string()
+                                    };
+                                    state.saved_remotes_cache.push(turna_git::SavedRemote {
+                                        name,
+                                        url: state.new_remote_url.trim().to_string(),
+                                        local_dir: String::new(),
+                                        language: draft.git_default_lang_code.clone(),
+                                        last_synced_at: String::new(),
+                                    });
+                                    let _ = turna_git::save_saved_remotes(
+                                        &remotes_path,
+                                        &state.saved_remotes_cache,
+                                    );
+                                    state.new_remote_name.clear();
+                                    state.new_remote_url.clear();
+                                }
+                            });
+                            let mut rm_remote = None;
+                            for (ri, r) in state.saved_remotes_cache.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.strong(&r.name);
+                                    ui.monospace(turna_git::redact_url_secrets(&r.url));
+                                    if ui.small_button("🗑").clicked() {
+                                        rm_remote = Some(ri);
+                                    }
+                                });
+                            }
+                            if let Some(ri) = rm_remote {
+                                state.saved_remotes_cache.remove(ri);
+                                let _ = turna_git::save_saved_remotes(
+                                    &remotes_path,
+                                    &state.saved_remotes_cache,
+                                );
+                            }
                         }
                         SettingsCategory::OperationLog => {
                             ui.horizontal_wrapped(|ui| {
@@ -1218,24 +1480,74 @@ pub fn show_settings_dialog(
                                     }
                                 }
                             });
-                            ui.horizontal(|ui| {
+                            // Summary strip (event & error counts)
+                            let err_entries = op_log
+                                .iter()
+                                .filter(|e| {
+                                    e.action.contains("失败")
+                                        || e.action.contains("回滚")
+                                        || e.action.starts_with("app.error")
+                                })
+                                .count();
+                            let ai_entries = op_log
+                                .iter()
+                                .filter(|e| {
+                                    e.action.starts_with("ai.")
+                                        || e.action.to_ascii_lowercase().contains("ai")
+                                })
+                                .count();
+                            ui.weak(format!(
+                                "摘要：总事件 {} · AI 相关 {} · 告警/失败 {} · 清空仅清除 operations.jsonl（保留 telemetry.jsonl）",
+                                op_log.len(),
+                                ai_entries,
+                                err_entries
+                            ));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("事件前缀:");
+                                ComboBox::from_id_salt("log_prefix_combo")
+                                    .selected_text(&state.log_prefix_filter)
+                                    .width(96.0)
+                                    .show_ui(ui, |ui| {
+                                        for pref in [
+                                            "all",
+                                            "ui.click",
+                                            "ui.input",
+                                            "window.",
+                                            "ai.",
+                                            "app.error",
+                                            "app.start",
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut state.log_prefix_filter,
+                                                pref.to_string(),
+                                                pref,
+                                            );
+                                        }
+                                    });
                                 ui.label("类别:");
                                 ui.add(
                                     TextEdit::singleline(&mut state.log_filter_cat)
                                         .hint_text("如 保存 / 打开 / 校验")
-                                        .desired_width(120.0),
+                                        .desired_width(110.0),
                                 );
                                 ui.label("搜索:");
                                 ui.add(
                                     TextEdit::singleline(&mut state.log_search)
                                         .hint_text("关键词...")
-                                        .desired_width(180.0),
+                                        .desired_width(150.0),
                                 );
                             });
                             ui.separator();
+                            let pf = state.log_prefix_filter.trim().to_lowercase();
                             let fc = state.log_filter_cat.trim().to_lowercase();
                             let sq = state.log_search.trim().to_lowercase();
                             for entry in op_log.iter() {
+                                if pf != "all"
+                                    && !pf.is_empty()
+                                    && !entry.action.to_lowercase().starts_with(&pf)
+                                {
+                                    continue;
+                                }
                                 if !fc.is_empty() && !entry.action.to_lowercase().contains(&fc) {
                                     continue;
                                 }
@@ -1284,7 +1596,7 @@ pub fn show_settings_dialog(
     if committed {
         *settings = draft.clone();
         apply_theme_with_density(ctx, settings.theme_mode(), settings.is_compact());
-        ctx.set_pixels_per_point(settings.ui_scale.clamp(0.8, 1.5));
+        apply_ui_scale(ctx, settings.ui_scale);
         settings.save();
     }
 

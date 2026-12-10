@@ -11,10 +11,13 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use egui::{RichText, ScrollArea, TextEdit};
-use turna_course_core::{CourseStore, NativeCourseValidator, Problem, ProblemLevel};
+use turna_course_core::{
+    humanize_problem, CourseStore, NativeCourseValidator, Problem, ProblemLevel,
+};
 use turna_media::{
-    audit_delivery_media_gate, compute_content_diff, deliver_builtin_course, deliver_turnapack,
-    finalize_course_with_bump, render_delivery_report_md, ContentDiffSummary, MediaGateReport,
+    audit_delivery_media_gate, compute_content_diff, deliver_builtin_course,
+    deliver_turnapack_with_options, finalize_course_delivery, render_delivery_report_md,
+    ContentDiffSummary, FinalizeDeliveryOptions, MediaGateReport, TurnapackOptions,
 };
 
 use crate::theme::{BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
@@ -28,7 +31,10 @@ enum DeliveryBgEvent {
         error_count: usize,
         warning_count: usize,
     },
-    HandoffDone(Result<String, String>),
+    HandoffDone {
+        reload_course: bool,
+        result: Result<String, String>,
+    },
 }
 
 pub struct DeliveryDialogState {
@@ -41,9 +47,12 @@ pub struct DeliveryDialogState {
     pub scanned: bool,
     pub busy: bool,
     pub bump_version: bool,
+    pub teacher_mode: bool,
+    pub publish_brief: String,
     pub display_name: String,
     pub pack_license: String,
     pub status_msg: Option<(bool, String)>,
+    pub pending_reload_course: bool,
     rx: Option<mpsc::Receiver<DeliveryBgEvent>>,
 }
 
@@ -58,12 +67,29 @@ impl Default for DeliveryDialogState {
             validation_warnings: 0,
             scanned: false,
             busy: false,
-            bump_version: true,
+            // Canonical Turna policy: finalization saves without assigning OTA version by default.
+            bump_version: false,
+            teacher_mode: false,
+            publish_brief: String::new(),
             display_name: String::new(),
             pack_license: "CC-BY-SA-4.0".to_string(),
             status_msg: None,
+            pending_reload_course: false,
             rx: None,
         }
+    }
+}
+
+impl DeliveryDialogState {
+    pub fn reset_for_course_switch(&mut self) {
+        self.scanned = false;
+        self.display_name.clear();
+        self.publish_brief.clear();
+        self.status_msg = None;
+        self.validation_problems.clear();
+        self.validation_errors = 0;
+        self.validation_warnings = 0;
+        self.pending_reload_course = false;
     }
 }
 
@@ -145,11 +171,19 @@ impl DeliveryDialogState {
                         self.busy = false;
                         clear = true;
                     }
-                    DeliveryBgEvent::HandoffDone(res) => {
+                    DeliveryBgEvent::HandoffDone {
+                        reload_course,
+                        result,
+                    } => {
                         self.busy = false;
                         clear = true;
-                        match res {
-                            Ok(msg) => self.status_msg = Some((true, msg)),
+                        match result {
+                            Ok(msg) => {
+                                self.status_msg = Some((true, msg));
+                                if reload_course {
+                                    self.pending_reload_course = true;
+                                }
+                            }
                             Err(e) => self.status_msg = Some((false, e)),
                         }
                     }
@@ -386,9 +420,28 @@ pub fn show_delivery_dialog(
 
                     // 4. Confirm finalization
                     let gate_passed = media_passed && val_ok && !state.busy;
+                    if !state.publish_brief.is_empty() {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.label(RichText::new("📋 定稿摘要 (PublishBrief)").strong().color(BRAND_TEAL));
+                            ui.label(RichText::new(&state.publish_brief).small());
+                        });
+                        ui.add_space(6.0);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut state.teacher_mode, "🎓 教师友好视图（人话错误提示）");
+                    });
+                    if state.teacher_mode && !state.validation_problems.is_empty() {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.label(RichText::new("通俗化校验提示:").strong());
+                            for p in state.validation_problems.iter().take(12) {
+                                ui.label(format!("• {}", humanize_problem(p)));
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.label(
-                            RichText::new("4. 确认定稿与版本号 Bump")
+                            RichText::new("4. 确认定稿（默认不分配 OTA 版本）")
                                 .strong()
                                 .color(BRAND_TEAL),
                         );
@@ -405,7 +458,7 @@ pub fn show_delivery_dialog(
                         };
                         ui.checkbox(
                             &mut state.bump_version,
-                            format!("定稿时自动递增 index.json 版本号（v{cur_ver} → v{next_ver}）{expr_note}"),
+                            format!("额外递增本地 index.json 版本号（v{cur_ver} → v{next_ver}，对外版本通常由发布工具分配）{expr_note}"),
                         );
                         if ui
                             .add_enabled(
@@ -416,8 +469,10 @@ pub fn show_delivery_dialog(
                             .clicked()
                         {
                             let validator = NativeCourseValidator;
-                            let res =
-                                finalize_course_with_bump(store, &validator, state.bump_version);
+                            let opts = FinalizeDeliveryOptions {
+                                bump_version: state.bump_version,
+                            };
+                            let res = finalize_course_delivery(store, &validator, &opts);
                             if res.ok {
                                 state.status_msg = Some((
                                     true,
@@ -465,15 +520,31 @@ pub fn show_delivery_dialog(
                                 )
                                 .clicked()
                             {
-                                if let Some(dir) = store.course_dir.clone() {
+                                // Save in-memory changes (including displayName) BEFORE builtin registration!
+                                if !state.display_name.trim().is_empty() {
+                                    store.bundle.index.extra.insert(
+                                        "displayName".to_string(),
+                                        serde_json::Value::String(state.display_name.trim().to_string()),
+                                    );
+                                }
+                                let save_res = store.save_with_validator(&NativeCourseValidator);
+                                if !save_res.ok {
+                                    state.status_msg = Some((
+                                        false,
+                                        format!("登记前保存失败，已中止：{}", save_res.message),
+                                    ));
+                                } else if let Some(dir) = store.course_dir.clone() {
                                     let lang = store.bundle.index.language.clone();
                                     let name = state.display_name.clone();
                                     let (tx, rx) = mpsc::channel();
                                     state.rx = Some(rx);
                                     state.busy = true;
                                     std::thread::spawn(move || {
-                                        let res = deliver_builtin_course(&dir, &lang, &name);
-                                        let _ = tx.send(DeliveryBgEvent::HandoffDone(res));
+                                        let result = deliver_builtin_course(&dir, &lang, &name);
+                                        let _ = tx.send(DeliveryBgEvent::HandoffDone {
+                                            reload_course: true,
+                                            result,
+                                        });
                                     });
                                 }
                             }
@@ -494,13 +565,34 @@ pub fn show_delivery_dialog(
                                     {
                                         let bundle = store.bundle.clone();
                                         let lic = state.pack_license.clone();
+                                        let dname = state.display_name.trim().to_string();
                                         let out_path: PathBuf = out;
                                         let (tx, rx) = mpsc::channel();
                                         state.rx = Some(rx);
                                         state.busy = true;
                                         std::thread::spawn(move || {
-                                            let res = deliver_turnapack(&bundle, &dir, &out_path, &lic);
-                                            let _ = tx.send(DeliveryBgEvent::HandoffDone(res));
+                                            let mut opts = TurnapackOptions::for_course(&dir);
+                                            let lic_trimmed = lic.trim();
+                                            opts.license = if lic_trimmed.is_empty() {
+                                                None
+                                            } else {
+                                                Some(lic_trimmed.to_string())
+                                            };
+                                            opts.display_name = if dname.is_empty() {
+                                                None
+                                            } else {
+                                                Some(dname)
+                                            };
+                                            let result = deliver_turnapack_with_options(
+                                                &bundle,
+                                                &dir,
+                                                &out_path,
+                                                &opts,
+                                            );
+                                            let _ = tx.send(DeliveryBgEvent::HandoffDone {
+                                                reload_course: false,
+                                                result,
+                                            });
                                         });
                                     }
                                 }

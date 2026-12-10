@@ -1,4 +1,4 @@
-//! Proactive suggestion engine (all 9 P0-P3 collectors).
+//! Proactive suggestion engine (all P0–P3 collectors dispatching real Experience OS skills).
 //!
 //! Mirrors `tool/gui/src/backend/experience/proactive.py` & `suggestions/p0..p3`.
 
@@ -9,8 +9,8 @@ use turna_course_core::{
 };
 
 use crate::context_bus::ContextBus;
-use crate::policy::{ExperienceMode, PolicyEngine};
-use crate::skills::run_pos_skill;
+use crate::policy::PolicyEngine;
+use crate::skills::{run_pos_skill, select_resource_stubs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
@@ -53,6 +53,29 @@ pub enum SuggestionAction {
     RunOcrWorkshop,
     OpenPosReview,
     OpenTermConflicts,
+    // ── Real skill dispatch actions (Full Parity) ──
+    /// P1: AI-fill an empty lesson (`lesson.fill_empty`).
+    FillEmptyLessonAi {
+        section_id: String,
+        unit_id: String,
+        lesson_id: String,
+    },
+    /// P2: Batch-fill `[待补]` and `needs-review` resource stubs across all 3 resource tables (`resource.fill_stubs_batch`).
+    FillResourceStubs,
+    /// P2 (surface-aware): Batch-polish multi-selected resources (`resource.batch_polish`).
+    BatchPolishResources,
+    /// P2: AI-fill listening audio/transcript gaps in a section (`listening.fill_gaps`).
+    FillListeningGaps { section_id: String },
+    /// P3: AI-generate a graded reading passage + comprehension items (`reading.passages_gen`).
+    GenerateReadingPassage {
+        section_id: String,
+        unit_id: String,
+        lesson_id: String,
+    },
+    /// P3: AI-weave spiral vocabulary reinforcement items in a unit (`unit.spiral_vocab`).
+    SpiralVocabUnit { section_id: String, unit_id: String },
+    /// P3: Contextual AI edit for the currently focused tree node (`section.edit` / `unit.edit` / `lesson.edit`).
+    EditFocusedNode { kind: String, node_id: String },
 }
 
 #[derive(Debug, Clone)]
@@ -68,12 +91,26 @@ pub struct Suggestion {
     pub lesson_id: String,
 }
 
-/// Optional contextual signals from Workshop / Resources views for richer suggestions.
-#[derive(Debug, Clone, Default)]
+/// Optional contextual signals from Workshop / Resources views & AI configuration for richer suggestions.
+#[derive(Debug, Clone)]
 pub struct SuggestionContext {
     pub workshop_unfinished_drafts: usize,
     pub workshop_image_attachments: usize,
     pub selected_resource_count: usize,
+    /// Whether an AI provider key (or local Ollama) is configured.
+    /// Defaults to `true`; when `false`, P1 `empty_lesson` falls back to `ApplyPreset`.
+    pub ai_configured: bool,
+}
+
+impl Default for SuggestionContext {
+    fn default() -> Self {
+        Self {
+            workshop_unfinished_drafts: 0,
+            workshop_image_attachments: 0,
+            selected_resource_count: 0,
+            ai_configured: true,
+        }
+    }
 }
 
 /// Compute prioritized proactive suggestions from current store state (default Copilot policy).
@@ -87,18 +124,15 @@ pub fn compute_proactive_suggestions(store: &CourseStore, bus: &ContextBus) -> V
     )
 }
 
-/// Compute all 9 P0–P3 suggestion collectors respecting PolicyEngine mode/flags & DeferStore.
+/// Compute all P0–P3 suggestion collectors respecting PolicyEngine effective flags & DeferStore.
 pub fn compute_proactive_suggestions_with_ctx(
     store: &CourseStore,
     bus: &ContextBus,
     policy: &PolicyEngine,
     ctx: &SuggestionContext,
 ) -> Vec<Suggestion> {
-    if !store.is_loaded()
-        || bus.is_muted()
-        || policy.config.mode == ExperienceMode::Observer
-        || !policy.config.flags.proactive_suggestions
-    {
+    let eff = policy.effective_flags();
+    if !store.is_loaded() || bus.is_muted() || eff.is_observer || !eff.proactive_suggestions {
         return Vec::new();
     }
 
@@ -117,8 +151,10 @@ pub fn compute_proactive_suggestions_with_ctx(
                 id,
                 priority: Priority::P0,
                 title: format!("存在 {err_count} 个阻断校验错误，建议立即定位并修复"),
-                why: "保存校验存在阻断错误，将打开校验面板并准备 AI 批量修复或手动修正。".to_string(),
-                preview_summary: "打开校验面板并进入 `validate.open_and_fix` 修复流程。".to_string(),
+                why: "保存校验存在阻断错误，将打开校验面板并准备 AI 批量修复或手动修正。"
+                    .to_string(),
+                preview_summary: "打开校验面板并进入 `validate.open_and_fix` 修复流程。"
+                    .to_string(),
                 action: SuggestionAction::OpenValidationAndFix,
                 section_id: String::new(),
                 unit_id: String::new(),
@@ -127,9 +163,27 @@ pub fn compute_proactive_suggestions_with_ctx(
         }
     }
 
-    // 2-5. Reuse read-only health audit for P0 prereq / P1 empty / P2 gaps & conflicts / P3 spiral & balance
+    // 2-5. Reuse read-only health audit for P0 prereq / P1 empty / P2 listening & conflicts / P3 reading & spiral
     let findings = audit_course(&store.bundle, 60);
+    let mut listening_gap_count = 0usize;
+    let mut first_listening_sec = String::new();
+    let mut first_listening_unit = String::new();
+    let mut first_listening_lesson = String::new();
+
     for f in findings {
+        if matches!(
+            f.kind.as_str(),
+            "listening_audio_gap" | "listening_transcript_gap" | "listening_empty_phase"
+        ) {
+            listening_gap_count += 1;
+            if first_listening_sec.is_empty() {
+                first_listening_sec = f.section_id.clone();
+                first_listening_unit = f.unit_id.clone();
+                first_listening_lesson = f.lesson_id.clone();
+            }
+            continue;
+        }
+
         let (priority, action, preview) = match f.kind.as_str() {
             "prereq_cycle" | "prereq_invalid" => (
                 Priority::P0,
@@ -148,23 +202,60 @@ pub fn compute_proactive_suggestions_with_ctx(
                 },
                 format!("定位到前置依赖异常节点以解除环路/悬空引用：{}", f.title),
             ),
-            "empty_lesson" => (
-                Priority::P1,
-                SuggestionAction::ApplyPreset {
+            "empty_lesson" => {
+                if ctx.ai_configured {
+                    (
+                        Priority::P1,
+                        SuggestionAction::FillEmptyLessonAi {
+                            section_id: f.section_id.clone(),
+                            unit_id: f.unit_id.clone(),
+                            lesson_id: f.lesson_id.clone(),
+                        },
+                        format!(
+                            "调用 AI（lesson.fill_empty）为「{}」生成完整教学题项（保留原 ID，支持 Ctrl+Z 撤销；无 AI 时可降级套用预设骨架）。",
+                            f.title
+                        ),
+                    )
+                } else {
+                    (
+                        Priority::P1,
+                        SuggestionAction::ApplyPreset {
+                            section_id: f.section_id.clone(),
+                            unit_id: f.unit_id.clone(),
+                            lesson_id: f.lesson_id.clone(),
+                            preset_id: "intro-3step".to_string(),
+                        },
+                        format!(
+                            "未配置 AI Key：为「{}」降级套用「认识新词·混合」预设骨架（保留原 ID，支持 Ctrl+Z 撤销）。",
+                            f.title
+                        ),
+                    )
+                }
+            }
+            "reading_empty" => (
+                Priority::P3,
+                SuggestionAction::GenerateReadingPassage {
                     section_id: f.section_id.clone(),
                     unit_id: f.unit_id.clone(),
                     lesson_id: f.lesson_id.clone(),
-                    preset_id: "intro-3step".to_string(),
                 },
                 format!(
-                    "为「{}」套用「认识新词·混合」预设骨架（保留原 ID，支持 Ctrl+Z 撤销）。",
+                    "调用 AI（reading.passages_gen）为阅读课「{}」生成分级短文与配套理解题。",
                     f.title
                 ),
             ),
-            "reading_empty"
-            | "listening_audio_gap"
-            | "listening_transcript_gap"
-            | "read_aloud_empty_target" => (
+            "spiral_gap" => (
+                Priority::P3,
+                SuggestionAction::SpiralVocabUnit {
+                    section_id: f.section_id.clone(),
+                    unit_id: f.unit_id.clone(),
+                },
+                format!(
+                    "调用 AI（unit.spiral_vocab）为单元「{}」补充未复现词汇的螺旋练习题。",
+                    f.title
+                ),
+            ),
+            "read_aloud_empty_target" => (
                 Priority::P2,
                 SuggestionAction::JumpToNode {
                     section_id: f.section_id.clone(),
@@ -179,7 +270,7 @@ pub fn compute_proactive_suggestions_with_ctx(
                         Some(f.lesson_id.clone())
                     },
                 },
-                format!("定位到对应节点以补齐缺失内容：{}", f.title),
+                format!("定位到对应节点以补齐跟读目标句：{}", f.title),
             ),
             "term_conflict" => (
                 Priority::P2,
@@ -192,7 +283,6 @@ pub fn compute_proactive_suggestions_with_ctx(
                 "前往语言资源库核对并合并重复词条。".to_string(),
             ),
             _ => {
-                // Fixed: Warning maps to P2, Info maps to P3
                 let pri = match f.severity {
                     HealthSeverity::Error => Priority::P1,
                     HealthSeverity::Warning => Priority::P2,
@@ -238,6 +328,24 @@ pub fn compute_proactive_suggestions_with_ctx(
         });
     }
 
+    // P2: Aggregated listening gaps -> dispatch `FillListeningGaps { section_id }`
+    if listening_gap_count > 0 && !bus.is_deferred("p2-listening") {
+        out.push(Suggestion {
+            id: "p2-listening".to_string(),
+            priority: Priority::P2,
+            title: format!("发现 {listening_gap_count} 处听力缺口，建议 AI 补齐听力音频配置与文本"),
+            why: "部分听力阶段缺少 audioAsset、transcript 或听力题项。".to_string(),
+            preview_summary: "运行 `listening.fill_gaps` 生成自然听力文本与配置（需预览确认）。"
+                .to_string(),
+            action: SuggestionAction::FillListeningGaps {
+                section_id: first_listening_sec.clone(),
+            },
+            section_id: first_listening_sec,
+            unit_id: first_listening_unit,
+            lesson_id: first_listening_lesson,
+        });
+    }
+
     // 6. P1: Workshop unfinished draft waiting to import
     if ctx.workshop_unfinished_drafts > 0 && !bus.is_deferred("p1-workshop-unfinished") {
         out.push(Suggestion {
@@ -258,7 +366,7 @@ pub fn compute_proactive_suggestions_with_ctx(
 
     // 7. P2: Workshop image attachments ready for local OCR
     if ctx.workshop_image_attachments > 0
-        && policy.config.flags.allow_ocr_skill
+        && eff.allow_ocr_skill
         && !bus.is_deferred("p2-workshop-ocr")
     {
         out.push(Suggestion {
@@ -296,60 +404,58 @@ pub fn compute_proactive_suggestions_with_ctx(
         });
     }
 
-    // 9. P2: needs-review vocab, missing POS, multi-select resources, & low-quality (<0.70) sections
-    let needs_review_cnt = store
-        .bundle
-        .vocab
-        .iter()
-        .filter(|v| {
-            v.tags.iter().any(|t| {
-                t.eq_ignore_ascii_case("needs-review") || t.eq_ignore_ascii_case("needs_review")
-            })
-        })
-        .count();
-    if needs_review_cnt > 0 && !bus.is_deferred("p2-needs-review-vocab") {
+    // 9. P2 `p2-hygiene`: scan ALL 3 resource tables (vocab, expressions, grammar_points)
+    //    for BOTH `needs-review`/`auto-fix` tags AND `[待补]`/empty placeholders -> `FillResourceStubs`
+    let stubs = select_resource_stubs(&store.bundle);
+    if !stubs.is_empty() && !bus.is_deferred("p2-hygiene") {
+        let ph_cnt = stubs.iter().filter(|s| s.has_placeholder).count();
+        let nr_cnt = stubs.iter().filter(|s| s.has_stub_tag).count();
+        let mut bits = Vec::new();
+        if ph_cnt > 0 {
+            bits.push(format!("{ph_cnt} 待补"));
+        }
+        if nr_cnt > 0 {
+            bits.push(format!("{nr_cnt} needs-review"));
+        }
         out.push(Suggestion {
-            id: "p2-needs-review-vocab".to_string(),
+            id: "p2-hygiene".to_string(),
             priority: Priority::P2,
-            title: format!("{needs_review_cnt} 条词汇标记为 needs-review"),
-            why: "这些词条需要人工审校或补全释义与标签。".to_string(),
-            preview_summary: "打开语言资源库查看".to_string(),
-            action: SuggestionAction::OpenResourcesTab,
+            title: format!("清理全课资源：{}（共 {} 条）", bits.join(" / "), stubs.len()),
+            why: "词汇、表达与语法表中存在 `[待补]` 占位或 `needs-review` 标记，建议批量补全并自动清理标签。"
+                .to_string(),
+            preview_summary: "运行 `resource.fill_stubs_batch` 批量补全释义/读音/词性并清除待审标签。"
+                .to_string(),
+            action: SuggestionAction::FillResourceStubs,
             section_id: String::new(),
             unit_id: String::new(),
             lesson_id: String::new(),
         });
     }
 
-    let pos_gaps = run_pos_skill(&store.bundle);
-    if !pos_gaps.is_empty() && !bus.is_deferred("p3-pos-alignment") {
+    // 10. P2 `p2-multi-resource` (surface-aware): dispatch `BatchPolishResources` when on Resources surface
+    let on_resources_surface =
+        bus.focus.surface.is_empty() || bus.focus.surface.eq_ignore_ascii_case("resources");
+    if ctx.selected_resource_count >= 2
+        && on_resources_surface
+        && !bus.is_deferred("p2-multi-resource")
+    {
         out.push(Suggestion {
-            id: "p3-pos-alignment".to_string(),
-            priority: Priority::P3,
-            title: format!("{} 条词汇缺失或含非规范词性标签", pos_gaps.len()),
-            why: "补齐规范 POS 词性可提升练习题干扰项与语法关联质量。".to_string(),
-            preview_summary: "运行 `/pos` 查看词性对齐建议".to_string(),
-            action: SuggestionAction::OpenPosReview,
+            id: "p2-multi-resource".to_string(),
+            priority: Priority::P2,
+            title: format!(
+                "已多选 {} 条资源，可运行 AI 批量润色",
+                ctx.selected_resource_count
+            ),
+            why: "支持对选中的词汇/表达/语法点按闭集字段白名单一键润色并可单步撤销。".to_string(),
+            preview_summary: "运行 `resource.batch_polish` 批量润色选中词条。".to_string(),
+            action: SuggestionAction::BatchPolishResources,
             section_id: String::new(),
             unit_id: String::new(),
             lesson_id: String::new(),
         });
     }
 
-    if ctx.selected_resource_count >= 2 && !bus.is_deferred("p3-multi-resource-polish") {
-        out.push(Suggestion {
-            id: "p3-multi-resource-polish".to_string(),
-            priority: Priority::P3,
-            title: format!("已多选 {} 条资源，可批量规范化或润色", ctx.selected_resource_count),
-            why: "支持对选中的词汇/表达一键清理格式或批量审校。".to_string(),
-            preview_summary: "运行安全卫生规范化".to_string(),
-            action: SuggestionAction::RunSoftAutopilot,
-            section_id: String::new(),
-            unit_id: String::new(),
-            lesson_id: String::new(),
-        });
-    }
-
+    // 11. P2: low-quality (<0.70) sections -> Quality Campaign
     let low_quality_secs: Vec<&str> = store
         .bundle
         .sections
@@ -364,7 +470,10 @@ pub fn compute_proactive_suggestions_with_ctx(
         out.push(Suggestion {
             id: "p2-low-quality-campaign".to_string(),
             priority: Priority::P2,
-            title: format!("{} 个章节质量均分低于 70%，建议发起质量专项战役", low_quality_secs.len()),
+            title: format!(
+                "{} 个章节质量均分低于 70%，建议发起质量专项战役",
+                low_quality_secs.len()
+            ),
             why: format!("涉及章节：{}", low_quality_secs.join(", ")),
             preview_summary: "打开质量专项战役（按 6 维评分治理最差章节）".to_string(),
             action: SuggestionAction::OpenQualityCampaign,
@@ -372,6 +481,64 @@ pub fn compute_proactive_suggestions_with_ctx(
             unit_id: String::new(),
             lesson_id: String::new(),
         });
+    }
+
+    // 12. P3: Missing / invalid / conflicting POS tags
+    let pos_gaps = run_pos_skill(&store.bundle);
+    if !pos_gaps.is_empty() && !bus.is_deferred("p3-pos-alignment") {
+        out.push(Suggestion {
+            id: "p3-pos-alignment".to_string(),
+            priority: Priority::P3,
+            title: format!("{} 条词汇缺失、非法或含标签冲突词性", pos_gaps.len()),
+            why: "补齐并统一规范 POS 词性可提升练习题干扰项与语法关联质量。".to_string(),
+            preview_summary: "运行 `/pos` 查看词性对齐建议或批量 AI 对齐".to_string(),
+            action: SuggestionAction::OpenPosReview,
+            section_id: String::new(),
+            unit_id: String::new(),
+            lesson_id: String::new(),
+        });
+    }
+
+    // 13. P3 `p3-context-edit`: contextual focus AI edit suggestion for selected tree node
+    let focused_target = if let Some(ref lid) = bus.focus.lesson_id {
+        if !lid.trim().is_empty() {
+            Some(("lesson", "课时", lid.clone()))
+        } else {
+            None
+        }
+    } else if let Some(ref uid) = bus.focus.unit_id {
+        if !uid.trim().is_empty() {
+            Some(("unit", "单元", uid.clone()))
+        } else {
+            None
+        }
+    } else if let Some(ref sid) = bus.focus.section_id {
+        if !sid.trim().is_empty() {
+            Some(("section", "章节", sid.clone()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some((kind, label, node_id)) = focused_target {
+        if !bus.is_deferred("p3-context-edit") {
+            out.push(Suggestion {
+                id: "p3-context-edit".to_string(),
+                priority: Priority::P3,
+                title: format!("AI 局部编辑当前{label} `{node_id}`"),
+                why: format!("针对当前焦点{label}发起自然语言精修，保留原有 ID 并支持预览与撤销。"),
+                preview_summary: format!("打开 `{kind}.edit` 对当前焦点节点进行局部改写。"),
+                action: SuggestionAction::EditFocusedNode {
+                    kind: kind.to_string(),
+                    node_id,
+                },
+                section_id: bus.focus.section_id.clone().unwrap_or_default(),
+                unit_id: bus.focus.unit_id.clone().unwrap_or_default(),
+                lesson_id: bus.focus.lesson_id.clone().unwrap_or_default(),
+            });
+        }
     }
 
     out.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));

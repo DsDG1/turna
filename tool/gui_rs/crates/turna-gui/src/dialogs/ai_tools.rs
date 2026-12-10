@@ -13,11 +13,13 @@ use serde_json::Value;
 use tokio::runtime::Runtime;
 use turna_ai::{
     ai_diagnose_error_stream, ai_edit_lesson, ai_edit_section, ai_edit_unit,
-    ai_fix_section_problems, ai_rewrite_item, build_quality_campaign_items_filtered,
-    group_problems_for_fix, AiClient, AiConfig, QualityCampaignItem,
+    ai_fix_node_problems_with_hint, ai_rewrite_item, build_quality_campaign_items_filtered,
+    group_problems_by_node, validate_section_with_native, AiClient, AiConfig, NodeProblemGroup,
+    QualityCampaignItem,
 };
 use turna_course_core::{
-    diff_sections, iter_lesson_interactions, CourseStore, Lesson, Problem, Section, Unit,
+    diff_sections, iter_lesson_interactions, merge_section_resources_into_bundle,
+    project_section_shells, CourseStore, Lesson, Problem, Section, Unit,
 };
 
 use crate::dialogs::diff_view::{show_diff_view_dialog, DiffDialogOutcome, DiffViewState};
@@ -31,6 +33,9 @@ enum AiToolEvent {
         before: Section,
         after: Section,
         label: String,
+        validation_notes: Vec<String>,
+        feedback_ids: Vec<String>,
+        expected_section_hash: Option<String>,
     },
     UnitReady {
         section_id: String,
@@ -53,15 +58,29 @@ enum AiToolEvent {
         before_lesson: Lesson,
         after_lesson: Lesson,
     },
+    BatchGroupProgress(String),
+    BatchSectionsReady {
+        updated_sections: Vec<(String, Section)>,
+        summary: String,
+        validation_notes: Vec<String>,
+    },
     DiagnosisChunk(String),
     DiagnosisDone,
-    Error(String),
+    Error {
+        message: String,
+        context: String,
+    },
 }
 
 enum PendingApply {
     Section {
         section_id: String,
         after: Section,
+        feedback_ids: Vec<String>,
+        expected_section_hash: Option<String>,
+    },
+    BatchSections {
+        updated_sections: Vec<(String, Section)>,
     },
     Unit {
         section_id: String,
@@ -81,6 +100,14 @@ pub struct AiToolsState {
     pub node_edit_open: bool,
     pub node_edit_target: SelectedNode,
     pub node_edit_prompt: String,
+    pub pending_feedback_ids: Vec<String>,
+    pub pending_expected_hash: Option<String>,
+
+    // Batch Validation AI Fix modal (multi-section & node-granular)
+    pub batch_fix_open: bool,
+    pub batch_fix_groups: Vec<NodeProblemGroup>,
+    pub batch_fix_selected: Vec<bool>,
+    pub batch_fix_hint: String,
 
     // Quality Campaign modal
     pub campaign_open: bool,
@@ -99,6 +126,7 @@ pub struct AiToolsState {
     pub running: bool,
     pub cancel_flag: Arc<AtomicBool>,
     pub status: Option<(bool, String)>,
+    pub last_error_context: Option<(String, String)>,
     pub diff_state: DiffViewState,
     pending_apply: Option<PendingApply>,
     rx: Option<mpsc::Receiver<AiToolEvent>>,
@@ -110,6 +138,12 @@ impl Default for AiToolsState {
             node_edit_open: false,
             node_edit_target: SelectedNode::None,
             node_edit_prompt: String::new(),
+            pending_feedback_ids: Vec::new(),
+            pending_expected_hash: None,
+            batch_fix_open: false,
+            batch_fix_groups: Vec::new(),
+            batch_fix_selected: Vec::new(),
+            batch_fix_hint: String::new(),
             campaign_open: false,
             campaign_limit: 5,
             campaign_only_low: true,
@@ -122,6 +156,7 @@ impl Default for AiToolsState {
             running: false,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             status: None,
+            last_error_context: None,
             diff_state: DiffViewState::default(),
             pending_apply: None,
             rx: None,
@@ -133,8 +168,36 @@ impl AiToolsState {
     pub fn open_node_edit(&mut self, target: SelectedNode, preset_prompt: &str) {
         self.node_edit_target = target;
         self.node_edit_prompt = preset_prompt.to_string();
+        self.pending_feedback_ids.clear();
+        self.pending_expected_hash = None;
         self.status = None;
+        self.last_error_context = None;
         self.node_edit_open = true;
+    }
+
+    pub fn open_feedback_revision(
+        &mut self,
+        section_id: String,
+        prompt: &str,
+        feedback_ids: Vec<String>,
+        expected_section_hash: String,
+    ) {
+        self.node_edit_target = SelectedNode::Section(section_id);
+        self.node_edit_prompt = prompt.to_string();
+        self.pending_feedback_ids = feedback_ids;
+        self.pending_expected_hash = Some(expected_section_hash);
+        self.status = None;
+        self.last_error_context = None;
+        self.node_edit_open = true;
+    }
+
+    pub fn open_batch_fix_dialog(&mut self, store: &CourseStore, problems: &[Problem]) {
+        let groups = group_problems_by_node(&store.bundle, problems);
+        self.batch_fix_selected = vec![true; groups.len()];
+        self.batch_fix_groups = groups;
+        self.status = None;
+        self.last_error_context = None;
+        self.batch_fix_open = true;
     }
 
     pub fn open_quality_campaign(&mut self, store: &CourseStore) {
@@ -212,11 +275,17 @@ impl AiToolsState {
                             after_lesson,
                         });
                     } else {
-                        let _ = tx.send(AiToolEvent::Error("回写单题位置失败".to_string()));
+                        let _ = tx.send(AiToolEvent::Error {
+                            message: "回写单题位置失败".to_string(),
+                            context: format!("单题改写 {lesson_id} #{item_index}"),
+                        });
                     }
                 }
                 Err(e) => {
-                    let _ = tx.send(AiToolEvent::Error(e.to_string()));
+                    let _ = tx.send(AiToolEvent::Error {
+                        message: e.to_string(),
+                        context: format!("单题 AI 改写 {lesson_id} #{item_index}"),
+                    });
                 }
             }
         });
@@ -231,21 +300,40 @@ impl AiToolsState {
         ai_cfg: &AiConfig,
         rt: &Runtime,
     ) {
-        let grouped = group_problems_for_fix(&store.bundle, &problems);
-        let scoped_probs = grouped
-            .get(&section_id)
-            .cloned()
-            .filter(|v| !v.is_empty())
-            .unwrap_or(problems);
+        let groups = group_problems_by_node(&store.bundle, &problems);
+        let distinct_sections: std::collections::BTreeSet<&str> = groups
+            .iter()
+            .filter(|g| !g.section_id.is_empty())
+            .map(|g| g.section_id.as_str())
+            .collect();
+        if distinct_sections.len() > 1 || groups.len() > 1 {
+            self.open_batch_fix_dialog(store, &problems);
+            return;
+        }
+        let target_group = groups.into_iter().next();
+        let target_sid = target_group
+            .as_ref()
+            .filter(|g| !g.section_id.is_empty())
+            .map(|g| g.section_id.clone())
+            .unwrap_or(section_id);
+        let unit_opt = target_group
+            .as_ref()
+            .filter(|g| !g.unit_id.is_empty())
+            .map(|g| g.unit_id.clone());
+        let lesson_opt = target_group
+            .as_ref()
+            .filter(|g| !g.lesson_id.is_empty())
+            .map(|g| g.lesson_id.clone());
+        let scoped_probs = target_group.map(|g| g.problems).unwrap_or(problems);
 
         let Some(before) = store
             .bundle
             .sections
             .iter()
-            .find(|s| s.id == section_id)
+            .find(|s| s.id == target_sid)
             .cloned()
         else {
-            self.status = Some((false, format!("未找到章节 {section_id}")));
+            self.status = Some((false, format!("未找到章节 {target_sid}")));
             return;
         };
         if self.running {
@@ -253,6 +341,7 @@ impl AiToolsState {
         }
         self.running = true;
         self.cancel_flag = Arc::new(AtomicBool::new(false));
+        self.last_error_context = None;
         self.status = Some((
             true,
             format!(
@@ -265,35 +354,47 @@ impl AiToolsState {
         let cfg = ai_cfg.clone();
         let cancel = self.cancel_flag.clone();
         let lang = store.bundle.index.language.clone();
+        let hint = (!self.batch_fix_hint.trim().is_empty()).then(|| self.batch_fix_hint.clone());
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         rt.spawn(async move {
-            match ai_fix_section_problems(
+            match ai_fix_node_problems_with_hint(
                 &client,
                 &cfg,
                 &before,
+                unit_opt.as_deref(),
+                lesson_opt.as_deref(),
                 &scoped_probs,
+                hint.as_deref(),
                 &lang,
                 Some(&cancel),
             )
             .await
             {
-                Ok(after) => {
+                Ok(mut after) => {
+                    after.id = target_sid.clone();
+                    let validation_notes = validate_section_with_native(&after, &lang);
                     let _ = tx.send(AiToolEvent::SectionReady {
-                        section_id,
+                        section_id: target_sid,
                         before,
                         after,
                         label: "AI 校验错误修复对比".to_string(),
+                        validation_notes,
+                        feedback_ids: Vec::new(),
+                        expected_section_hash: None,
                     });
                 }
                 Err(e) => {
-                    let _ = tx.send(AiToolEvent::Error(e.to_string()));
+                    let _ = tx.send(AiToolEvent::Error {
+                        message: e.to_string(),
+                        context: format!("AI 校验修复章节 {target_sid}"),
+                    });
                 }
             }
         });
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, store: &CourseStore) {
         let mut clear_rx = false;
         if let Some(rx) = &self.rx {
             while let Ok(ev) = rx.try_recv() {
@@ -303,19 +404,71 @@ impl AiToolsState {
                         before,
                         after,
                         label,
+                        validation_notes,
+                        feedback_ids,
+                        expected_section_hash,
                     } => {
                         self.running = false;
                         clear_rx = true;
                         let report = diff_sections(&before, &after);
+                        let mut sub = format!("目标章节：{} ({})", after.name, section_id);
+                        if !validation_notes.is_empty() {
+                            sub.push_str(&format!(
+                                " · ⚠ 原生校验仍有 {} 条提示（{}）",
+                                validation_notes.len(),
+                                validation_notes[0]
+                            ));
+                        }
+                        self.diff_state.open_report(label, sub, report, true);
+                        self.pending_apply = Some(PendingApply::Section {
+                            section_id,
+                            after,
+                            feedback_ids,
+                            expected_section_hash,
+                        });
+                        self.status = Some((
+                            validation_notes.is_empty(),
+                            if validation_notes.is_empty() {
+                                "AI 已生成修改方案并通过原生校验，请在 Diff 弹窗中确认应用".to_string()
+                            } else {
+                                format!(
+                                    "AI 已生成修改方案（原生校验仍有 {} 条告警），请在 Diff 弹窗审阅后决定是否应用",
+                                    validation_notes.len()
+                                )
+                            },
+                        ));
+                    }
+                    AiToolEvent::BatchGroupProgress(msg) => {
+                        self.status = Some((true, msg));
+                    }
+                    AiToolEvent::BatchSectionsReady {
+                        updated_sections,
+                        summary,
+                        validation_notes,
+                    } => {
+                        self.running = false;
+                        clear_rx = true;
+                        let mut combined = turna_course_core::StructuralDiffReport::default();
+                        for (sid, after_sec) in &updated_sections {
+                            if let Some(before_sec) =
+                                store.bundle.sections.iter().find(|s| s.id == *sid)
+                            {
+                                let rep = diff_sections(before_sec, after_sec);
+                                combined.entries.extend(rep.entries);
+                            }
+                        }
+                        let mut sub = summary.clone();
+                        if !validation_notes.is_empty() {
+                            sub.push_str(&format!(" · 剩余校验提示 {} 条", validation_notes.len()));
+                        }
                         self.diff_state.open_report(
-                            label,
-                            format!("目标章节：{} ({})", after.name, section_id),
-                            report,
+                            "批量 AI 校验修复对比",
+                            sub,
+                            combined,
                             true,
                         );
-                        self.pending_apply = Some(PendingApply::Section { section_id, after });
-                        self.status =
-                            Some((true, "AI 已生成修改方案，请在 Diff 弹窗中确认应用".to_string()));
+                        self.pending_apply = Some(PendingApply::BatchSections { updated_sections });
+                        self.status = Some((true, format!("{summary} — 请在 Diff 弹窗确认应用")));
                     }
                     AiToolEvent::UnitReady {
                         section_id,
@@ -410,10 +563,11 @@ impl AiToolsState {
                         clear_rx = true;
                         self.status = Some((true, "AI 诊断完成".to_string()));
                     }
-                    AiToolEvent::Error(e) => {
+                    AiToolEvent::Error { message, context } => {
                         self.running = false;
                         clear_rx = true;
-                        self.status = Some((false, format!("AI 调用失败: {e}")));
+                        self.last_error_context = Some((message.clone(), context));
+                        self.status = Some((false, format!("AI 调用失败: {message}")));
                     }
                 }
             }
@@ -522,7 +676,11 @@ fn replace_lesson_item_at(lesson: &mut Lesson, target_idx: usize, new_item: Valu
 pub enum AiToolsExternalAction {
     None,
     JumpToNode(SelectedNode),
-    Applied(String),
+    Applied {
+        message: String,
+        section_id: Option<String>,
+        feedback_ids: Vec<String>,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -535,7 +693,7 @@ pub fn show_ai_tools_dialogs(
     ai_cfg: &AiConfig,
     rt: &Runtime,
 ) -> AiToolsExternalAction {
-    state.poll();
+    state.poll(store);
     if state.running {
         ctx.request_repaint();
     }
@@ -547,23 +705,84 @@ pub fn show_ai_tools_dialogs(
         DiffDialogOutcome::Applied => {
             if let Some(pending) = state.pending_apply.take() {
                 match pending {
-                    PendingApply::Section { section_id, after } => {
-                        if store.bundle.sections.iter().any(|s| s.id == section_id) {
+                    PendingApply::Section {
+                        section_id,
+                        mut after,
+                        feedback_ids,
+                        expected_section_hash,
+                    } => {
+                        if let Some(existing) =
+                            store.bundle.sections.iter().find(|s| s.id == section_id)
+                        {
+                            if let Some(ref expected) = expected_section_hash {
+                                let actual = turna_media::section_content_hash(existing);
+                                if &actual != expected {
+                                    state.status = Some((
+                                        false,
+                                        format!(
+                                            "章节 {section_id} 在 AI 修订期间已被外部修改，为防覆盖已中止应用；请重新发起修订。"
+                                        ),
+                                    ));
+                                    return ext;
+                                }
+                            }
+                            after.id = section_id.clone();
                             store.push_undo();
+                            let (va, ea, ga) =
+                                merge_section_resources_into_bundle(&mut store.bundle, &mut after);
                             if let Some(sec) =
                                 store.bundle.sections.iter_mut().find(|s| s.id == section_id)
                             {
                                 *sec = after;
                             }
-                            ext = AiToolsExternalAction::Applied(format!(
-                                "已应用 AI 修改至章节 {section_id}（支持 Ctrl+Z 撤销）"
-                            ));
+                            project_section_shells(
+                                &mut store.bundle.index,
+                                &store.bundle.sections,
+                            );
+                            let res_note = if va + ea + ga > 0 {
+                                format!("（并合入资源 词+{va}/表+{ea}/语+{ga}）")
+                            } else {
+                                String::new()
+                            };
+                            ext = AiToolsExternalAction::Applied {
+                                message: format!(
+                                    "已应用 AI 修改至章节 {section_id}{res_note}（支持 Ctrl+Z 撤销）"
+                                ),
+                                section_id: Some(section_id),
+                                feedback_ids,
+                            };
                         }
+                    }
+                    PendingApply::BatchSections { updated_sections } => {
+                        store.push_undo();
+                        let mut applied_cnt = 0usize;
+                        for (sid, mut after) in updated_sections {
+                            after.id = sid.clone();
+                            let _ =
+                                merge_section_resources_into_bundle(&mut store.bundle, &mut after);
+                            if let Some(sec) =
+                                store.bundle.sections.iter_mut().find(|s| s.id == sid)
+                            {
+                                *sec = after;
+                                applied_cnt += 1;
+                            }
+                        }
+                        project_section_shells(
+                            &mut store.bundle.index,
+                            &store.bundle.sections,
+                        );
+                        ext = AiToolsExternalAction::Applied {
+                            message: format!(
+                                "已批量应用 AI 修复至 {applied_cnt} 个章节（支持 Ctrl+Z 撤销）"
+                            ),
+                            section_id: None,
+                            feedback_ids: Vec::new(),
+                        };
                     }
                     PendingApply::Unit {
                         section_id,
                         unit_id,
-                        after,
+                        mut after,
                     } => {
                         let exists = store
                             .bundle
@@ -573,6 +792,7 @@ pub fn show_ai_tools_dialogs(
                             .and_then(|s| s.units.iter().find(|u| u.id == unit_id))
                             .is_some();
                         if exists {
+                            after.id = unit_id.clone();
                             store.push_undo();
                             if let Some(u) = store
                                 .bundle
@@ -583,16 +803,20 @@ pub fn show_ai_tools_dialogs(
                             {
                                 *u = after;
                             }
-                            ext = AiToolsExternalAction::Applied(format!(
-                                "已应用 AI 修改至单元 {unit_id}（支持 Ctrl+Z 撤销）"
-                            ));
+                            ext = AiToolsExternalAction::Applied {
+                                message: format!(
+                                    "已应用 AI 修改至单元 {unit_id}（支持 Ctrl+Z 撤销）"
+                                ),
+                                section_id: Some(section_id),
+                                feedback_ids: Vec::new(),
+                            };
                         }
                     }
                     PendingApply::Lesson {
                         section_id,
                         unit_id,
                         lesson_id,
-                        after,
+                        mut after,
                     } => {
                         let exists = store
                             .bundle
@@ -603,6 +827,7 @@ pub fn show_ai_tools_dialogs(
                             .and_then(|u| u.lessons.iter().find(|l| l.id == lesson_id))
                             .is_some();
                         if exists {
+                            after.id = lesson_id.clone();
                             store.push_undo();
                             if let Some(l) = store
                                 .bundle
@@ -614,9 +839,13 @@ pub fn show_ai_tools_dialogs(
                             {
                                 *l = after;
                             }
-                            ext = AiToolsExternalAction::Applied(format!(
-                                "已应用 AI 修改至课时 {lesson_id}（支持 Ctrl+Z 撤销）"
-                            ));
+                            ext = AiToolsExternalAction::Applied {
+                                message: format!(
+                                    "已应用 AI 修改至课时 {lesson_id}（支持 Ctrl+Z 撤销）"
+                                ),
+                                section_id: Some(section_id),
+                                feedback_ids: Vec::new(),
+                            };
                         }
                     }
                 }
@@ -659,10 +888,13 @@ pub fn show_ai_tools_dialogs(
                 ui.horizontal_wrapped(|ui| {
                     ui.weak("快捷指令:");
                     for (lbl, txt) in [
-                        ("补全空课", "为当前节点中所有空课时补充 4 道多样化互动练习题"),
+                        ("补全空课", "为当前节点中所有空课时补充 4-6 道符合 CEFR 规范的多样化互动练习题"),
                         ("平衡题型", "调整题型配比，增加填空、语序排列和翻译题"),
-                        ("优化干扰项", "优化所有选择题干扰项，避免歧义与重复"),
+                        ("优化干扰项", "优化所有选择题干扰项，避免歧义、重复与长度异常"),
                         ("补全听力原文", "补全听力阶段的完整目标语原文与配套听力题"),
+                        ("降低难度", "简化句长与生词密度，使题目更符合当前 CEFR 阶段"),
+                        ("情景对话化", "将练习融入真实生活情景对话并补充清晰中文语境提示"),
+                        ("增加螺旋复现", "利用前序已学核心词增加 2-3 道螺旋复现巩固题"),
                     ] {
                         if ui.small_button(lbl).clicked() {
                             state.node_edit_prompt = txt.to_string();
@@ -729,7 +961,10 @@ pub fn show_ai_tools_dialogs(
                                                 });
                                             }
                                             Err(e) => {
-                                                let _ = tx.send(AiToolEvent::Error(e.to_string()));
+                                                let _ = tx.send(AiToolEvent::Error {
+                                                    message: e.to_string(),
+                                                    context: format!("单课 AI 编辑 {lesson_id}"),
+                                                });
                                             }
                                         }
                                     });
@@ -774,7 +1009,10 @@ pub fn show_ai_tools_dialogs(
                                                 });
                                             }
                                             Err(e) => {
-                                                let _ = tx.send(AiToolEvent::Error(e.to_string()));
+                                                let _ = tx.send(AiToolEvent::Error {
+                                                    message: e.to_string(),
+                                                    context: format!("单元 AI 编辑 {unit_id}"),
+                                                });
                                             }
                                         }
                                     });
@@ -795,6 +1033,8 @@ pub fn show_ai_tools_dialogs(
                                     let cfg = ai_cfg.clone();
                                     let (tx, rx) = mpsc::channel();
                                     state.rx = Some(rx);
+                                    let fb_ids = state.pending_feedback_ids.clone();
+                                    let exp_hash = state.pending_expected_hash.clone();
                                     rt.spawn(async move {
                                         match ai_edit_section(
                                             &client,
@@ -806,16 +1046,25 @@ pub fn show_ai_tools_dialogs(
                                         )
                                         .await
                                         {
-                                            Ok(after) => {
+                                            Ok(mut after) => {
+                                                after.id = section_id.clone();
+                                                let validation_notes =
+                                                    validate_section_with_native(&after, &lang);
                                                 let _ = tx.send(AiToolEvent::SectionReady {
                                                     section_id,
                                                     before,
                                                     after,
                                                     label: "章节 AI 局部编辑对比".to_string(),
+                                                    validation_notes,
+                                                    feedback_ids: fb_ids,
+                                                    expected_section_hash: exp_hash,
                                                 });
                                             }
                                             Err(e) => {
-                                                let _ = tx.send(AiToolEvent::Error(e.to_string()));
+                                                let _ = tx.send(AiToolEvent::Error {
+                                                    message: e.to_string(),
+                                                    context: format!("章节 AI 编辑 {section_id}"),
+                                                });
                                             }
                                         }
                                     });
@@ -831,11 +1080,226 @@ pub fn show_ai_tools_dialogs(
                         state.cancel_flag.store(true, Ordering::Relaxed);
                     }
                 });
-                if let Some((ok, msg)) = &state.status {
-                    ui.colored_label(if *ok { SUCCESS_GREEN } else { DANGER_RED }, msg);
+                if let Some((ok, msg)) = state.status.clone() {
+                    let err_ctx = state.last_error_context.clone();
+                    let mut open_diag = None;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(if ok { SUCCESS_GREEN } else { DANGER_RED }, &msg);
+                        if !ok {
+                            if let Some((raw, ctx_note)) = err_ctx {
+                                if ui.small_button("🩺 AI 分析原因").clicked() {
+                                    open_diag = Some((raw, ctx_note));
+                                }
+                            }
+                        }
+                    });
+                    if let Some((raw, ctx_note)) = open_diag {
+                        state.open_error_analyzer(raw, ctx_note);
+                    }
                 }
             });
         state.node_edit_open = open;
+    }
+
+    // 2b. Batch Validation AI Fix Dialog (node-granular multi-section checklist + custom hint)
+    if state.batch_fix_open {
+        let mut open = state.batch_fix_open;
+        let mut run_selected = false;
+        egui::Window::new("🔧 批量 AI 校验错误修复（按节点分组）")
+            .open(&mut open)
+            .default_size([660.0, 460.0])
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.weak(format!(
+                    "已按课时 / 单元 / 章节归类为 {} 个待修复节点组（支持跨章节批量修复后统一三色 Diff 审阅）。",
+                    state.batch_fix_groups.len()
+                ));
+                ui.horizontal(|ui| {
+                    ui.label("高优先级修复指引 (可选):");
+                    ui.add(
+                        TextEdit::singleline(&mut state.batch_fix_hint)
+                            .hint_text("例如：保留现有词表 ID，优先补齐缺失释义与听力原文...")
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+                ui.separator();
+                ScrollArea::vertical()
+                    .id_salt("batch_fix_groups_scroll")
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for (idx, grp) in state.batch_fix_groups.iter().enumerate() {
+                            if idx >= state.batch_fix_selected.len() {
+                                state.batch_fix_selected.push(true);
+                            }
+                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let can_fix = !grp.section_id.is_empty();
+                                    ui.add_enabled(
+                                        can_fix,
+                                        egui::Checkbox::new(
+                                            &mut state.batch_fix_selected[idx],
+                                            format!(
+                                                "[{}] {} ({} 条问题)",
+                                                grp.kind,
+                                                grp.node_id,
+                                                grp.problems.len()
+                                            ),
+                                        ),
+                                    );
+                                    if !can_fix {
+                                        ui.weak("（全局资源问题请到资源库处理）");
+                                    }
+                                });
+                                for p in grp.problems.iter().take(4) {
+                                    ui.weak(format!("  • [{}] {}", p.path, p.message));
+                                }
+                                if grp.problems.len() > 4 {
+                                    ui.weak(format!("  … 另有 {} 条问题", grp.problems.len() - 4));
+                                }
+                            });
+                            ui.add_space(4.0);
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let sel_cnt = state
+                        .batch_fix_groups
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, g)| {
+                            !g.section_id.is_empty()
+                                && state.batch_fix_selected.get(*i).copied().unwrap_or(false)
+                        })
+                        .count();
+                    if ui
+                        .add_enabled(
+                            !state.running && sel_cnt > 0,
+                            egui::Button::new(format!("🚀 开始批量 AI 修复 ({sel_cnt} 组)")),
+                        )
+                        .clicked()
+                    {
+                        run_selected = true;
+                    }
+                    if state.running {
+                        ui.spinner();
+                        if ui.button("⏹ 取消").clicked() {
+                            state.cancel_flag.store(true, Ordering::Relaxed);
+                        }
+                    }
+                });
+                if let Some((ok, msg)) = state.status.clone() {
+                    let err_ctx = state.last_error_context.clone();
+                    let mut open_diag = None;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(if ok { SUCCESS_GREEN } else { DANGER_RED }, &msg);
+                        if !ok {
+                            if let Some((raw, ctx_note)) = err_ctx {
+                                if ui.small_button("🩺 AI 分析原因").clicked() {
+                                    open_diag = Some((raw, ctx_note));
+                                }
+                            }
+                        }
+                    });
+                    if let Some((raw, ctx_note)) = open_diag {
+                        state.open_error_analyzer(raw, ctx_note);
+                    }
+                }
+            });
+        state.batch_fix_open = open;
+
+        if run_selected {
+            let chosen: Vec<NodeProblemGroup> = state
+                .batch_fix_groups
+                .iter()
+                .enumerate()
+                .filter(|(i, g)| {
+                    !g.section_id.is_empty()
+                        && state.batch_fix_selected.get(*i).copied().unwrap_or(false)
+                })
+                .map(|(_, g)| g.clone())
+                .collect();
+            let mut section_map: std::collections::BTreeMap<String, Section> =
+                store.bundle.sections.iter().map(|s| (s.id.clone(), s.clone())).collect();
+            let lang = store.bundle.index.language.clone();
+            let hint =
+                (!state.batch_fix_hint.trim().is_empty()).then(|| state.batch_fix_hint.clone());
+            state.running = true;
+            state.cancel_flag = Arc::new(AtomicBool::new(false));
+            state.last_error_context = None;
+            let cancel = state.cancel_flag.clone();
+            let client = ai_client.clone();
+            let cfg = ai_cfg.clone();
+            let (tx, rx) = mpsc::channel();
+            state.rx = Some(rx);
+            rt.spawn(async move {
+                let total = chosen.len();
+                let mut ok_groups = 0usize;
+                let mut touched_sids = std::collections::BTreeSet::new();
+                for (i, grp) in chosen.into_iter().enumerate() {
+                    if cancel.load(Ordering::Relaxed) {
+                        let _ = tx.send(AiToolEvent::Error {
+                            message: "批量修复已取消".to_string(),
+                            context: "批量 AI 校验修复".to_string(),
+                        });
+                        return;
+                    }
+                    let Some(cur_sec) = section_map.get(&grp.section_id).cloned() else {
+                        continue;
+                    };
+                    let _ = tx.send(AiToolEvent::BatchGroupProgress(format!(
+                        "正在批量修复 [{}/{}] {}...",
+                        i + 1,
+                        total,
+                        grp.node_id
+                    )));
+                    let u_opt = (!grp.unit_id.is_empty()).then_some(grp.unit_id.as_str());
+                    let l_opt = (!grp.lesson_id.is_empty()).then_some(grp.lesson_id.as_str());
+                    match ai_fix_node_problems_with_hint(
+                        &client,
+                        &cfg,
+                        &cur_sec,
+                        u_opt,
+                        l_opt,
+                        &grp.problems,
+                        hint.as_deref(),
+                        &lang,
+                        Some(&cancel),
+                    )
+                    .await
+                    {
+                        Ok(mut updated) => {
+                            updated.id = grp.section_id.clone();
+                            section_map.insert(grp.section_id.clone(), updated);
+                            touched_sids.insert(grp.section_id.clone());
+                            ok_groups += 1;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AiToolEvent::Error {
+                                message: format!("节点 {} 修复失败: {e}", grp.node_id),
+                                context: format!("批量校验修复 {}", grp.node_id),
+                            });
+                            return;
+                        }
+                    }
+                }
+                let mut updated_sections = Vec::new();
+                let mut validation_notes = Vec::new();
+                for sid in touched_sids {
+                    if let Some(sec) = section_map.remove(&sid) {
+                        validation_notes.extend(validate_section_with_native(&sec, &lang));
+                        updated_sections.push((sid, sec));
+                    }
+                }
+                let _ = tx.send(AiToolEvent::BatchSectionsReady {
+                    summary: format!(
+                        "已完成 {ok_groups}/{total} 组节点修复（涉及 {} 个章节）",
+                        updated_sections.len()
+                    ),
+                    updated_sections,
+                    validation_notes,
+                });
+            });
+        }
     }
 
     // 3. Quality Campaign Dialog (worst-N sections + empty-lesson targets + <0.70 filter)
@@ -1030,7 +1494,10 @@ pub fn show_ai_tools_dialogs(
                                     let _ = tx.send(AiToolEvent::DiagnosisDone);
                                 }
                                 Err(e) => {
-                                    let _ = tx.send(AiToolEvent::Error(e.to_string()));
+                                    let _ = tx.send(AiToolEvent::Error {
+                                        message: e.to_string(),
+                                        context: "流式 AI 错误诊断".to_string(),
+                                    });
                                 }
                             }
                             ctx_c.request_repaint();

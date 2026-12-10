@@ -1,12 +1,15 @@
 //! Soft Autopilot: safe, deterministic, Undo-backed hygiene normalization + SavePipeline.
 //!
-//! Mirrors `tool/gui/src/backend/experience/soft_autopilot.py` & `save_pipeline.py`:
+//! Mirrors `tool/gui/src/backend/experience/soft_autopilot.py`, `save_pipeline.py`, & `scope_format.py`:
 //! - Never deletes or renames existing non-empty IDs
 //! - Whitelist text cleaning on vocab/expressions/grammar/titles/item text (zero-width, trim,
-//!   balanced ASCII & CJK quotes `""`/`''`/`“”`/`‘’`/`「」`/`『』`, any Unicode whitespace collapse)
+//!   balanced ASCII & CJK quotes `""`/`''`/`“”`/`‘’`/`「」`/`『』` ONLY when no interior matching quotes
+//!   exist, any Unicode whitespace collapse)
 //! - Drops empty tags, deduplicates `prerequisiteLessonIds` and `linkedGrammarPointIds`
 //! - Produces per-field `SoftFixPreview` list for expandable diff in `PreviewHost`
-//! - Failure-isolated `run_save_pipeline` with post-save quality hint & optional `SaveBrief`
+//! - Failure-isolated `run_save_pipeline` with full yellow post-save hint (`build_post_save_hint`)
+//!   covering warnings, empty lessons, low-quality sections, `[待补]` placeholders & `needs-review` tags,
+//!   plus optional `SaveBrief`
 
 use std::collections::HashSet;
 
@@ -96,6 +99,37 @@ pub fn normalize_bundle_in_place(bundle: &mut CourseBundle) -> AutopilotSummary 
     normalize_bundle_collecting(bundle, None)
 }
 
+/// Strip matching outer wrapping quotes (ASCII or CJK pairs) ONLY when the interior contains
+/// NO quote characters of the same kind — preventing corruption of strings like `"a"b"` into `a"b`.
+pub fn strip_wrapping_quotes(s: &str) -> Option<String> {
+    const QUOTE_PAIRS: [(char, char); 6] = [
+        ('"', '"'),
+        ('\'', '\''),
+        ('“', '”'),
+        ('‘', '’'),
+        ('「', '」'),
+        ('『', '』'),
+    ];
+    for (open_q, close_q) in QUOTE_PAIRS {
+        if s.starts_with(open_q) && s.ends_with(close_q) {
+            let open_len = open_q.len_utf8();
+            let close_len = close_q.len_utf8();
+            if s.len() > open_len + close_len {
+                let inner_raw = &s[open_len..s.len() - close_len];
+                // Never strip if any interior quote of the same pair exists!
+                if inner_raw.contains(open_q) || inner_raw.contains(close_q) {
+                    return None;
+                }
+                let inner = inner_raw.trim();
+                if !inner.is_empty() {
+                    return Some(inner.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn normalize_bundle_collecting(
     bundle: &mut CourseBundle,
     mut previews: Option<&mut Vec<SoftFixPreview>>,
@@ -103,10 +137,25 @@ fn normalize_bundle_collecting(
     let mut summary = AutopilotSummary::default();
 
     for v in &mut bundle.vocab {
-        clean_text_field(&mut v.term, &format!("vocab:{}.term", v.id), &mut summary, previews.as_deref_mut());
-        clean_text_field(&mut v.translation, &format!("vocab:{}.translation", v.id), &mut summary, previews.as_deref_mut());
+        clean_text_field(
+            &mut v.term,
+            &format!("vocab:{}.term", v.id),
+            &mut summary,
+            previews.as_deref_mut(),
+        );
+        clean_text_field(
+            &mut v.translation,
+            &format!("vocab:{}.translation", v.id),
+            &mut summary,
+            previews.as_deref_mut(),
+        );
         if let Some(ref mut pron) = v.pronunciation {
-            clean_text_field(pron, &format!("vocab:{}.pronunciation", v.id), &mut summary, previews.as_deref_mut());
+            clean_text_field(
+                pron,
+                &format!("vocab:{}.pronunciation", v.id),
+                &mut summary,
+                previews.as_deref_mut(),
+            );
         }
         let before_tags = v.tags.len();
         v.tags.retain(|t| !t.trim().is_empty());
@@ -123,10 +172,25 @@ fn normalize_bundle_collecting(
         }
     }
     for e in &mut bundle.expressions {
-        clean_text_field(&mut e.term, &format!("expr:{}.term", e.id), &mut summary, previews.as_deref_mut());
-        clean_text_field(&mut e.translation, &format!("expr:{}.translation", e.id), &mut summary, previews.as_deref_mut());
+        clean_text_field(
+            &mut e.term,
+            &format!("expr:{}.term", e.id),
+            &mut summary,
+            previews.as_deref_mut(),
+        );
+        clean_text_field(
+            &mut e.translation,
+            &format!("expr:{}.translation", e.id),
+            &mut summary,
+            previews.as_deref_mut(),
+        );
         if let Some(ref mut pron) = e.pronunciation {
-            clean_text_field(pron, &format!("expr:{}.pronunciation", e.id), &mut summary, previews.as_deref_mut());
+            clean_text_field(
+                pron,
+                &format!("expr:{}.pronunciation", e.id),
+                &mut summary,
+                previews.as_deref_mut(),
+            );
         }
         let before_tags = e.tags.len();
         e.tags.retain(|t| !t.trim().is_empty());
@@ -143,19 +207,44 @@ fn normalize_bundle_collecting(
         }
     }
     for g in &mut bundle.grammar_points {
-        clean_text_field(&mut g.title, &format!("grammar:{}.title", g.id), &mut summary, previews.as_deref_mut());
-        clean_text_field(&mut g.explanation, &format!("grammar:{}.explanation", g.id), &mut summary, previews.as_deref_mut());
+        clean_text_field(
+            &mut g.title,
+            &format!("grammar:{}.title", g.id),
+            &mut summary,
+            previews.as_deref_mut(),
+        );
+        clean_text_field(
+            &mut g.explanation,
+            &format!("grammar:{}.explanation", g.id),
+            &mut summary,
+            previews.as_deref_mut(),
+        );
     }
 
     for sec in &mut bundle.sections {
         let sid = sec.id.clone();
-        clean_text_field(&mut sec.name, &format!("section:{sid}.name"), &mut summary, previews.as_deref_mut());
+        clean_text_field(
+            &mut sec.name,
+            &format!("section:{sid}.name"),
+            &mut summary,
+            previews.as_deref_mut(),
+        );
         for unit in &mut sec.units {
             let uid = unit.id.clone();
-            clean_text_field(&mut unit.name, &format!("unit:{uid}.name"), &mut summary, previews.as_deref_mut());
+            clean_text_field(
+                &mut unit.name,
+                &format!("unit:{uid}.name"),
+                &mut summary,
+                previews.as_deref_mut(),
+            );
             for lesson in &mut unit.lessons {
                 let lid = lesson.id.clone();
-                clean_text_field(&mut lesson.name, &format!("lesson:{lid}.name"), &mut summary, previews.as_deref_mut());
+                clean_text_field(
+                    &mut lesson.name,
+                    &format!("lesson:{lid}.name"),
+                    &mut summary,
+                    previews.as_deref_mut(),
+                );
 
                 // Deduplicate prerequisiteLessonIds while preserving order
                 let before = lesson.prerequisite_lesson_ids.len();
@@ -302,29 +391,11 @@ fn clean_text_field(
         rule_applied.get_or_insert("trim_whitespace");
     }
 
-    // 3. Strip paired surrounding quotes (ASCII + CJK quotes)
-    let quote_pairs = [
-        ('"', '"'),
-        ('\'', '\''),
-        ('“', '”'),
-        ('‘', '’'),
-        ('「', '」'),
-        ('『', '』'),
-    ];
-    for (open_q, close_q) in quote_pairs {
-        if s.starts_with(open_q) && s.ends_with(close_q) {
-            let open_len = open_q.len_utf8();
-            let close_len = close_q.len_utf8();
-            if s.len() > open_len + close_len {
-                let inner = s[open_len..s.len() - close_len].trim();
-                if !inner.is_empty() {
-                    *s = inner.to_string();
-                    summary.stripped_quotes += 1;
-                    rule_applied = Some("strip_quotes");
-                    break;
-                }
-            }
-        }
+    // 3. Strip paired surrounding quotes ONLY when no interior quote of the same kind exists
+    if let Some(unquoted) = strip_wrapping_quotes(s) {
+        *s = unquoted;
+        summary.stripped_quotes += 1;
+        rule_applied = Some("strip_quotes");
     }
 
     // 4. Collapse any repeated or non-ASCII horizontal whitespace runs (tabs, NBSP, fullwidth space)
@@ -432,6 +503,142 @@ fn normalize_items(
     }
 }
 
+// ── Post-Save Yellow Quality Hint (mirrors `scope_format.py:162-247`) ──────
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostSaveHintSummary {
+    pub has_hints: bool,
+    pub warning_count: usize,
+    pub empty_lesson_count: usize,
+    pub weak_section_count: usize,
+    pub placeholder_count: usize,
+    pub needs_review_count: usize,
+    pub parts: Vec<String>,
+    pub message: Option<String>,
+}
+
+pub(crate) fn is_stub_tag_str(tag: &str) -> bool {
+    matches!(
+        tag.trim().to_ascii_lowercase().as_str(),
+        "needs-review" | "needs_review" | "auto-fix"
+    )
+}
+
+pub(crate) fn count_bundle_hygiene_signals(bundle: &CourseBundle) -> (usize, usize) {
+    let mut placeholders = 0usize;
+    let mut needs_review = 0usize;
+
+    for v in &bundle.vocab {
+        if v.tags.iter().any(|t| is_stub_tag_str(t)) {
+            needs_review += 1;
+        }
+        if v.translation.trim().is_empty()
+            || v.translation.contains("[待补]")
+            || v.term.contains("[待补]")
+        {
+            placeholders += 1;
+        }
+    }
+    for e in &bundle.expressions {
+        if e.tags.iter().any(|t| is_stub_tag_str(t)) {
+            needs_review += 1;
+        }
+        if e.translation.trim().is_empty()
+            || e.translation.contains("[待补]")
+            || e.term.contains("[待补]")
+        {
+            placeholders += 1;
+        }
+    }
+    for g in &bundle.grammar_points {
+        let has_tag = g
+            .extra
+            .get("tags")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .any(is_stub_tag_str)
+            });
+        if has_tag {
+            needs_review += 1;
+        }
+        if g.explanation.trim().is_empty()
+            || g.explanation.contains("[待补]")
+            || g.title.contains("[待补]")
+        {
+            placeholders += 1;
+        }
+    }
+    (placeholders, needs_review)
+}
+
+/// Summarize non-blocking post-save yellow hints (validation warnings, empty lessons,
+/// low-quality sections, `[待补]` placeholders, and `needs-review` tags).
+pub fn build_post_save_hint(store: &CourseStore) -> PostSaveHintSummary {
+    let warning_count = store
+        .last_problems
+        .iter()
+        .filter(|p| p.level == ProblemLevel::Warning)
+        .count();
+
+    let mut empty_lesson_count = 0usize;
+    let mut weak_secs: Vec<String> = Vec::new();
+    for s in &store.bundle.sections {
+        let m = compute_section_quality_mean(s, &store.bundle.vocab);
+        if m > 0.0 && m < 0.70 {
+            weak_secs.push(format!("{}({:.0}%)", s.id, m * 100.0));
+        }
+        for u in &s.units {
+            for l in &u.lessons {
+                if l.is_empty() {
+                    empty_lesson_count += 1;
+                }
+            }
+        }
+    }
+    let (placeholder_count, needs_review_count) = count_bundle_hygiene_signals(&store.bundle);
+
+    let mut parts = Vec::new();
+    if warning_count > 0 {
+        parts.push(format!("警告 {warning_count}"));
+    }
+    if empty_lesson_count > 0 {
+        parts.push(format!("空课 {empty_lesson_count}"));
+    }
+    if !weak_secs.is_empty() {
+        parts.push(format!(
+            "低质节 {}（{}）",
+            weak_secs.len(),
+            weak_secs.join("、")
+        ));
+    }
+    if placeholder_count > 0 {
+        parts.push(format!("待补 {placeholder_count}"));
+    }
+    if needs_review_count > 0 {
+        parts.push(format!("needs-review {needs_review_count}"));
+    }
+
+    let has_hints = !parts.is_empty();
+    let message = if has_hints {
+        Some(format!("💛 已保存 · 仍有可改善：{}", parts.join(" · ")))
+    } else {
+        None
+    };
+
+    PostSaveHintSummary {
+        has_hints,
+        warning_count,
+        empty_lesson_count,
+        weak_section_count: weak_secs.len(),
+        placeholder_count,
+        needs_review_count,
+        parts,
+        message,
+    }
+}
+
 // ── Failure-Isolated SavePipeline ──────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -449,8 +656,8 @@ pub struct SavePipelineResult {
 /// Failure-isolated SavePipeline:
 /// 1. Optional Soft Autopilot hygiene (Undo-backed)
 /// 2. Atomic staged save + validation via `CourseStore::save_with_validator`
-/// 3. Post-save yellow quality hint (if any section quality < 70%)
-/// 4. Optional `SaveBrief` operational summary
+/// 3. Post-save yellow quality hint (warnings / empty lessons / weak sections / `[待补]` / `needs-review`)
+/// 4. Optional `SaveBrief` operational summary (both `save_brief` and `quality_hint` populated cleanly)
 pub fn run_save_pipeline(
     store: &mut CourseStore,
     validator: &dyn CourseValidator,
@@ -476,39 +683,15 @@ pub fn run_save_pipeline(
         .filter(|p| p.level == ProblemLevel::Warning)
         .count();
 
-    let low_secs: Vec<String> = store
-        .bundle
-        .sections
-        .iter()
-        .filter_map(|s| {
-            let m = compute_section_quality_mean(s, &store.bundle.vocab);
-            if m > 0.0 && m < 0.70 {
-                Some(format!("{}({:.0}%)", s.id, m * 100.0))
-            } else {
-                None
-            }
-        })
-        .collect();
-    let quality_hint = if !low_secs.is_empty() {
-        Some(format!(
-            "💛 质量提示：{} 评分低于 70%，可运行 `/campaign` 专项治理",
-            low_secs.join("、")
-        ))
-    } else {
-        None
-    };
+    let post_hint = build_post_save_hint(store);
+    let quality_hint = post_hint.message;
 
     let auto_changes = autopilot_summary
         .as_ref()
         .map(AutopilotSummary::total_changes)
         .unwrap_or(0);
     if auto_changes > 0 {
-        isolated_notes.push(
-            autopilot_summary
-                .as_ref()
-                .unwrap()
-                .human_summary(),
-        );
+        isolated_notes.push(autopilot_summary.as_ref().unwrap().human_summary());
     }
     let save_brief = if include_save_brief {
         Some(build_save_brief(store, auto_changes))

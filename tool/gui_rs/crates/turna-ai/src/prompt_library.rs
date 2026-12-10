@@ -1,24 +1,50 @@
-//! Saved prompt template library (with 20-entry prompt history + `[genre]` interpolation)
-//! and 7-block customizable knowledge extraction prompts (with built-in Turkish <-> Chinese pack).
+//! Saved prompt template library (with 20-entry prompt history + `[genre]` interpolation +
+//! optional full generation spec fields) and 7-block customizable knowledge extraction prompts
+//! (with built-in Turkish <-> Chinese pack and Python 7-block interop mapping).
 //!
-//! Mirrors `tool/gui/src/backend/prompt_library.py` & `knowledge_prompt_templates.py`.
+//! Mirrors `tool/gui/src/application/ai_prompt_library.py` & `backend/knowledge_prompt.py`.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use turna_course_core::write_json_atomic;
 
 use crate::textbook::DocumentKind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PromptTemplate {
+    #[serde(default)]
     pub id: String,
     pub name: String,
     #[serde(default)]
     pub genre: String,
+    #[serde(default, alias = "prompt", alias = "extra_instructions")]
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    #[serde(
+        default,
+        alias = "unit_count",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub units: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lessons_per_unit: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    #[serde(default)]
+    pub use_genre_batch: bool,
+}
+
+impl PromptTemplate {
+    pub fn prompt(&self) -> &str {
+        &self.text
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,18 +64,36 @@ impl Default for PromptLibrary {
                     name: "A1 情景交际精讲".to_string(),
                     genre: "对话".to_string(),
                     text: "按 [genre] 体裁设计：每课含 1 组自然情景短对话 + 词块填空 + 听音选词，突出日常高频表达。".to_string(),
+                    topic: None,
+                    level: Some("A1".to_string()),
+                    units: Some(1),
+                    lessons_per_unit: Some(3),
+                    template: Some("dialogue".to_string()),
+                    use_genre_batch: false,
                 },
                 PromptTemplate {
                     id: "tpl-grammar-drill".to_string(),
                     name: "语法形态对比训练".to_string(),
                     genre: "语法".to_string(),
                     text: "按 [genre] 体裁设计：先用导览页讲清词缀/元音和谐规则，再配 4 道递进式填空与语序排列题。".to_string(),
+                    topic: None,
+                    level: Some("A1".to_string()),
+                    units: Some(1),
+                    lessons_per_unit: Some(3),
+                    template: Some("practice".to_string()),
+                    use_genre_batch: false,
                 },
                 PromptTemplate {
                     id: "tpl-reading-spiral".to_string(),
                     name: "分级阅读 + 螺旋复现".to_string(),
                     genre: "阅读".to_string(),
                     text: "按 [genre] 体裁设计：提供 80-120 词地道短文与完整 wordFormMap，配阅读选择、判断与简答。".to_string(),
+                    topic: None,
+                    level: Some("A2".to_string()),
+                    units: Some(1),
+                    lessons_per_unit: Some(3),
+                    template: Some("reading".to_string()),
+                    use_genre_batch: false,
                 },
             ],
             history: Vec::new(),
@@ -93,7 +137,35 @@ impl PromptLibrary {
                 name: n.to_string(),
                 genre: genre.trim().to_string(),
                 text: text.trim().to_string(),
+                topic: None,
+                level: None,
+                units: None,
+                lessons_per_unit: None,
+                template: None,
+                use_genre_batch: false,
             });
+        }
+    }
+
+    /// Upsert a template carrying full optional spec fields (`topic`, `level`, `units`,
+    /// `lessons_per_unit`, `template`, `use_genre_batch`).
+    pub fn upsert_full_template(&mut self, mut tpl: PromptTemplate) {
+        let n = tpl.name.trim().to_string();
+        if n.is_empty() {
+            return;
+        }
+        tpl.name = n.clone();
+        if tpl.id.trim().is_empty() {
+            tpl.id = format!("tpl-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        }
+        if let Some(existing) = self.templates.iter_mut().find(|t| t.name == n) {
+            let keep_id = existing.id.clone();
+            *existing = tpl;
+            if !keep_id.is_empty() {
+                existing.id = keep_id;
+            }
+        } else {
+            self.templates.push(tpl);
         }
     }
 
@@ -110,19 +182,19 @@ impl PromptLibrary {
 /// 7-block customizable knowledge extraction prompt template overrides (keyed by e.g. `"tr->zh"`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct KnowledgePromptTemplates {
-    #[serde(default)]
+    #[serde(default, alias = "system")]
     pub system_role: String,
-    #[serde(default)]
+    #[serde(default, alias = "vocab_rules_block")]
     pub vocab_rules: String,
-    #[serde(default)]
+    #[serde(default, alias = "intro")]
     pub expression_rules: String,
-    #[serde(default)]
+    #[serde(default, alias = "rules_block")]
     pub grammar_rules: String,
-    #[serde(default)]
+    #[serde(default, alias = "schema_block")]
     pub dialogue_rules: String,
-    #[serde(default)]
+    #[serde(default, alias = "vocab_intro")]
     pub reading_rules: String,
-    #[serde(default)]
+    #[serde(default, alias = "vocab_schema_block")]
     pub syllabus_rules: String,
 }
 
@@ -135,6 +207,29 @@ pub const EXTRACTION_PROMPT_BLOCKS: &[(&str, &str)] = &[
     ("reading_rules", "6. 阅读材料专项补充"),
     ("syllabus_rules", "7. 教学大纲专项补充"),
 ];
+
+/// Python `knowledge_prompt.py` 7-block key layout paired with canonical Rust block keys.
+pub const PYTHON_EXTRACTION_PROMPT_BLOCKS: &[(&str, &str)] = &[
+    ("system", "system_role"),
+    ("vocab_rules_block", "vocab_rules"),
+    ("intro", "expression_rules"),
+    ("rules_block", "grammar_rules"),
+    ("schema_block", "dialogue_rules"),
+    ("vocab_intro", "reading_rules"),
+    ("vocab_schema_block", "syllabus_rules"),
+];
+
+/// Map either a Rust or Python extraction prompt block key into the canonical Rust block key.
+pub fn resolve_extraction_block_key(key: &str) -> Option<&'static str> {
+    let k = key.trim();
+    if let Some(&(rust_key, _)) = EXTRACTION_PROMPT_BLOCKS.iter().find(|&&(rk, _)| rk == k) {
+        return Some(rust_key);
+    }
+    PYTHON_EXTRACTION_PROMPT_BLOCKS
+        .iter()
+        .find(|&&(py_key, _)| py_key == k)
+        .map(|&(_, rust_key)| rust_key)
+}
 
 impl KnowledgePromptTemplates {
     /// Built-in default prompt pack (includes specialized Turkish <-> Chinese rules).
@@ -174,30 +269,57 @@ impl KnowledgePromptTemplates {
         }
     }
 
+    /// Lookup a block value by either its Rust key (`"system_role"`, `"vocab_rules"`, ...)
+    /// or its Python alias (`"system"`, `"vocab_rules_block"`, `"rules_block"`, ...).
     pub fn block_value(&self, key: &str) -> &str {
-        match key {
-            "system_role" => &self.system_role,
-            "vocab_rules" => &self.vocab_rules,
-            "expression_rules" => &self.expression_rules,
-            "grammar_rules" => &self.grammar_rules,
-            "dialogue_rules" => &self.dialogue_rules,
-            "reading_rules" => &self.reading_rules,
-            "syllabus_rules" => &self.syllabus_rules,
+        match resolve_extraction_block_key(key) {
+            Some("system_role") => &self.system_role,
+            Some("vocab_rules") => &self.vocab_rules,
+            Some("expression_rules") => &self.expression_rules,
+            Some("grammar_rules") => &self.grammar_rules,
+            Some("dialogue_rules") => &self.dialogue_rules,
+            Some("reading_rules") => &self.reading_rules,
+            Some("syllabus_rules") => &self.syllabus_rules,
             _ => "",
         }
     }
 
+    /// Update a block by either its Rust key or its Python alias.
     pub fn set_block(&mut self, key: &str, value: String) {
-        match key {
-            "system_role" => self.system_role = value,
-            "vocab_rules" => self.vocab_rules = value,
-            "expression_rules" => self.expression_rules = value,
-            "grammar_rules" => self.grammar_rules = value,
-            "dialogue_rules" => self.dialogue_rules = value,
-            "reading_rules" => self.reading_rules = value,
-            "syllabus_rules" => self.syllabus_rules = value,
+        match resolve_extraction_block_key(key) {
+            Some("system_role") => self.system_role = value,
+            Some("vocab_rules") => self.vocab_rules = value,
+            Some("expression_rules") => self.expression_rules = value,
+            Some("grammar_rules") => self.grammar_rules = value,
+            Some("dialogue_rules") => self.dialogue_rules = value,
+            Some("reading_rules") => self.reading_rules = value,
+            Some("syllabus_rules") => self.syllabus_rules = value,
             _ => {}
         }
+    }
+
+    /// Parse either Rust 7-block JSON or Python `knowledge_prompt.py` 7-block JSON,
+    /// overlaying non-empty blocks onto defaults for `(target_lang, source_lang)`.
+    pub fn from_json_compat(val: &Value, target_lang: &str, source_lang: &str) -> Self {
+        let mut tpl = Self::default_for_pair(target_lang, source_lang);
+        let Some(obj) = val.as_object() else {
+            return tpl;
+        };
+        for (k, v) in obj {
+            if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                tpl.set_block(k, s.to_string());
+            }
+        }
+        tpl
+    }
+
+    /// Export blocks as a Python `knowledge_prompt.py`-compatible 7-key map.
+    pub fn to_python_blocks(&self) -> BTreeMap<String, String> {
+        let mut map = BTreeMap::new();
+        for &(py_key, rust_key) in PYTHON_EXTRACTION_PROMPT_BLOCKS {
+            map.insert(py_key.to_string(), self.block_value(rust_key).to_string());
+        }
+        map
     }
 
     /// Compose the final system prompt for `doc_kind`, overlaying any non-empty custom blocks
@@ -234,8 +356,9 @@ impl KnowledgePromptTemplates {
         parts.join("\n")
     }
 
-    /// Resolve a custom prompt string or JSON-encoded `KnowledgePromptTemplates` from a
-    /// `BTreeMap<String, String>` keyed by language pair (`"tr->zh"` / `"tr->Chinese"` / `"default"`).
+    /// Resolve a custom prompt string or JSON-encoded `KnowledgePromptTemplates` (Rust or Python
+    /// 7-block format) from a `BTreeMap<String, String>` keyed by language pair
+    /// (`"tr->zh"` / `"tr->Chinese"` / `"turkish|chinese"` / `"tr|zh"` / `"default"`).
     pub fn resolve_from_settings_map(
         map: &BTreeMap<String, String>,
         target_lang: &str,
@@ -243,15 +366,25 @@ impl KnowledgePromptTemplates {
         doc_kind: DocumentKind,
     ) -> String {
         let t = target_lang.trim().to_ascii_lowercase();
+        let t_full = if t == "tr" {
+            "turkish".to_string()
+        } else {
+            t.clone()
+        };
         let s = if source_lang.trim().eq_ignore_ascii_case("chinese") {
             "zh"
         } else {
             source_lang.trim()
         }
         .to_ascii_lowercase();
+        let s_raw = source_lang.trim().to_ascii_lowercase();
         let candidates = [
             format!("{t}->{s}"),
-            format!("{t}->{}", source_lang.trim().to_ascii_lowercase()),
+            format!("{t}->{s_raw}"),
+            format!("{t}|{s}"),
+            format!("{t}|{s_raw}"),
+            format!("{t_full}|{s_raw}"),
+            format!("{t_full}->{s}"),
             t,
             "default".to_string(),
         ];
@@ -261,8 +394,16 @@ impl KnowledgePromptTemplates {
                 if trimmed.is_empty() {
                     continue;
                 }
-                if let Ok(tpl) = serde_json::from_str::<KnowledgePromptTemplates>(trimmed) {
-                    return Self::render_system_prompt(target_lang, source_lang, doc_kind, Some(&tpl));
+                if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                    if val.is_object() {
+                        let tpl = Self::from_json_compat(&val, target_lang, source_lang);
+                        return Self::render_system_prompt(
+                            target_lang,
+                            source_lang,
+                            doc_kind,
+                            Some(&tpl),
+                        );
+                    }
                 }
                 // Plain text override
                 return trimmed.to_string();

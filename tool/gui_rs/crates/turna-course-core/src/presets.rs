@@ -238,19 +238,28 @@ pub fn build_preset_lesson_with_vocab(
                     "translation": translation
                 }));
             }
+            let raw_opts1 = vec![
+                term.to_string(),
+                "Teşekkürler".to_string(),
+                "Hoşça kal".to_string(),
+                "Evet".to_string(),
+            ];
+            let (opts1, cidx1) =
+                crate::pedagogy::arrange_choice(&raw_opts1, 0, &format!("{lid}-mc1"), 1)
+                    .unwrap_or((raw_opts1, 0));
             intro_items.push(json!({
                 "id": CourseBundle::next_short_id("mc"),
                 "runtimeType": "multipleChoice",
                 "prompt": format!("在对话中表示“{translation}”应该说？"),
-                "options": [term, "Teşekkürler", "Hoşça kal"],
-                "correctIndex": 0
+                "options": opts1,
+                "correctIndex": cidx1
             }));
             intro_items.push(json!({
                 "id": CourseBundle::next_short_id("fb"),
                 "runtimeType": "fillBlank",
-                "sentence": format!("___! Nasılsınız?（{translation}）"),
+                "sentence": format!("___! Nasılsınız?（{translation}，您好吗？）"),
                 "answer": term,
-                "choices": [term, "Teşekkürler", "Evet"]
+                "choices": [term, "Teşekkürler", "Hayır"]
             }));
             intro_items.push(json!({
                 "id": CourseBundle::next_short_id("ts"),
@@ -260,16 +269,82 @@ pub fn build_preset_lesson_with_vocab(
                 "hints": []
             }));
             intro_items.push(json!({
+                "id": CourseBundle::next_short_id("rs"),
+                "runtimeType": "reorderSentence",
+                "prompt": format!("排列句子：{translation}，谢谢"),
+                "scrambled": ["teşekkürler", term],
+                "correct": [term, "teşekkürler"]
+            }));
+            intro_items.push(json!({
                 "id": CourseBundle::next_short_id("ra"),
                 "runtimeType": "readAloud",
-                "targetText": format!("{term}!"),
-                "prompt": "Read the sentence aloud"
+                "targetText": format!("{term}, nasılsınız?"),
+                "prompt": "大声朗读这句问候"
             }));
+            let raw_opts2 = vec![
+                "İyiyim, teşekkürler.".to_string(),
+                "Hoşça kal.".to_string(),
+                "Bir kahve lütfen.".to_string(),
+                "Adım Ali.".to_string(),
+            ];
+            let (opts2, cidx2) =
+                crate::pedagogy::arrange_choice(&raw_opts2, 0, &format!("{lid}-mc2"), 2)
+                    .unwrap_or((raw_opts2, 0));
+            intro_items.push(json!({
+                "id": CourseBundle::next_short_id("mc"),
+                "runtimeType": "multipleChoice",
+                "prompt": "对方问「Nasılsınız?」时，最自然的礼貌回答是哪句？",
+                "options": opts2,
+                "correctIndex": cidx2
+            }));
+            intro_items.push(json!({
+                "id": CourseBundle::next_short_id("fb"),
+                "runtimeType": "fillBlank",
+                "sentence": "— Nasılsın?\n— İyiyim, ___!（谢谢）",
+                "answer": "teşekkürler",
+                "choices": ["teşekkürler", "merhaba", "evet"]
+            }));
+            intro_items.push(json!({
+                "id": CourseBundle::next_short_id("ts"),
+                "runtimeType": "translateSentence",
+                "source": "我很好，谢谢。",
+                "expected": "İyiyim, teşekkürler.",
+                "hints": ["İyiyim", "teşekkürler"]
+            }));
+            intro_items.push(json!({
+                "id": CourseBundle::next_short_id("rs"),
+                "runtimeType": "reorderSentence",
+                "prompt": "排列句子：我很好，谢谢你",
+                "scrambled": ["teşekkürler", "İyiyim"],
+                "correct": ["İyiyim", "teşekkürler"]
+            }));
+            intro_items.push(json!({
+                "id": CourseBundle::next_short_id("fb"),
+                "runtimeType": "fillBlank",
+                "sentence": "离开咖啡馆时对店员说：___!（再见）",
+                "answer": "Hoşça kal",
+                "choices": ["Hoşça kal", "Merhaba", "Evet"]
+            }));
+            intro_items.push(json!({
+                "id": CourseBundle::next_short_id("ra"),
+                "runtimeType": "readAloud",
+                "targetText": "İyiyim, teşekkürler!",
+                "prompt": "大声朗读这句回应"
+            }));
+            if intro_items.len() < 12 {
+                intro_items.push(json!({
+                    "id": CourseBundle::next_short_id("ts"),
+                    "runtimeType": "translateSentence",
+                    "source": "再见！",
+                    "expected": "Hoşça kal!",
+                    "hints": ["Hoşça kal"]
+                }));
+            }
 
             Lesson {
                 id: lid,
                 name: custom_name.unwrap_or("认识新词").to_string(),
-                description: "展示、识别和产出交错的新词课。".to_string(),
+                description: "展示、识别和产出交错的 12 题 Phase Two 新词课。".to_string(),
                 lesson_type: Some("normal".to_string()),
                 template: Some("intro".to_string()),
                 prerequisite_lesson_ids: Vec::new(),
@@ -277,7 +352,7 @@ pub fn build_preset_lesson_with_vocab(
                     "subLessons": [
                         {
                             "id": CourseBundle::next_short_id("sl"),
-                            "name": "新词展示与识别",
+                            "name": "新词展示与句中运用",
                             "stages": [
                                 {
                                     "id": CourseBundle::next_short_id("st"),
@@ -292,60 +367,136 @@ pub fn build_preset_lesson_with_vocab(
                 extra: BTreeMap::new(),
             }
         }
-        "practice-mix" => Lesson {
-            id: lid,
-            name: custom_name.unwrap_or("巩固练习").to_string(),
-            description: "选择、填空、翻译和拼句的混合练习。".to_string(),
-            lesson_type: Some("normal".to_string()),
-            template: Some("practice".to_string()),
-            prerequisite_lesson_ids: Vec::new(),
-            content: json_map(json!({
-                "subLessons": [
-                    {
-                        "id": CourseBundle::next_short_id("sl"),
-                        "name": "混合产出",
-                        "stages": [
-                            {
-                                "id": CourseBundle::next_short_id("st"),
-                                "name": "综合练习",
-                                "items": [
-                                    {
-                                        "id": CourseBundle::next_short_id("mc"),
-                                        "runtimeType": "multipleChoice",
-                                        "prompt": "在咖啡馆道谢时应该说哪一句？",
-                                        "options": ["Merhaba", "Teşekkürler", "Hoşça kal"],
-                                        "correctIndex": 1
-                                    },
-                                    {
-                                        "id": CourseBundle::next_short_id("fb"),
-                                        "runtimeType": "fillBlank",
-                                        "sentence": "___! Nasılsınız?（你好）",
-                                        "answer": "Merhaba",
-                                        "choices": ["Merhaba", "Teşekkürler", "Hayır"]
-                                    },
-                                    {
-                                        "id": CourseBundle::next_short_id("ts"),
-                                        "runtimeType": "translateSentence",
-                                        "source": "谢谢！",
-                                        "expected": "Teşekkürler",
-                                        "hints": []
-                                    },
-                                    {
-                                        "id": CourseBundle::next_short_id("rs"),
-                                        "runtimeType": "reorderSentence",
-                                        "prompt": "排列句子：你好，谢谢",
-                                        "scrambled": ["teşekkürler", "Merhaba"],
-                                        "correct": ["Merhaba", "teşekkürler"]
-                                    }
-                                ]
-                            }
-                        ]
-                    }
-                ],
-                "linkedGrammarPointIds": []
-            })),
-            extra: BTreeMap::new(),
-        },
+        "practice-mix" => {
+            let p_opts1 = vec![
+                "İyiyim, teşekkürler.".to_string(),
+                "Merhaba, hoş geldiniz.".to_string(),
+                "Hoşça kal, görüşürüz.".to_string(),
+                "Bir çay lütfen.".to_string(),
+            ];
+            let (po1, pi1) =
+                crate::pedagogy::arrange_choice(&p_opts1, 0, &format!("{lid}-pm1"), 1)
+                    .unwrap_or((p_opts1, 0));
+            let p_opts2 = vec![
+                "Bir kahve lütfen.".to_string(),
+                "Hoşça kal.".to_string(),
+                "İyiyim, sen nasılsın?".to_string(),
+                "Günaydın.".to_string(),
+            ];
+            let (po2, pi2) =
+                crate::pedagogy::arrange_choice(&p_opts2, 0, &format!("{lid}-pm2"), 2)
+                    .unwrap_or((p_opts2, 0));
+            let practice_items = vec![
+                json!({
+                    "id": CourseBundle::next_short_id("mc"),
+                    "runtimeType": "multipleChoice",
+                    "prompt": "朋友问「Nasılsın?」，哪一句回应最得体？",
+                    "options": po1,
+                    "correctIndex": pi1
+                }),
+                json!({
+                    "id": CourseBundle::next_short_id("fb"),
+                    "runtimeType": "fillBlank",
+                    "sentence": "— ___! Nasılsınız?\n— İyiyim, teşekkürler.",
+                    "answer": "Merhaba",
+                    "choices": ["Merhaba", "Teşekkürler", "Hayır"]
+                }),
+                json!({
+                    "id": CourseBundle::next_short_id("ts"),
+                    "runtimeType": "translateSentence",
+                    "source": "您好，您最近怎么样？",
+                    "expected": "Merhaba, nasılsınız?",
+                    "hints": ["Merhaba", "nasılsınız"]
+                }),
+                json!({
+                    "id": CourseBundle::next_short_id("rs"),
+                    "runtimeType": "reorderSentence",
+                    "prompt": "排列句子：你好，谢谢",
+                    "scrambled": ["teşekkürler", "Merhaba"],
+                    "correct": ["Merhaba", "teşekkürler"]
+                }),
+                json!({
+                    "id": CourseBundle::next_short_id("mc"),
+                    "runtimeType": "multipleChoice",
+                    "prompt": "在咖啡馆礼貌点一杯咖啡时应说哪一句？",
+                    "options": po2,
+                    "correctIndex": pi2
+                }),
+                json!({
+                    "id": CourseBundle::next_short_id("fb"),
+                    "runtimeType": "fillBlank",
+                    "sentence": "接过服务员递来的咖啡时说：___!",
+                    "answer": "Teşekkürler",
+                    "choices": ["Teşekkürler", "Günaydın", "Hayır"]
+                }),
+                json!({
+                    "id": CourseBundle::next_short_id("ts"),
+                    "runtimeType": "translateSentence",
+                    "source": "请给我一杯茶。",
+                    "expected": "Bir çay lütfen.",
+                    "hints": ["Bir", "çay", "lütfen"]
+                }),
+                json!({
+                    "id": CourseBundle::next_short_id("rs"),
+                    "runtimeType": "reorderSentence",
+                    "prompt": "排列句子：请给我一杯水",
+                    "scrambled": ["lütfen", "su", "Bir"],
+                    "correct": ["Bir", "su", "lütfen"]
+                }),
+                json!({
+                    "id": CourseBundle::next_short_id("fb"),
+                    "runtimeType": "fillBlank",
+                    "sentence": "早上见到邻居时礼貌问好：___!",
+                    "answer": "Günaydın",
+                    "choices": ["Günaydın", "Hoşça kal", "Teşekkürler"]
+                }),
+                json!({
+                    "id": CourseBundle::next_short_id("ra"),
+                    "runtimeType": "readAloud",
+                    "targetText": "Bir kahve lütfen, teşekkürler.",
+                    "prompt": "大声朗读点单与道谢句"
+                }),
+                json!({
+                    "id": CourseBundle::next_short_id("ts"),
+                    "runtimeType": "translateSentence",
+                    "source": "早上好，我很好。",
+                    "expected": "Günaydın, iyiyim.",
+                    "hints": ["Günaydın", "iyiyim"]
+                }),
+                json!({
+                    "id": CourseBundle::next_short_id("rs"),
+                    "runtimeType": "reorderSentence",
+                    "prompt": "排列句子：再见，谢谢",
+                    "scrambled": ["teşekkürler", "kal", "Hoşça"],
+                    "correct": ["Hoşça", "kal", "teşekkürler"]
+                }),
+            ];
+            Lesson {
+                id: lid,
+                name: custom_name.unwrap_or("巩固练习").to_string(),
+                description: "12 题 Phase Two 完整短句混合产出练习。".to_string(),
+                lesson_type: Some("normal".to_string()),
+                template: Some("practice".to_string()),
+                prerequisite_lesson_ids: Vec::new(),
+                content: json_map(json!({
+                    "subLessons": [
+                        {
+                            "id": CourseBundle::next_short_id("sl"),
+                            "name": "混合产出",
+                            "stages": [
+                                {
+                                    "id": CourseBundle::next_short_id("st"),
+                                    "name": "综合练习",
+                                    "items": practice_items
+                                }
+                            ]
+                        }
+                    ],
+                    "linkedGrammarPointIds": []
+                })),
+                extra: BTreeMap::new(),
+            }
+        }
         "dialogue-scene" => {
             let i0 = CourseBundle::next_short_id("fb");
             let i1 = CourseBundle::next_short_id("ts");

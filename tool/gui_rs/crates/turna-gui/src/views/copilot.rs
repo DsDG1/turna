@@ -4,6 +4,8 @@
 //!
 //! Mirrors `tool/gui/src/widgets/{experience_dock.py, ambient_banner.py, preview_host.py, goal_merge_dialog.py, job_tray.py}`.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 
 use egui::{Color32, Key, RichText, ScrollArea, TextEdit, Ui};
@@ -11,11 +13,13 @@ use tokio::runtime::Runtime;
 use turna_ai::{AiClient, AiConfig};
 use turna_course_core::CourseStore;
 use turna_experience::{
-    active_suggestion_id_set, build_goal_plan, compute_proactive_suggestions_with_ctx,
-    preview_soft_autopilot_items, route_user_intent_meta, run_goal_in_sandbox,
-    run_goal_in_sandbox_async, run_ocr_skill, run_screenshot_skill, run_voice_skill, ContextBus,
-    ExperienceMode, GoalPlan, GoalSandboxPreview, MemoryStore, PolicyEngine, Priority,
-    RoutedIntent, SoftFixPreview, Suggestion, SuggestionAction, SuggestionContext, VoiceStatus,
+    active_suggestion_id_set, apply_goal_subset, build_goal_plan, build_goal_plan_with_mode,
+    classify_intent_llm, compute_proactive_suggestions_with_ctx, expand_goal_with_llm,
+    field_diff_lines, preview_soft_autopilot_items, route_user_intent_meta, run_goal_in_sandbox,
+    run_goal_in_sandbox_async, run_ocr_on_pdf_or_image, run_screenshot_skill, run_voice_skill,
+    ConflictGuard, ContextBus, CoursePatch, ExperienceMode, GoalPlan, GoalSandboxPreview,
+    IntentMeta, MemoryStore, PolicyDecision, PolicyEngine, Priority, RoutedIntent, SoftFixPreview,
+    Suggestion, SuggestionAction, SuggestionContext, TransactionSnapshot, VoiceStatus,
     MAX_GOAL_STEPS, SLASH_COMMANDS,
 };
 
@@ -27,10 +31,48 @@ use crate::ui_kit::{
 
 #[allow(clippy::large_enum_variant, clippy::enum_variant_names)]
 pub enum CopilotBgEvent {
-    VoiceDone(turna_experience::VoiceCaptureResult),
+    VoiceDone {
+        result: turna_experience::VoiceCaptureResult,
+        for_palette: bool,
+    },
     OcrDone(turna_experience::OcrResult),
     ScreenshotReviewDone(Result<String, String>),
     GoalSandboxDone(GoalSandboxPreview),
+    GoalExpanded(Result<GoalPlan, String>),
+    #[allow(dead_code)]
+    LlmIntentDone {
+        raw: String,
+        result: Result<IntentMeta, String>,
+    },
+    SkillPatchesReady {
+        job_id: String,
+        skill_id: String,
+        title: String,
+        summary: String,
+        patch: CoursePatch,
+    },
+    SkillTextReport {
+        job_id: String,
+        skill_id: String,
+        title: String,
+        body: String,
+    },
+    SkillFailed {
+        job_id: String,
+        skill_id: String,
+        error: String,
+    },
+}
+
+pub enum PreviewHostOutcome {
+    None,
+    ConfirmSuggestion(SuggestionAction),
+    ApplyPendingPatch {
+        title: String,
+        skill_id: String,
+        patch: Box<CoursePatch>,
+        snapshot: Box<TransactionSnapshot>,
+    },
 }
 
 pub struct CopilotState {
@@ -38,20 +80,30 @@ pub struct CopilotState {
     pub bus: ContextBus,
     pub policy: PolicyEngine,
     pub memory: MemoryStore,
+    #[allow(dead_code)]
+    pub conflict_guard: ConflictGuard,
     pub suggestion_ctx: SuggestionContext,
     pub suggestions: Vec<Suggestion>,
     pub selected_idx: usize,
     pub unread_count: usize,
     pub intent_input: String,
     pub pending_preview: Option<Suggestion>,
+    pub pending_patch: Option<(String, String, CoursePatch, TransactionSnapshot)>, // (title, skill_id, patch, snap)
+    pub pending_patch_lines: Vec<String>,
     pub pending_soft_diffs: Vec<SoftFixPreview>,
     pub preview_diff_expanded: bool,
     pub preview_busy: bool,
     pub last_feedback: Option<String>,
     pub ambient_enabled: bool,
+    pub clear_author_confirm: bool,
+
+    // Real cancellation registry for JobTray
+    pub job_cancels: HashMap<String, Arc<AtomicBool>>,
 
     // Voice & Screenshot & OCR peripheral state
     pub voice_status: VoiceStatus,
+    pub pending_palette_voice_text: Option<String>,
+    pub pending_llm_routed_intent: Option<RoutedIntent>,
     pub pending_screenshot_question: Option<String>,
     pub screenshot_cmd_sent: bool,
     pub review_modal_title: String,
@@ -71,7 +123,7 @@ pub struct CopilotState {
     pub outline_modal_open: bool,
     pub outline_text: String,
 
-    bg_tx: mpsc::Sender<CopilotBgEvent>,
+    pub bg_tx: mpsc::Sender<CopilotBgEvent>,
     bg_rx: mpsc::Receiver<CopilotBgEvent>,
 }
 
@@ -83,18 +135,25 @@ impl Default for CopilotState {
             bus: ContextBus::default(),
             policy: PolicyEngine::default(),
             memory: MemoryStore::default(),
+            conflict_guard: ConflictGuard::default(),
             suggestion_ctx: SuggestionContext::default(),
             suggestions: Vec::new(),
             selected_idx: 0,
             unread_count: 0,
             intent_input: String::new(),
             pending_preview: None,
+            pending_patch: None,
+            pending_patch_lines: Vec::new(),
             pending_soft_diffs: Vec::new(),
             preview_diff_expanded: false,
             preview_busy: false,
             last_feedback: None,
             ambient_enabled: true,
+            clear_author_confirm: false,
+            job_cancels: HashMap::new(),
             voice_status: VoiceStatus::Idle,
+            pending_palette_voice_text: None,
+            pending_llm_routed_intent: None,
             pending_screenshot_question: None,
             screenshot_cmd_sent: false,
             review_modal_title: String::new(),
@@ -129,15 +188,45 @@ impl CopilotState {
         }
     }
 
-    pub fn poll_bg_events(&mut self) {
+    pub fn register_cancellable_job(
+        &mut self,
+        job_id: &str,
+        label: &str,
+        target_node: Option<String>,
+    ) -> Arc<AtomicBool> {
+        self.bus.register_job(job_id, label);
+        if let Some(job) = self.bus.jobs.iter_mut().find(|j| j.id == job_id) {
+            job.target_node = target_node;
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        self.job_cancels.insert(job_id.to_string(), Arc::clone(&flag));
+        flag
+    }
+
+    pub fn cancel_job(&mut self, job_id: &str) {
+        self.bus.request_cancel_job(job_id);
+        if let Some(flag) = self.job_cancels.get(job_id) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn poll_bg_events(&mut self, store: &mut CourseStore) {
         while let Ok(ev) = self.bg_rx.try_recv() {
             match ev {
-                CopilotBgEvent::VoiceDone(res) => {
+                CopilotBgEvent::VoiceDone {
+                    result: res,
+                    for_palette,
+                } => {
                     self.voice_status = res.status;
                     self.bus.finish_job("skill.voice", res.status.label());
+                    self.job_cancels.remove("skill.voice");
                     if !res.transcript.is_empty() {
                         // NEVER auto-submit Enter: place transcript into input for human confirmation
-                        self.intent_input = res.transcript;
+                        if for_palette {
+                            self.pending_palette_voice_text = Some(res.transcript);
+                        } else {
+                            self.intent_input = res.transcript;
+                        }
                         self.bus.record_skill_success("voice.capture");
                     } else if res.status == VoiceStatus::Error {
                         self.bus.record_skill_failure("voice.capture");
@@ -145,6 +234,7 @@ impl CopilotState {
                     self.last_feedback = Some(format!("🎙 {}", res.message));
                 }
                 CopilotBgEvent::OcrDone(res) => {
+                    self.job_cancels.remove("skill.ocr");
                     if res.ok {
                         self.bus.finish_job("skill.ocr", "OCR 完成");
                         self.bus.record_skill_success("ocr.local");
@@ -163,6 +253,7 @@ impl CopilotState {
                 }
                 CopilotBgEvent::ScreenshotReviewDone(res) => {
                     self.preview_busy = false;
+                    self.job_cancels.remove("skill.screenshot");
                     match res {
                         Ok(report) => {
                             self.bus.finish_job("skill.screenshot", "审校完成");
@@ -179,20 +270,127 @@ impl CopilotState {
                 }
                 CopilotBgEvent::GoalSandboxDone(preview) => {
                     self.goal_running = false;
+                    self.job_cancels.remove("skill.goal");
                     self.bus.finish_job("skill.goal", &preview.summary);
                     self.goal_sandbox = Some(preview);
+                }
+                CopilotBgEvent::GoalExpanded(res) => {
+                    self.goal_running = false;
+                    self.job_cancels.remove("skill.goal_expand");
+                    match res {
+                        Ok(plan) => {
+                            self.bus.finish_job("skill.goal_expand", "步骤扩展完成");
+                            self.bus.record_skill_success("goal.expand_llm");
+                            self.goal_plan = Some(plan);
+                            self.goal_sandbox = None;
+                            self.goal_modal_open = true;
+                        }
+                        Err(e) => {
+                            self.bus.fail_job("skill.goal_expand", &e);
+                            self.bus.record_skill_failure("goal.expand_llm");
+                            self.goal_error = Some(format!("AI 扩展目标失败：{e}"));
+                        }
+                    }
+                }
+                CopilotBgEvent::LlmIntentDone { raw, result } => {
+                    self.preview_busy = false;
+                    self.job_cancels.remove("skill.intent_llm");
+                    match result {
+                        Ok(meta) => {
+                            self.bus.finish_job("skill.intent_llm", "意图识别成功");
+                            self.bus.record_skill_success("intent.llm");
+                            self.bus.metrics.intent_resolved += 1;
+                            self.pending_llm_routed_intent = Some(meta.intent);
+                        }
+                        Err(e) => {
+                            self.bus.fail_job("skill.intent_llm", &e);
+                            self.bus.metrics.intent_fell_through += 1;
+                            self.last_feedback = Some(format!(
+                                "未匹配指令「{raw}」（{e}），可输入 `/help` 查看全部 {} 条命令",
+                                SLASH_COMMANDS.len()
+                            ));
+                        }
+                    }
+                }
+                CopilotBgEvent::SkillPatchesReady {
+                    job_id,
+                    skill_id,
+                    title,
+                    summary,
+                    patch,
+                } => {
+                    self.preview_busy = false;
+                    self.job_cancels.remove(&job_id);
+                    self.bus.finish_job(&job_id, &summary);
+                    self.bus.record_skill_success(&skill_id);
+                    // Immersive silent drive allowlist check (single-use AutoApplyToken)
+                    if self.policy.can_silent_drive(&skill_id) {
+                        if let PolicyDecision::AutoApply(tok) =
+                            self.policy.evaluate(&skill_id, false, true, 0.0)
+                        {
+                            if self.policy.consume_token(&tok) {
+                                let snap = TransactionSnapshot::capture(&store.bundle, &title);
+                                if let Ok(n) = snap.apply_patch_atomic(store, &patch) {
+                                    self.bus.metrics.auto_applies += 1;
+                                    self.bus.push_timeline_entry(
+                                        &skill_id,
+                                        format!("静默自动应用：{title}（{n} 处变更）"),
+                                        &skill_id,
+                                        "",
+                                        "Ctrl+Z 可撤销",
+                                        false,
+                                    );
+                                    self.last_feedback = Some(format!(
+                                        "⚡ Immersive 静默应用完成：{title}（{n} 处，支持 Ctrl+Z 撤销）"
+                                    ));
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    let lines = field_diff_lines(&patch);
+                    let snap = TransactionSnapshot::capture(&store.bundle, &title);
+                    self.pending_patch_lines = lines;
+                    self.pending_patch = Some((title.clone(), skill_id, patch, snap));
+                    self.pending_preview = None;
+                    self.preview_diff_expanded = true;
+                    self.last_feedback = Some(format!("👁 补丁就绪：{title} — {summary}（按 Enter 应用 / Esc 取消）"));
+                }
+                CopilotBgEvent::SkillTextReport {
+                    job_id,
+                    skill_id,
+                    title,
+                    body,
+                } => {
+                    self.preview_busy = false;
+                    self.job_cancels.remove(&job_id);
+                    self.bus.finish_job(&job_id, "完成");
+                    self.bus.record_skill_success(&skill_id);
+                    self.review_modal_title = title;
+                    self.review_modal_body = Some(body);
+                }
+                CopilotBgEvent::SkillFailed {
+                    job_id,
+                    skill_id,
+                    error,
+                } => {
+                    self.preview_busy = false;
+                    self.job_cancels.remove(&job_id);
+                    self.bus.fail_job(&job_id, &error);
+                    self.bus.record_skill_failure(&skill_id);
+                    self.last_feedback = Some(format!("⚠ 技能 `{skill_id}` 执行失败：{error}"));
                 }
             }
         }
     }
 
-    pub fn start_voice_capture(&mut self, whisper_cli: String) {
+    pub fn start_voice_capture(&mut self, whisper_cli: String, for_palette: bool, lang: String) {
         if let Err(e) = self.bus.allow_skill_call("voice.capture") {
             self.last_feedback = Some(e);
             return;
         }
         self.voice_status = VoiceStatus::Listening;
-        self.bus.register_job("skill.voice", "离线语音识别 (5s)");
+        let _ = self.register_cancellable_job("skill.voice", "离线语音识别 (5s)", None);
         let tx = self.bg_tx.clone();
         std::thread::spawn(move || {
             let cli = if whisper_cli.trim().is_empty() {
@@ -200,21 +398,71 @@ impl CopilotState {
             } else {
                 Some(whisper_cli.as_str())
             };
-            let res = run_voice_skill(cli, "zh");
-            let _ = tx.send(CopilotBgEvent::VoiceDone(res));
+            let res = run_voice_skill(cli, if lang.trim().is_empty() { "zh" } else { lang.trim() });
+            let _ = tx.send(CopilotBgEvent::VoiceDone {
+                result: res,
+                for_palette,
+            });
         });
     }
 
-    pub fn start_ocr_file(&mut self, path: std::path::PathBuf) {
+    pub fn start_ocr_file(&mut self, path: std::path::PathBuf, course_lang: String) {
         if let Err(e) = self.bus.allow_skill_call("ocr.local") {
             self.last_feedback = Some(e);
             return;
         }
-        self.bus.register_job("skill.ocr", "本地 Tesseract OCR");
+        let _ = self.register_cancellable_job("skill.ocr", "本地离线 OCR (图片/PDF)", None);
         let tx = self.bg_tx.clone();
         std::thread::spawn(move || {
-            let res = run_ocr_skill(&path, "chi_sim+eng+tur");
+            let res = run_ocr_on_pdf_or_image(&path, &course_lang);
             let _ = tx.send(CopilotBgEvent::OcrDone(res));
+        });
+    }
+
+    #[allow(dead_code)]
+    pub fn start_llm_intent_fallback(
+        &mut self,
+        raw: String,
+        store: &CourseStore,
+        ai_client: Arc<AiClient>,
+        ai_cfg: AiConfig,
+        rt: &Runtime,
+    ) {
+        if let Err(e) = self.bus.allow_skill_call("intent.llm") {
+            self.last_feedback = Some(e);
+            return;
+        }
+        self.preview_busy = true;
+        let _ = self.register_cancellable_job("skill.intent_llm", "LLM 辅助意图路由", None);
+        let store_snap = store.clone();
+        let tx = self.bg_tx.clone();
+        rt.spawn(async move {
+            let result = classify_intent_llm(&ai_client, &ai_cfg, &raw, &store_snap).await;
+            let _ = tx.send(CopilotBgEvent::LlmIntentDone { raw, result });
+        });
+    }
+
+    pub fn start_goal_expand_llm(
+        &mut self,
+        goal_text: String,
+        store: &CourseStore,
+        ai_client: Arc<AiClient>,
+        ai_cfg: AiConfig,
+        rt: &Runtime,
+    ) {
+        if let Err(e) = self.bus.allow_skill_call("goal.expand_llm") {
+            self.last_feedback = Some(e);
+            return;
+        }
+        self.goal_modal_open = true;
+        self.goal_running = true;
+        self.goal_error = None;
+        let _ = self.register_cancellable_job("skill.goal_expand", "AI 目标规划扩展", None);
+        let store_snap = store.clone();
+        let tx = self.bg_tx.clone();
+        rt.spawn(async move {
+            let res = expand_goal_with_llm(&ai_client, &ai_cfg, &goal_text, &store_snap).await;
+            let _ = tx.send(CopilotBgEvent::GoalExpanded(res));
         });
     }
 
@@ -288,7 +536,9 @@ impl CopilotState {
     }
 
     pub fn open_goal_sandbox(&mut self, goal_text: &str, store: &CourseStore) {
-        self.goal_plan = Some(build_goal_plan(goal_text, store));
+        let prefer_ai = self.policy.config.flags.allow_goal_ai && self.suggestion_ctx.ai_configured;
+        self.goal_plan = Some(build_goal_plan_with_mode(goal_text, store, prefer_ai));
+        let _ = build_goal_plan;
         self.goal_sandbox = None;
         self.goal_error = None;
         self.goal_running = false;
@@ -638,21 +888,70 @@ pub fn show_copilot_dock(
         state.stage_suggestion_preview(sug, store);
     }
 
-    // Recent session timeline & policy audit
+    // Recent session timeline (with clickable replay), AuthorMemory summary & policy audit
     ui.add_space(8.0);
     inset_panel(ui, |ui| {
-        egui::CollapsingHeader::new("🕒 最近会话与策略审计")
+        egui::CollapsingHeader::new("🕒 会话时间线（可重放）、作者画像与策略审计")
             .id_salt("copilot_timeline")
             .default_open(false)
             .show(ui, |ui| {
-                let events = state.bus.recent_events(6);
+                // AuthorMemory summary + clear button
+                let top_cmds: Vec<String> = {
+                    let mut pairs: Vec<(&String, &u32)> =
+                        state.memory.author.slash_frequency.iter().collect();
+                    pairs.sort_by(|a, b| b.1.cmp(a.1));
+                    pairs
+                        .into_iter()
+                        .take(3)
+                        .map(|(k, v)| format!("{k}({v})"))
+                        .collect()
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak(format!(
+                        "👤 作者画像：高频 {} · 风格线索 {}",
+                        if top_cmds.is_empty() {
+                            "无".to_string()
+                        } else {
+                            top_cmds.join(", ")
+                        },
+                        state.memory.author.style_hints.len()
+                    ));
+                    if !state.clear_author_confirm {
+                        if ui.small_button("清除画像...").clicked() {
+                            state.clear_author_confirm = true;
+                        }
+                    } else {
+                        if ui.small_button("确认清除").clicked() {
+                            state.clear_author_confirm = false;
+                            output = CopilotOutput::Routed(RoutedIntent::ClearAuthorProfile);
+                        }
+                        if ui.small_button("取消").clicked() {
+                            state.clear_author_confirm = false;
+                        }
+                    }
+                });
+                ui.separator();
+
+                let events = state.bus.recent_events(8);
                 if events.is_empty() {
                     ui.weak("暂无事件记录");
                 } else {
                     for ev in events {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.colored_label(p.accent_text, format!("[{}]", ev.kind));
                             ui.weak(&ev.detail);
+                            if ev.replayable
+                                && !ev.action_id.is_empty()
+                                && ui.small_button("↻ 重放").clicked()
+                            {
+                                let cmd = if ev.action_id.starts_with('/') {
+                                    ev.action_id.clone()
+                                } else {
+                                    format!("/{}", ev.action_id)
+                                };
+                                let meta = route_user_intent_meta(&cmd, store);
+                                output = CopilotOutput::Routed(meta.intent);
+                            }
                         });
                     }
                 }
@@ -670,9 +969,9 @@ pub fn show_copilot_dock(
 }
 
 /// Render the floating PreviewHost confirmation strip above the status bar with Enter/Esc gate
-/// and expandable per-field diff for Soft Autopilot / Patch previews.
-pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> Option<SuggestionAction> {
-    if state.preview_busy && state.pending_preview.is_none() {
+/// and expandable per-field diff for BOTH Suggestion previews and reversible CoursePatch previews.
+pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> PreviewHostOutcome {
+    if state.preview_busy && state.pending_preview.is_none() && state.pending_patch.is_none() {
         let mut cancel_clicked = false;
         egui::Frame::group(ui.style())
             .stroke(egui::Stroke::new(1.5_f32, WARN_AMBER))
@@ -690,12 +989,86 @@ pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> Option<
             });
         if cancel_clicked {
             state.preview_busy = false;
+            let active_ids: Vec<String> = state.job_cancels.keys().cloned().collect();
+            for jid in active_ids {
+                state.cancel_job(&jid);
+            }
             state.last_feedback = Some("已取消正在等待的预览任务".to_string());
         }
-        return None;
+        return PreviewHostOutcome::None;
     }
 
-    let sug = state.pending_preview.clone()?;
+    // 1. Reversible CoursePatch preview takes precedence
+    if let Some((title, skill_id, patch, snap)) = state.pending_patch.clone() {
+        let mut apply_now = false;
+        let mut dismiss = false;
+        if !ui.ctx().wants_keyboard_input() {
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                apply_now = true;
+                dismiss = true;
+            } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+                dismiss = true;
+            }
+        }
+        egui::Frame::group(ui.style())
+            .stroke(egui::Stroke::new(1.5_f32, BRAND_TEAL))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(BRAND_TEAL, RichText::new("👁 PreviewHost 补丁确认：").strong());
+                    ui.strong(&title);
+                    ui.weak(format!("— {}", patch.summary()));
+                    if !state.pending_patch_lines.is_empty() {
+                        let lbl = if state.preview_diff_expanded {
+                            format!("▾ 收起字段 Diff ({})", state.pending_patch_lines.len())
+                        } else {
+                            format!("▸ 展开字段 Diff ({})", state.pending_patch_lines.len())
+                        };
+                        if ui.small_button(lbl).clicked() {
+                            state.preview_diff_expanded = !state.preview_diff_expanded;
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("✕ 取消 (Esc)").clicked() {
+                            dismiss = true;
+                        }
+                        if primary_button(ui, Some(Icon::Check), "确认应用补丁 (Enter)").clicked() {
+                            apply_now = true;
+                            dismiss = true;
+                        }
+                    });
+                });
+                if state.preview_diff_expanded && !state.pending_patch_lines.is_empty() {
+                    ui.separator();
+                    ScrollArea::vertical()
+                        .id_salt("preview_host_patch_diff_scroll")
+                        .max_height(130.0)
+                        .show(ui, |ui| {
+                            for line in state.pending_patch_lines.iter().take(50) {
+                                ui.monospace(line);
+                            }
+                        });
+                }
+            });
+        if dismiss {
+            state.pending_patch = None;
+            state.pending_patch_lines.clear();
+            state.preview_diff_expanded = false;
+        }
+        if apply_now {
+            state.bus.metrics.suggestions_accepted += 1;
+            return PreviewHostOutcome::ApplyPendingPatch {
+                title,
+                skill_id,
+                patch: Box::new(patch),
+                snapshot: Box::new(snap),
+            };
+        }
+        return PreviewHostOutcome::None;
+    }
+
+    let Some(sug) = state.pending_preview.clone() else {
+        return PreviewHostOutcome::None;
+    };
     let mut confirmed = None;
     let mut dismiss = false;
 
@@ -760,10 +1133,12 @@ pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> Option<
         state.pending_soft_diffs.clear();
         state.preview_diff_expanded = false;
     }
-    if confirmed.is_some() {
+    if let Some(act) = confirmed {
         state.bus.metrics.suggestions_accepted += 1;
+        PreviewHostOutcome::ConfirmSuggestion(act)
+    } else {
+        PreviewHostOutcome::None
     }
-    confirmed
 }
 
 /// Status-bar JobTray button + flyout window showing active/finished Experience OS jobs.
@@ -786,14 +1161,15 @@ pub fn show_job_tray_button(ui: &mut Ui, state: &mut CopilotState) {
     }
 }
 
-pub fn show_job_tray_window(ctx: &egui::Context, state: &mut CopilotState) {
+pub fn show_job_tray_window(ctx: &egui::Context, state: &mut CopilotState) -> Option<String> {
     if !state.job_tray_open {
-        return;
+        return None;
     }
     let mut open = state.job_tray_open;
+    let mut jump_node: Option<String> = None;
     egui::Window::new("⚙ 后台任务托盘 (JobTray)")
         .open(&mut open)
-        .default_size([440.0, 260.0])
+        .default_size([480.0, 280.0])
         .resizable(true)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -827,6 +1203,9 @@ pub fn show_job_tray_window(ctx: &egui::Context, state: &mut CopilotState) {
                                         BRAND_TEAL
                                     };
                                     ui.colored_label(col, RichText::new(&job.label).strong());
+                                    if let Some(eta) = job.eta_hint() {
+                                        ui.weak(eta);
+                                    }
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -836,6 +1215,11 @@ pub fn show_job_tray_window(ctx: &egui::Context, state: &mut CopilotState) {
                                                 && ui.small_button("取消").clicked()
                                             {
                                                 cancel_id = Some(job.id.clone());
+                                            }
+                                            if let Some(ref tn) = job.target_node {
+                                                if ui.small_button("📍 定位").clicked() {
+                                                    jump_node = Some(tn.clone());
+                                                }
                                             }
                                             ui.weak(&job.status);
                                         },
@@ -849,11 +1233,12 @@ pub fn show_job_tray_window(ctx: &egui::Context, state: &mut CopilotState) {
                         }
                     });
                 if let Some(cid) = cancel_id {
-                    state.bus.request_cancel_job(&cid);
+                    state.cancel_job(&cid);
                 }
             }
         });
     state.job_tray_open = open;
+    jump_node
 }
 
 /// Goal Sandbox Planning & Checklist Merge modal with ConflictGuard + Async AI option.
@@ -877,6 +1262,8 @@ pub fn show_goal_sandbox_dialog(
         .default_size([680.0, 500.0])
         .resizable(true)
         .show(ctx, |ui| {
+            let mut trigger_async_sandbox = false;
+            let mut trigger_expand_goal: Option<String> = None;
             if let Some(ref mut plan) = state.goal_plan {
                 ui.strong(format!("目标：{}", plan.goal_text));
                 ui.weak(format!("最多同时勾选 {MAX_GOAL_STEPS} 步；支持冲突指纹防并发覆盖。"));
@@ -899,9 +1286,11 @@ pub fn show_goal_sandbox_dialog(
                         }
                     });
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                let allow_goal_ai = state.policy.config.flags.allow_goal_ai;
+                let goal_running = state.goal_running;
+                ui.horizontal_wrapped(|ui| {
                     if ui
-                        .add_enabled(!state.goal_running, egui::Button::new("🧪 快速确定性沙箱预演"))
+                        .add_enabled(!goal_running, egui::Button::new("🧪 快速确定性沙箱预演"))
                         .clicked()
                     {
                         state.goal_error = None;
@@ -910,66 +1299,117 @@ pub fn show_goal_sandbox_dialog(
                     }
                     if ui
                         .add_enabled(
-                            !state.goal_running && state.policy.config.flags.allow_goal_ai,
+                            !goal_running && allow_goal_ai,
                             egui::Button::new("✨ 异步沙箱预演（含 AI 生成）"),
                         )
                         .clicked()
                     {
-                        state.goal_error = None;
-                        state.goal_running = true;
-                        state.bus.register_job("skill.goal", "Goal 异步沙箱预演");
-                        let store_clone = store.clone();
-                        let plan_clone = plan.clone();
-                        let client = Arc::clone(ai_client);
-                        let cfg = ai_cfg.clone();
-                        let tx = state.bg_tx.clone();
-                        rt.spawn(async move {
-                            let preview = run_goal_in_sandbox_async(
-                                &store_clone,
-                                &plan_clone,
-                                Some(&client),
-                                Some(&cfg),
-                            )
-                            .await;
-                            let _ = tx.send(CopilotBgEvent::GoalSandboxDone(preview));
-                        });
+                        trigger_async_sandbox = true;
                     }
-                    if state.goal_running {
+                    if ui
+                        .add_enabled(
+                            !goal_running && allow_goal_ai,
+                            egui::Button::new("🧭 AI 扩展步骤 (/goal-expand)"),
+                        )
+                        .clicked()
+                    {
+                        trigger_expand_goal = Some(plan.goal_text.clone());
+                    }
+                    if goal_running {
                         ui.spinner();
                         ui.weak("沙箱推演中...");
                     }
                 });
+            }
+            if trigger_async_sandbox {
+                if let Some(plan_clone) = state.goal_plan.clone() {
+                    state.goal_error = None;
+                    state.goal_running = true;
+                    let _ = state.register_cancellable_job("skill.goal", "Goal 异步沙箱预演", None);
+                    let store_clone = store.clone();
+                    let client = Arc::clone(ai_client);
+                    let cfg = ai_cfg.clone();
+                    let tx = state.bg_tx.clone();
+                    rt.spawn(async move {
+                        let preview = run_goal_in_sandbox_async(
+                            &store_clone,
+                            &plan_clone,
+                            Some(&client),
+                            Some(&cfg),
+                        )
+                        .await;
+                        let _ = tx.send(CopilotBgEvent::GoalSandboxDone(preview));
+                    });
+                }
+            } else if let Some(gtxt) = trigger_expand_goal {
+                state.start_goal_expand_llm(gtxt, store, Arc::clone(ai_client), ai_cfg.clone(), rt);
             }
 
             if let Some(ref err) = state.goal_error {
                 ui.colored_label(DANGER_RED, err);
             }
 
-            if let Some(ref preview) = state.goal_sandbox {
+            if let Some(ref mut preview) = state.goal_sandbox {
                 ui.separator();
                 ui.colored_label(BRAND_TEAL, RichText::new(&preview.summary).strong());
-                if !preview.step_badges.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        for (title, badge) in &preview.step_badges {
-                            ui.weak(format!("[{badge}] {title}"));
-                        }
-                    });
+                if !preview.step_outcomes.is_empty() {
+                    while preview.selected_steps.len() < preview.step_outcomes.len() {
+                        preview.selected_steps.push(true);
+                    }
+                    ui.weak("勾选要合并的步骤（支持仅合并子集，单步 Ctrl+Z 撤销）：");
+                    for (idx, out) in preview.step_outcomes.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add_enabled(
+                                out.applied,
+                                egui::Checkbox::new(
+                                    &mut preview.selected_steps[idx],
+                                    format!("{} [{}]", out.title, out.badge),
+                                ),
+                            );
+                        });
+                    }
                 }
                 ScrollArea::vertical()
                     .id_salt("goal_sandbox_diff_scroll")
-                    .max_height(140.0)
+                    .max_height(120.0)
                     .show(ui, |ui| {
                         for e in preview.diff.entries.iter().take(40) {
                             ui.label(format!("[{}] {} — {}", e.category, e.label, e.detail));
                         }
                     });
                 ui.add_space(6.0);
-                if ui.button("✅ 确认合并沙箱结果至当前课程 (支持 Undo)").clicked() {
-                    match preview.verify_no_conflict(&store.bundle) {
-                        Ok(()) => {
+                let selected_ids: Vec<String> = preview
+                    .step_outcomes
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, o)| {
+                        o.applied && preview.selected_steps.get(*i).copied().unwrap_or(true)
+                    })
+                    .map(|(_, o)| o.step_id.clone())
+                    .collect();
+                if ui
+                    .add_enabled(
+                        !selected_ids.is_empty() || preview.step_outcomes.is_empty(),
+                        egui::Button::new(format!(
+                            "✅ 确认合并已选步骤 ({} 步，支持 Undo)",
+                            selected_ids.len()
+                        )),
+                    )
+                    .clicked()
+                {
+                    let res = if !preview.step_outcomes.is_empty() {
+                        apply_goal_subset(store, preview, &selected_ids)
+                            .map(|n| format!("已合并 Goal 沙箱 {n} 个步骤：{}", preview.summary))
+                    } else {
+                        preview.verify_no_conflict(&store.bundle).map(|()| {
                             store.push_undo();
                             store.bundle = preview.candidate_bundle.clone();
-                            applied_msg = Some(format!("已合并 Goal 沙箱结果：{}", preview.summary));
+                            format!("已合并 Goal 沙箱结果：{}", preview.summary)
+                        })
+                    };
+                    match res {
+                        Ok(msg) => {
+                            applied_msg = Some(msg);
                             close_after = true;
                         }
                         Err(conflict) => {

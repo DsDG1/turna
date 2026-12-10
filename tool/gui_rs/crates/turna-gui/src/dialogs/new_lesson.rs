@@ -5,7 +5,7 @@
 use egui::{ComboBox, RichText, ScrollArea, TextEdit};
 use serde_json::json;
 use turna_course_core::{
-    build_preset_lesson, default_guide_page, CourseBundle, CourseStore, InteractionType,
+    build_preset_lesson_with_vocab, default_guide_page, CourseBundle, CourseStore, InteractionType,
     TemplateType, LESSON_PRESETS,
 };
 
@@ -33,8 +33,11 @@ pub struct NewLessonDialogState {
     pub items_per_stage: usize,
     pub listening_phase_count: usize,
     pub reading_paragraph_count: usize,
+    pub reading_difficulty: u8,
     pub guide_page_count: usize,
     pub primary_interaction: InteractionType,
+    pub mastery_mix: Vec<InteractionType>,
+    pub show_raw_preview_json: bool,
 }
 
 impl Default for NewLessonDialogState {
@@ -49,12 +52,20 @@ impl Default for NewLessonDialogState {
             preset_id: String::new(),
             generate_with_ai: false,
             wizard_step: 0,
-            stage_count: 2,
-            items_per_stage: 3,
+            stage_count: 1,
+            items_per_stage: 4,
             listening_phase_count: 3,
             reading_paragraph_count: 2,
-            guide_page_count: 3,
+            reading_difficulty: 1,
+            guide_page_count: 2,
             primary_interaction: InteractionType::MultipleChoice,
+            mastery_mix: vec![
+                InteractionType::MultipleChoice,
+                InteractionType::FillBlank,
+                InteractionType::TranslateSentence,
+                InteractionType::ReorderSentence,
+            ],
+            show_raw_preview_json: false,
         }
     }
 }
@@ -85,30 +96,62 @@ impl NewLessonDialogState {
         self.open = true;
     }
 
-    fn build_wizard_content(&self) -> serde_json::Value {
+    fn effective_template(&self) -> TemplateType {
         if !self.preset_id.is_empty() {
-            if let Some(l) = build_preset_lesson(&self.preset_id, Some(&self.name)) {
+            if let Some(p) = LESSON_PRESETS.iter().find(|p| p.id == self.preset_id) {
+                return p.template;
+            }
+        }
+        self.template
+    }
+
+    fn build_wizard_content(&self, store: &CourseStore) -> serde_json::Value {
+        if !self.preset_id.is_empty() {
+            let first_word = store
+                .bundle
+                .vocab
+                .first()
+                .map(|v| (v.id.as_str(), v.term.as_str(), v.translation.as_str()));
+            if let Some(l) =
+                build_preset_lesson_with_vocab(&self.preset_id, Some(&self.name), first_word)
+            {
                 return serde_json::Value::Object(l.content);
             }
         }
         match self.template {
             TemplateType::Listening => {
                 let canonical_types = ["wordPairing", "dialogue", "summary"];
+                let phase_names = ["听前词汇配对", "核心对话理解", "总结复听"];
                 let mut phases = Vec::new();
                 for i in 0..self.listening_phase_count.max(1) {
                     let ptype = canonical_types[i.min(canonical_types.len() - 1)];
-                    let mut items = Vec::new();
-                    for _ in 0..self.items_per_stage.max(1) {
-                        items.push(InteractionType::ListenAndPick.default_item_json());
+                    let pname = phase_names
+                        .get(i)
+                        .copied()
+                        .unwrap_or("听力阶段");
+                    if ptype == "summary" {
+                        // Canonical schema forbids `items` on `summary` phases (`listening_phase_has_items`).
+                        phases.push(json!({
+                            "id": CourseBundle::next_short_id("lp"),
+                            "name": pname,
+                            "type": "summary",
+                            "audioAsset": "",
+                            "transcript": ""
+                        }));
+                    } else {
+                        let mut items = Vec::new();
+                        for _ in 0..self.items_per_stage.max(1) {
+                            items.push(InteractionType::ListenAndPick.default_item_json());
+                        }
+                        phases.push(json!({
+                            "id": CourseBundle::next_short_id("lp"),
+                            "name": pname,
+                            "type": ptype,
+                            "audioAsset": "",
+                            "transcript": "",
+                            "items": items
+                        }));
                     }
-                    phases.push(json!({
-                        "id": CourseBundle::next_short_id("lp"),
-                        "name": format!("听力阶段 {}", i + 1),
-                        "type": ptype,
-                        "audioAsset": "",
-                        "transcript": "",
-                        "items": items
-                    }));
                 }
                 json!({ "listeningPhases": phases })
             }
@@ -123,8 +166,13 @@ impl NewLessonDialogState {
                 json!({
                     "readingPassage": {
                         "title": self.name,
-                        "difficulty": 1,
-                        "paragraphs": paragraphs
+                        "difficulty": self.reading_difficulty.clamp(1, 5),
+                        "paragraphs": paragraphs,
+                        "linkedWordIds": [],
+                        "linkedExpressionIds": [],
+                        "wordFormMap": {},
+                        "imageAsset": "",
+                        "imageAlt": ""
                     },
                     "stages": [{
                         "id": CourseBundle::next_short_id("st"),
@@ -140,10 +188,17 @@ impl NewLessonDialogState {
                 json!({ "pages": pages })
             }
             TemplateType::Mastery => {
-                // Mastery is canonically single-stage
+                // Mastery is canonically single-stage; distribute selected mix types cleanly.
+                let mix: Vec<InteractionType> = if self.mastery_mix.is_empty() {
+                    vec![self.primary_interaction]
+                } else {
+                    self.mastery_mix.clone()
+                };
+                let count = self.items_per_stage.max(3);
                 let mut items = Vec::new();
-                for _ in 0..self.items_per_stage.max(3) {
-                    items.push(self.primary_interaction.default_item_json());
+                for i in 0..count {
+                    let it = mix[i % mix.len()];
+                    items.push(it.default_item_json());
                 }
                 json!({
                     "stages": [{
@@ -154,27 +209,93 @@ impl NewLessonDialogState {
                 })
             }
             TemplateType::Dialogue => {
+                // Canonical dialogue schema requires exact 1:1 ordering between learner response
+                // turns (`interactionId`) and stage items.
+                let mut item = self.primary_interaction.default_item_json();
+                let item_id = item
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        let id = CourseBundle::next_short_id("it");
+                        if let Some(obj) = item.as_object_mut() {
+                            obj.insert("id".to_string(), json!(id));
+                        }
+                        id
+                    });
                 json!({
                     "dialogueScene": {
                         "id": CourseBundle::next_short_id("scene"),
                         "title": self.name,
                         "characters": [
-                            { "id": "ayse", "name": "Ayşe" },
-                            { "id": "ali", "name": "Ali" }
+                            { "id": "ayse", "name": "Ayşe", "imageAsset": "" },
+                            { "id": "learner", "name": "你", "imageAsset": "" }
                         ],
                         "turns": [
-                            { "id": CourseBundle::next_short_id("turn"), "speakerId": "ayse", "text": "Merhaba!" },
-                            { "id": CourseBundle::next_short_id("turn"), "speakerId": "ali", "text": "Merhaba, nasılsın?" }
+                            {
+                                "id": CourseBundle::next_short_id("turn"),
+                                "speakerId": "ayse",
+                                "text": "Merhaba! Nasılsın?"
+                            },
+                            {
+                                "id": CourseBundle::next_short_id("turn"),
+                                "speakerId": "learner",
+                                "text": "İyiyim, teşekkürler.",
+                                "interactionId": item_id
+                            }
                         ]
                     },
                     "stages": [{
                         "id": CourseBundle::next_short_id("st"),
-                        "name": "对话练习",
-                        "items": [self.primary_interaction.default_item_json()]
+                        "name": "对话回应",
+                        "items": [item]
                     }]
                 })
             }
-            _ => {
+            TemplateType::Intro | TemplateType::Practice => {
+                // Canonical intro/practice lessons use `subLessons` (NOT flat `stages`).
+                let mut stages = Vec::new();
+                for i in 0..self.stage_count.max(1) {
+                    let mut items = Vec::new();
+                    for _ in 0..self.items_per_stage.max(1) {
+                        items.push(self.primary_interaction.default_item_json());
+                    }
+                    stages.push(json!({
+                        "id": CourseBundle::next_short_id("st"),
+                        "name": format!("练习步骤 {}", i + 1),
+                        "items": items
+                    }));
+                }
+                json!({
+                    "subLessons": [{
+                        "id": CourseBundle::next_short_id("sl"),
+                        "name": "教学环节 1",
+                        "stages": stages
+                    }],
+                    "linkedGrammarPointIds": []
+                })
+            }
+            TemplateType::Review => {
+                // Canonical random review uses flat `stages` + valid `reviewPolicy` (`minItems`/`maxItems`).
+                let count = self.items_per_stage.max(4);
+                let mut items = Vec::new();
+                for _ in 0..count {
+                    items.push(self.primary_interaction.default_item_json());
+                }
+                json!({
+                    "stages": [{
+                        "id": CourseBundle::next_short_id("st"),
+                        "name": "复习题池",
+                        "items": items
+                    }],
+                    "reviewPolicy": {
+                        "minItems": count.min(4),
+                        "maxItems": count,
+                        "typeWeights": {}
+                    }
+                })
+            }
+            TemplateType::Legacy => {
                 let mut stages = Vec::new();
                 for i in 0..self.stage_count.max(1) {
                     let mut items = Vec::new();
@@ -264,12 +385,31 @@ pub fn show_new_lesson_dialog(
                                         String::new(),
                                         "（空白默认骨架）",
                                     );
-                                    for p in LESSON_PRESETS {
+                                    let cur_tpl = state.template;
+                                    for p in LESSON_PRESETS
+                                        .iter()
+                                        .filter(|p| p.template == cur_tpl)
+                                    {
                                         ui.selectable_value(
                                             &mut state.preset_id,
                                             p.id.to_string(),
-                                            format!("{} — {}", p.label, p.description),
+                                            format!("★ {} — {}", p.label, p.description),
                                         );
+                                    }
+                                    for p in LESSON_PRESETS
+                                        .iter()
+                                        .filter(|p| p.template != cur_tpl)
+                                    {
+                                        if ui
+                                            .selectable_value(
+                                                &mut state.preset_id,
+                                                p.id.to_string(),
+                                                format!("[{}] {} — {}", p.template.label(), p.label, p.description),
+                                            )
+                                            .clicked()
+                                        {
+                                            state.template = p.template;
+                                        }
                                     }
                                 });
                             ui.end_row();
@@ -366,12 +506,31 @@ pub fn show_new_lesson_dialog(
                                         String::new(),
                                         "（按第 2 步自定义结构）",
                                     );
-                                    for p in LESSON_PRESETS {
+                                    let cur_tpl = state.template;
+                                    for p in LESSON_PRESETS
+                                        .iter()
+                                        .filter(|p| p.template == cur_tpl)
+                                    {
                                         ui.selectable_value(
                                             &mut state.preset_id,
                                             p.id.to_string(),
-                                            format!("{} — {}", p.label, p.description),
+                                            format!("★ {} — {}", p.label, p.description),
                                         );
+                                    }
+                                    for p in LESSON_PRESETS
+                                        .iter()
+                                        .filter(|p| p.template != cur_tpl)
+                                    {
+                                        if ui
+                                            .selectable_value(
+                                                &mut state.preset_id,
+                                                p.id.to_string(),
+                                                format!("[{}] {} — {}", p.template.label(), p.label, p.description),
+                                            )
+                                            .clicked()
+                                        {
+                                            state.template = p.template;
+                                        }
                                     }
                                 });
                         }
@@ -393,8 +552,39 @@ pub fn show_new_lesson_dialog(
                                             ui.label("阅读段落数:");
                                             ui.add(egui::DragValue::new(&mut state.reading_paragraph_count).range(1..=8));
                                             ui.end_row();
+                                            ui.label("阅读难度 (1-5):");
+                                            ui.add(egui::DragValue::new(&mut state.reading_difficulty).range(1..=5));
+                                            ui.end_row();
                                             ui.label("理解题数:");
                                             ui.add(egui::DragValue::new(&mut state.items_per_stage).range(1..=10));
+                                            ui.end_row();
+                                        }
+                                        TemplateType::Mastery => {
+                                            ui.label("测评题数:");
+                                            ui.add(egui::DragValue::new(&mut state.items_per_stage).range(3..=20));
+                                            ui.end_row();
+                                            ui.label("题型配比:");
+                                            ui.horizontal_wrapped(|ui| {
+                                                for it in [
+                                                    InteractionType::MultipleChoice,
+                                                    InteractionType::FillBlank,
+                                                    InteractionType::TranslateSentence,
+                                                    InteractionType::ReorderSentence,
+                                                    InteractionType::MultiSelect,
+                                                    InteractionType::ReadAloud,
+                                                ] {
+                                                    let mut checked = state.mastery_mix.contains(&it);
+                                                    if ui.checkbox(&mut checked, it.label()).changed() {
+                                                        if checked {
+                                                            if !state.mastery_mix.contains(&it) {
+                                                                state.mastery_mix.push(it);
+                                                            }
+                                                        } else {
+                                                            state.mastery_mix.retain(|x| *x != it);
+                                                        }
+                                                    }
+                                                }
+                                            });
                                             ui.end_row();
                                         }
                                         TemplateType::Guide => {
@@ -429,15 +619,31 @@ pub fn show_new_lesson_dialog(
                             ui.checkbox(&mut state.generate_with_ai, "✨ 创建后使用 AI 自动填充内容");
                         }
                         _ => {
-                            let preview = state.build_wizard_content();
-                            ui.label(RichText::new("即将生成的课时骨架预览 (JSON):").strong());
+                            let preview = state.build_wizard_content(store);
+                            let eff_tpl = state.effective_template();
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "蓝图结构预览：{}（{}）",
+                                        state.name,
+                                        eff_tpl.label()
+                                    ))
+                                    .strong(),
+                                );
+                                ui.checkbox(&mut state.show_raw_preview_json, "查看原始 JSON");
+                            });
                             ScrollArea::vertical()
                                 .id_salt("wizard_preview_scroll")
                                 .max_height(220.0)
                                 .show(ui, |ui| {
-                                    ui.monospace(
-                                        serde_json::to_string_pretty(&preview).unwrap_or_default(),
-                                    );
+                                    if state.show_raw_preview_json {
+                                        ui.monospace(
+                                            serde_json::to_string_pretty(&preview)
+                                                .unwrap_or_default(),
+                                        );
+                                    } else {
+                                        render_wizard_blueprint_summary(ui, eff_tpl, &preview);
+                                    }
                                 });
                         }
                     }
@@ -452,19 +658,30 @@ pub fn show_new_lesson_dialog(
                                 state.wizard_step += 1;
                             }
                         } else if ui.button("✅ 完成并创建课时").clicked() {
+                            let eff_tpl = state.effective_template();
                             let name = if state.name.trim().is_empty() {
-                                format!("新{}", state.template.label())
+                                format!("新{}", eff_tpl.label())
                             } else {
                                 state.name.trim().to_string()
                             };
-                            let content = state.build_wizard_content();
-                            if let Some(lid) = store.add_lesson_with_content(
-                                &state.section_id,
-                                &state.unit_id,
-                                name,
-                                state.template,
-                                content,
-                            ) {
+                            let created = if !state.preset_id.is_empty() {
+                                store.add_lesson_from_preset(
+                                    &state.section_id,
+                                    &state.unit_id,
+                                    &state.preset_id,
+                                    Some(&name),
+                                )
+                            } else {
+                                let content = state.build_wizard_content(store);
+                                store.add_lesson_with_content(
+                                    &state.section_id,
+                                    &state.unit_id,
+                                    name,
+                                    eff_tpl,
+                                    content,
+                                )
+                            };
+                            if let Some(lid) = created {
                                 outcome = NewLessonOutcome::Created {
                                     section_id: state.section_id.clone(),
                                     unit_id: state.unit_id.clone(),
@@ -487,4 +704,54 @@ pub fn show_new_lesson_dialog(
         state.open = open;
     }
     outcome
+}
+
+fn render_wizard_blueprint_summary(
+    ui: &mut egui::Ui,
+    tpl: TemplateType,
+    content: &serde_json::Value,
+) {
+    ui.label(RichText::new(format!("课型模板：{} ({})", tpl.label(), tpl.as_str())).color(BRAND_TEAL));
+    if let Some(subs) = content.get("subLessons").and_then(|v| v.as_array()) {
+        for (i, sl) in subs.iter().enumerate() {
+            let name = sl.get("name").and_then(|v| v.as_str()).unwrap_or("教学环节");
+            let item_count: usize = sl
+                .get("stages")
+                .and_then(|v| v.as_array())
+                .map(|sts| {
+                    sts.iter()
+                        .filter_map(|st| st.get("items").and_then(|v| v.as_array()).map(Vec::len))
+                        .sum()
+                })
+                .unwrap_or(0);
+            ui.label(format!("• 教学环节 {}：{name}（{item_count} 题）", i + 1));
+        }
+    }
+    if let Some(phases) = content.get("listeningPhases").and_then(|v| v.as_array()) {
+        for (i, ph) in phases.iter().enumerate() {
+            let name = ph.get("name").and_then(|v| v.as_str()).unwrap_or("阶段");
+            let pt = ph.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let cnt = ph.get("items").and_then(|v| v.as_array()).map(Vec::len).unwrap_or(0);
+            ui.label(format!("• 听力阶段 {}：{name} [{pt}]（{cnt} 题）", i + 1));
+        }
+    }
+    if let Some(rp) = content.get("readingPassage").and_then(|v| v.as_object()) {
+        let pcnt = rp.get("paragraphs").and_then(|v| v.as_array()).map(Vec::len).unwrap_or(0);
+        let diff = rp.get("difficulty").and_then(|v| v.as_u64()).unwrap_or(1);
+        ui.label(format!("• 阅读短文：{pcnt} 段 · 难度 {diff}"));
+    }
+    if let Some(dlg) = content.get("dialogueScene").and_then(|v| v.as_object()) {
+        let tcnt = dlg.get("turns").and_then(|v| v.as_array()).map(Vec::len).unwrap_or(0);
+        ui.label(format!("• 情景对话：{tcnt} 轮对话"));
+    }
+    if let Some(pages) = content.get("pages").and_then(|v| v.as_array()) {
+        ui.label(format!("• 导览页：{} 页", pages.len()));
+    }
+    if let Some(stages) = content.get("stages").and_then(|v| v.as_array()) {
+        for (i, st) in stages.iter().enumerate() {
+            let name = st.get("name").and_then(|v| v.as_str()).unwrap_or("步骤");
+            let cnt = st.get("items").and_then(|v| v.as_array()).map(Vec::len).unwrap_or(0);
+            ui.label(format!("• 教学步骤 {}：{name}（{cnt} 题）", i + 1));
+        }
+    }
 }

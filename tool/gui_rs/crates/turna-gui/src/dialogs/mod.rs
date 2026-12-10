@@ -44,6 +44,7 @@ pub fn pick_course_media_file(
 pub struct NewCourseDialogState {
     pub open: bool,
     pub target_dir: String,
+    pub create_subfolder: bool,
     pub config: NewCourseConfig,
     pub error: Option<String>,
 }
@@ -63,10 +64,14 @@ pub fn show_new_course_dialog(
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .default_width(440.0)
+        .default_width(480.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label("目标空目录:");
+                ui.label(if state.create_subfolder {
+                    "父目录:"
+                } else {
+                    "目标空目录:"
+                });
                 ui.text_edit_singleline(&mut state.target_dir);
                 if ui.button("浏览...").clicked() {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -75,6 +80,10 @@ pub fn show_new_course_dialog(
                     }
                 }
             });
+            ui.checkbox(
+                &mut state.create_subfolder,
+                "在所选父目录下按课程名自动创建子文件夹",
+            );
             ui.horizontal(|ui| {
                 ui.label("课程名称:");
                 ui.text_edit_singleline(&mut state.config.display_name);
@@ -100,6 +109,39 @@ pub fn show_new_course_dialog(
                 }
             });
 
+            // Resolve final destination path and show non-empty folder warning upfront.
+            let resolved_target = if state.target_dir.trim().is_empty() {
+                None
+            } else {
+                let base = PathBuf::from(state.target_dir.trim());
+                if state.create_subfolder {
+                    let sub = turna_course_core::slugify(&state.config.display_name);
+                    let folder = if sub.is_empty() {
+                        state.config.language.trim().to_string()
+                    } else {
+                        sub
+                    };
+                    Some(base.join(if folder.is_empty() { "new-course" } else { &folder }))
+                } else {
+                    Some(base)
+                }
+            };
+            let is_non_empty = resolved_target.as_ref().is_some_and(|p| {
+                p.is_dir()
+                    && std::fs::read_dir(p)
+                        .map(|mut it| it.next().is_some())
+                        .unwrap_or(false)
+            });
+            if let Some(ref p) = resolved_target {
+                ui.label(egui::RichText::new(format!("最终路径：{}", p.display())).small().weak());
+            }
+            if is_non_empty {
+                ui.colored_label(
+                    crate::theme::WARN_AMBER,
+                    "⚠ 目标目录非空，建议选择空目录或勾选自动创建子文件夹。",
+                );
+            }
+
             if let Some(err) = &state.error {
                 ui.colored_label(crate::theme::DANGER_RED, err);
             }
@@ -107,11 +149,20 @@ pub fn show_new_course_dialog(
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("创建并打开").clicked() {
-                    if state.target_dir.trim().is_empty() {
-                        state.error = Some("请先选择目标空目录".to_string());
-                    } else {
-                        confirmed = Some((PathBuf::from(state.target_dir.trim()), state.config.clone()));
-                        state.open = false;
+                    match resolved_target {
+                        None => {
+                            state.error = Some("请先选择目录".to_string());
+                        }
+                        Some(p) if is_non_empty => {
+                            state.error = Some(format!(
+                                "目标目录非空（{}），请更换空目录或勾选自动建子文件夹",
+                                p.display()
+                            ));
+                        }
+                        Some(p) => {
+                            confirmed = Some((p, state.config.clone()));
+                            state.open = false;
+                        }
                     }
                 }
                 if ui.button("取消").clicked() {

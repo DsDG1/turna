@@ -5,7 +5,8 @@
 
 use egui::{ProgressBar, RichText, ScrollArea, Ui};
 use turna_course_core::{
-    audit_course, build_repair_plan, CourseStore, HealthFinding, HealthSeverity, RepairStep,
+    action_title, audit_course_summary, is_completion_finding, CourseStore, HealthFinding,
+    HealthSeverity, RepairStep,
 };
 
 use crate::theme::{BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
@@ -21,18 +22,38 @@ pub enum HealthPanelAction {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HealthFindingGroup {
+    #[default]
+    All,
+    Completion,
+    Technical,
+}
+
 #[derive(Default)]
 pub struct HealthViewState {
     pub findings: Vec<HealthFinding>,
+    pub completion_findings: Vec<HealthFinding>,
+    pub technical_findings: Vec<HealthFinding>,
     pub repair_steps: Vec<RepairStep>,
     pub scanned: bool,
+    pub scanned_at: String,
+    pub total_sections: usize,
+    pub completed_sections: usize,
     pub severity_filter: Option<HealthSeverity>,
+    pub group_filter: HealthFindingGroup,
 }
 
 impl HealthViewState {
     pub fn refresh(&mut self, store: &CourseStore) {
-        self.findings = audit_course(&store.bundle, 400);
-        self.repair_steps = build_repair_plan(&self.findings, 30);
+        let summary = audit_course_summary(&store.bundle, 400, 30);
+        self.findings = summary.findings;
+        self.completion_findings = summary.completion_findings;
+        self.technical_findings = summary.technical_findings;
+        self.repair_steps = summary.steps;
+        self.scanned_at = summary.scanned_at;
+        self.total_sections = summary.total_sections;
+        self.completed_sections = summary.completed_sections;
         self.scanned = true;
     }
 }
@@ -45,36 +66,30 @@ pub fn show_health_panel(
 ) -> HealthPanelAction {
     let mut action = HealthPanelAction::None;
 
-    let total_lessons: usize = store
-        .bundle
-        .sections
-        .iter()
-        .flat_map(|s| s.units.iter())
-        .map(|u| u.lessons.len())
-        .sum();
-    let empty_lessons: usize = store
-        .bundle
-        .sections
-        .iter()
-        .flat_map(|s| s.units.iter())
-        .flat_map(|u| u.lessons.iter())
-        .filter(|l| l.is_empty())
-        .count();
-    let completion = if total_lessons == 0 {
+    let total_secs = if state.scanned {
+        state.total_sections
+    } else {
+        store.bundle.sections.len()
+    };
+    let done_secs = if state.scanned {
+        state.completed_sections
+    } else {
+        store
+            .bundle
+            .sections
+            .iter()
+            .filter(|s| {
+                !s.units.is_empty()
+                    && s.units.iter().any(|u| u.lessons.iter().any(|l| !l.is_empty()))
+            })
+            .count()
+    };
+    let completion = if total_secs == 0 {
         1.0
     } else {
-        (total_lessons - empty_lessons) as f32 / total_lessons as f32
+        done_secs as f32 / total_secs as f32
     };
-    let est_ai_calls = state
-        .repair_steps
-        .iter()
-        .filter(|s| {
-            s.action_id.contains("fill")
-                || s.action_id.contains("edit")
-                || s.action_id.contains("fix")
-                || s.action_id.contains("campaign")
-        })
-        .count();
+    let est_ai_calls: usize = state.repair_steps.iter().map(|s| s.estimated_calls).sum();
 
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("课程体检工作单").strong().color(BRAND_TEAL));
@@ -84,14 +99,15 @@ pub fn show_health_panel(
         ui.add(
             ProgressBar::new(completion)
                 .text(format!(
-                    "完成度 {:.0}% ({}/{})",
-                    completion * 100.0,
-                    total_lessons.saturating_sub(empty_lessons),
-                    total_lessons
+                    "章节完成度 {:.0}% ({done_secs}/{total_secs})",
+                    completion * 100.0
                 ))
-                .desired_width(170.0),
+                .desired_width(185.0),
         );
         if state.scanned {
+            if !state.scanned_at.is_empty() {
+                ui.weak(format!("扫描于 {}", state.scanned_at));
+            }
             ui.weak(format!("预估 AI 调用：~{est_ai_calls} 次"));
             let errs = state
                 .findings
@@ -109,10 +125,26 @@ pub fn show_health_panel(
                 .filter(|f| f.severity == HealthSeverity::Info)
                 .count();
             ui.separator();
+            ui.selectable_value(
+                &mut state.group_filter,
+                HealthFindingGroup::All,
+                format!("全部分组 ({})", state.findings.len()),
+            );
+            ui.selectable_value(
+                &mut state.group_filter,
+                HealthFindingGroup::Completion,
+                format!("施工进度 ({})", state.completion_findings.len()),
+            );
+            ui.selectable_value(
+                &mut state.group_filter,
+                HealthFindingGroup::Technical,
+                format!("技术/质量 ({})", state.technical_findings.len()),
+            );
+            ui.separator();
             if ui
                 .selectable_label(
                     state.severity_filter.is_none(),
-                    format!("全部 ({})", state.findings.len()),
+                    format!("全级别 ({})", state.findings.len()),
                 )
                 .clicked()
             {
@@ -167,6 +199,15 @@ pub fn show_health_panel(
             .id_salt("health_findings_scroll")
             .show(&mut cols[0], |ui| {
                 for f in &state.findings {
+                    match state.group_filter {
+                        HealthFindingGroup::Completion if !is_completion_finding(&f.kind) => {
+                            continue;
+                        }
+                        HealthFindingGroup::Technical if is_completion_finding(&f.kind) => {
+                            continue;
+                        }
+                        _ => {}
+                    }
                     if let Some(sev) = state.severity_filter {
                         if f.severity != sev {
                             continue;
@@ -219,9 +260,17 @@ pub fn show_health_panel(
                                 ui.colored_label(BRAND_TEAL, RichText::new(&step.step_id).strong());
                                 ui.strong(&step.title);
                             });
-                            ui.horizontal(|ui| {
-                                ui.monospace(&step.action_id);
-                                if ui.small_button("前往处理 →").clicked() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(action_title(&step.action_id))
+                                        .small()
+                                        .color(BRAND_TEAL),
+                                );
+                                ui.weak(format!("({})", step.action_id));
+                                if step.estimated_calls > 0 {
+                                    ui.weak(format!("· ~{} AI", step.estimated_calls));
+                                }
+                                if ui.small_button("执行 →").clicked() {
                                     action = HealthPanelAction::ExecuteRepairStep {
                                         action_id: step.action_id.clone(),
                                         node: node_from_ids(

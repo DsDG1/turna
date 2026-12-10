@@ -31,7 +31,9 @@ pub const SUPPORTED_MODELS: &[&str] = &[
 ];
 
 pub const TTS_VOICE_CHOICES: &[(&str, &str)] = &[
+    ("female-tianmei", "甜美女声 (female-tianmei)"),
     ("English_Graceful_Lady", "优雅女声 (Graceful Lady)"),
+    ("English_Persuasive_Man", "说服力男声 (Persuasive Man)"),
     ("English_Gentle-voiced_man", "温和男声 (Gentle Man)"),
     ("English_Expressive_Narrator", "表现力旁白 (Narrator)"),
     ("English_CalmWoman", "沉稳女声 (Calm Woman)"),
@@ -39,7 +41,15 @@ pub const TTS_VOICE_CHOICES: &[(&str, &str)] = &[
     ("English_FriendlyPerson", "亲切人声 (Friendly)"),
     ("Turkish_calm_woman", "土耳其语女声 (Turkish Calm)"),
     ("Turkish_trustworthyman", "土耳其语男声 (Turkish Man)"),
+    ("male-qn-jingying", "精英青年音色 (male-qn-jingying)"),
+    ("female-yujie", "御姐音色 (female-yujie)"),
+    ("male-qn-daxiong", "大雄青年音色 (male-qn-daxiong)"),
+    ("female-shaonv", "少女音色 (female-shaonv)"),
+    ("male-chengshu", "成熟男声 (male-chengshu)"),
 ];
+
+/// Canonical MiniMax `t2a_v2` voice presets (includes Python Mandarin + English + Turkish presets).
+pub const MINIMAX_VOICE_PRESETS: &[(&str, &str)] = TTS_VOICE_CHOICES;
 
 pub const TTS_LANGUAGE_BOOSTS: &[&str] = &[
     "",
@@ -144,20 +154,21 @@ impl Default for TtsRequestConfig {
 impl TtsRequestConfig {
     pub fn effective_normalization_mode(&self) -> Option<&str> {
         let mode = self.text_normalization_mode.trim();
-        if mode == "basic" {
+        if mode.is_empty()
+            || mode.eq_ignore_ascii_case("off")
+            || mode.eq_ignore_ascii_case("none")
+        {
+            None
+        } else if mode.eq_ignore_ascii_case("basic") {
             Some("basic")
-        } else if mode == "quality" {
+        } else if mode.eq_ignore_ascii_case("quality") {
             if self.quality_normalization {
                 Some("quality")
             } else {
                 None
             }
-        } else if !mode.is_empty() {
-            Some(mode)
-        } else if self.quality_normalization {
-            Some("quality")
         } else {
-            None
+            Some(mode)
         }
     }
 }
@@ -261,6 +272,23 @@ pub fn output_path_for_audio(
     }
 }
 
+/// Compute the target MP3 output path, honoring an optional `custom_assets_repo_root`
+/// (e.g. `settings.git_assets_repo_root`) before falling back to auto-detected repo root.
+pub fn output_path_for_audio_with_root(
+    course_dir: &Path,
+    language: &str,
+    asset_ref: &str,
+    custom_assets_repo_root: Option<&Path>,
+) -> PathBuf {
+    let repo_root = custom_assets_repo_root
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| find_workspace_or_repo_root(course_dir))
+        .unwrap_or_else(|| course_dir.to_path_buf());
+    let lang_dir = language_sound_dir(language);
+    output_path_for_audio(course_dir, &repo_root, &lang_dir, asset_ref)
+}
+
 /// Scan the course for all listening phases & listening items (`listenAndPick`, `typeTheWord`,
 /// `listenOnly`) that have text + audioAsset, skipping internal URIs & vocab/expression TTS IDs
 /// and deduplicating by `asset_ref`.
@@ -268,10 +296,17 @@ pub fn collect_listening_tts_targets(
     bundle: &CourseBundle,
     course_dir: &Path,
 ) -> Vec<ListeningAudioTask> {
+    collect_listening_tts_targets_with_root(bundle, course_dir, None)
+}
+
+/// Variant of [`collect_listening_tts_targets`] that honors an optional `custom_assets_repo_root`.
+pub fn collect_listening_tts_targets_with_root(
+    bundle: &CourseBundle,
+    course_dir: &Path,
+    custom_assets_repo_root: Option<&Path>,
+) -> Vec<ListeningAudioTask> {
     let mut tasks = Vec::new();
     let mut seen_assets = BTreeSet::new();
-    let repo_root = find_workspace_or_repo_root(course_dir).unwrap_or_else(|| course_dir.to_path_buf());
-    let lang_dir = language_sound_dir(&bundle.index.language);
 
     let mut tts_ids = BTreeSet::new();
     for w in &bundle.vocab {
@@ -295,8 +330,14 @@ pub fn collect_listening_tts_targets(
         if !seen_assets.insert(norm_key) {
             return;
         }
-        let exists = resolve_course_asset_path(course_dir, &bundle.index.language, audio).is_some();
-        let out = output_path_for_audio(course_dir, &repo_root, &lang_dir, audio);
+        let out = output_path_for_audio_with_root(
+            course_dir,
+            &bundle.index.language,
+            audio,
+            custom_assets_repo_root,
+        );
+        let exists = out.is_file()
+            || resolve_course_asset_path(course_dir, &bundle.index.language, audio).is_some();
         tasks.push(ListeningAudioTask {
             lesson_id: lesson_id.to_string(),
             asset_ref: audio.to_string(),

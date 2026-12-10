@@ -288,7 +288,8 @@ fn parse_csv_tags_handles_commas_and_pipes() {
 fn language_sound_dir_uses_language_code() {
     let dir = language_sound_dir("tr");
     assert_eq!(dir, "turkish");
-    assert_eq!(language_sound_dir("fr"), "french");
+    // Mirrors `tool/course_cli.py:sound_directory_for_language` (only `tr` maps to `turkish`).
+    assert_eq!(language_sound_dir("fr"), "fr");
 }
 
 #[test]
@@ -518,4 +519,113 @@ fn validator_catches_dangling_dialogue_interaction_id() {
         .problems
         .iter()
         .any(|p| p.message.contains("missing-item-id") || p.message.contains("interactionId")));
+}
+
+#[test]
+fn wave_b1_validator_rejects_external_audio_url_empty_intro_and_null_goal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _ = init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
+    let mut store = CourseStore::new();
+    store.load(tmp.path()).unwrap();
+
+    // 1. Empty introducedInLessonId & explicit null learningGoal & padded CEFR level must fail validate
+    if let Some(v) = store.bundle.vocab.first_mut() {
+        v.level = Some(" A1 ".to_string());
+        v.extra.insert("learningGoal".to_string(), serde_json::Value::Null);
+        v.extra.insert("introducedInLessonId".to_string(), json!(""));
+    }
+    let val = NativeCourseValidator.validate_bundle(&store.bundle);
+    assert!(!val.ok);
+    assert!(val.problems.iter().any(|p| p.message.contains("unknown level")));
+    assert!(val.problems.iter().any(|p| p.message.contains("learningGoal")));
+    assert!(val
+        .problems
+        .iter()
+        .any(|p| p.message.contains("introducedInLessonId")));
+
+    // 2. External https:// audioAsset must be flagged as an error by lint (anki:// stays allowed)
+    let tmp2 = tempfile::tempdir().unwrap();
+    let _ = init_new_course(tmp2.path(), &NewCourseConfig::default()).unwrap();
+    let mut store2 = CourseStore::new();
+    store2.load(tmp2.path()).unwrap();
+    store2.bundle.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "lo-ext",
+            "runtimeType": "listenOnly",
+            "audioAsset": "https://evil.example/a.mp3",
+            "transcript": "Merhaba"
+        }));
+    let lint = NativeCourseValidator.lint_bundle(&store2.bundle);
+    assert!(
+        lint.iter()
+            .any(|p| p.level == ProblemLevel::Error && p.message.contains("https://evil.example/a.mp3")),
+        "expected external URL audio error, got: {:?}",
+        lint
+    );
+
+    // 3. language_sound_dir & resolve_course_asset_path traversal guard
+    assert_eq!(language_sound_dir("tr"), "turkish");
+    assert_eq!(language_sound_dir("fr"), "fr");
+    assert_eq!(language_sound_dir("de-DE"), "de");
+    assert!(resolve_course_asset_path(tmp2.path(), "tr", "../index.json").is_none());
+    assert!(resolve_course_asset_path(tmp2.path(), "tr", "media/media/x.png").is_none());
+}
+
+#[test]
+fn wave_b1_presets_pass_pedagogy_and_schema_helpers_work() {
+    for pid in ["intro-3step", "practice-mix"] {
+        let lesson = build_preset_lesson_with_vocab(pid, None, Some(("w-1", "Merhaba", "你好"))).unwrap();
+        let findings = evaluate_lesson_pedagogy(&lesson, "A1", &[]);
+        assert!(
+            !findings.iter().any(|f| f.code == "sublesson_length" || f.code == "same_answer_index"),
+            "preset {pid} failed pedagogy: {:?}",
+            findings
+        );
+    }
+
+    // switch_template preserves reviewPolicy and unknown keys
+    let mut rev = build_preset_lesson("mastery-mix", None).unwrap();
+    rev.template = Some("review".to_string());
+    rev.content.insert("reviewPolicy".to_string(), json!({"minItems": 2, "maxItems": 4}));
+    rev.content.insert("customNote".to_string(), json!("keep-me"));
+    switch_template(&mut rev, TemplateType::Mastery);
+    assert!(rev.content.get("reviewPolicy").is_some());
+    assert_eq!(rev.content.get("customNote"), Some(&json!("keep-me")));
+
+    // normalize_item migrates legacy correctAnswer and clamps multiSelect
+    let mut legacy = json!({
+        "runtimeType": "fillBlank",
+        "sentence": "Merhaba ___",
+        "correctAnswer": "dunya"
+    });
+    normalize_item(&mut legacy);
+    assert_eq!(legacy["answer"], "dunya");
+    assert!(legacy.get("correctAnswer").is_none());
+    assert!(!legacy["id"].as_str().unwrap_or("").is_empty());
+
+    // pedagogy_prompt_block includes CEFR, language pack, distractor rules, and Phase Two
+    let pb = pedagogy_prompt_block("A2", "tr", "practice");
+    assert!(pb.contains("CEFR A2"));
+    assert!(pb.contains("元音和谐"));
+    assert!(pb.contains("Phase Two"));
+
+    // apply_units_into_section & bulk import single undo
+    let tmp = tempfile::tempdir().unwrap();
+    let _ = init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
+    let mut store = CourseStore::new();
+    store.load(tmp.path()).unwrap();
+    let sec_id = store.bundle.sections[0].id.clone();
+    let mut inc = store.bundle.sections[0].clone();
+    inc.id = "sec-inc".to_string();
+    inc.units = vec![store.bundle.sections[0].units[0].clone_with_fresh_ids(Some("导入单元".to_string()))];
+    let (added_u, _) = apply_units_into_section(&mut store, &sec_id, inc, false);
+    assert_eq!(added_u, 1);
+    assert!(store.bundle.sections[0].units.len() >= 2);
+    assert!(store.undo());
+
+    let summary = audit_course_summary(&store.bundle, 100, 20);
+    assert!(!summary.scanned_at.is_empty());
+    assert_eq!(summary.total_sections, store.bundle.sections.len());
 }

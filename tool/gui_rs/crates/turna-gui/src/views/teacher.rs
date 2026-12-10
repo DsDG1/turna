@@ -7,19 +7,23 @@
 //! Mirrors `tool/gui/src/teacher/*`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use egui::{Color32, RichText, ScrollArea, TextEdit, Ui, Vec2};
 use serde_json::{json, Value};
 use turna_course_core::{
-    export_vocab_csv, import_vocab_csv, iter_lesson_interactions, matches_course_answer,
-    merge_vocab_csv_rows, sample_review_pool, score_read_aloud, switch_runtime_type, CourseBundle,
-    CourseStore, InteractionType, Lesson, ResourceKind, VocabEntry,
+    arrange_choice, export_vocab_csv, import_vocab_csv, iter_lesson_interactions,
+    matches_course_answer, merge_vocab_csv_rows, sample_review_pool, score_read_aloud,
+    switch_runtime_type, CourseBundle, CourseStore, InteractionType, Lesson, ResourceKind,
+    TemplateType, VocabEntry,
 };
 
 use crate::icons::Icon;
 use crate::media_player::{show_audio_preview_bar_for_lang, show_image_preview_for_lang};
 use crate::theme::{palette, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
 use crate::ui_kit::{elevated_card, pill_badge, secondary_button, segmented_tabs};
+use crate::views::blueprint::show_lesson_blueprint;
+use crate::views::editor::show_interaction_item_editor;
 use crate::views::SelectedNode;
 
 const TURKISH_CHARS: &[&str] = &["ç", "ğ", "ı", "İ", "ö", "ş", "ü", "Ç", "Ğ", "Ö", "Ş", "Ü"];
@@ -73,8 +77,12 @@ pub struct TeacherViewState {
     pub word_picker_gen_fill_blank: bool,
     pub word_picker_gen_type_word: bool,
     pub inline_add_type: InteractionType,
+    pub preview_fix_suggest_enabled: bool,
+    pub show_template_blueprint_inline: bool,
     pub teacher_vocab_search: String,
     pub teacher_vocab_notice: Option<(String, bool)>,
+    undo_pending_base: Option<CourseBundle>,
+    undo_last_touch: Option<Instant>,
 }
 
 impl Default for TeacherViewState {
@@ -106,13 +114,41 @@ impl Default for TeacherViewState {
             word_picker_gen_fill_blank: false,
             word_picker_gen_type_word: false,
             inline_add_type: InteractionType::MultipleChoice,
+            preview_fix_suggest_enabled: true,
+            show_template_blueprint_inline: false,
             teacher_vocab_search: String::new(),
             teacher_vocab_notice: None,
+            undo_pending_base: None,
+            undo_last_touch: None,
         }
     }
 }
 
 impl TeacherViewState {
+    pub fn reset_for_course_switch(&mut self) {
+        self.current_lesson_id.clear();
+        self.reset_lesson("");
+        self.word_picker_selected.clear();
+        self.teacher_vocab_notice = None;
+        self.undo_pending_base = None;
+        self.undo_last_touch = None;
+    }
+
+    fn record_debounced_undo(&mut self, store: &mut CourseStore, before: CourseBundle) {
+        if store.bundle != before {
+            if self.undo_pending_base.is_none() {
+                self.undo_pending_base = Some(before);
+            }
+            self.undo_last_touch = Some(Instant::now());
+        } else if let Some(last) = self.undo_last_touch {
+            if last.elapsed() >= Duration::from_millis(800) {
+                if let Some(base) = self.undo_pending_base.take() {
+                    self.undo_last_touch = None;
+                    store.push_undo_if_changed(base);
+                }
+            }
+        }
+    }
     fn reset_item(&mut self) {
         self.typed_answer.clear();
         self.selected_option = None;
@@ -301,6 +337,11 @@ pub fn show_teacher_view(
                         img,
                         Vec2::new(360.0, 200.0),
                     );
+                }
+                if let Some(alt) = passage.get("imageAlt").and_then(Value::as_str) {
+                    if !alt.trim().is_empty() {
+                        ui.label(RichText::new(format!("插图说明：{alt}")).small().weak());
+                    }
                 }
                 if let Some(paras) = passage.get("paragraphs").and_then(Value::as_array) {
                     for p in paras.iter().filter_map(Value::as_str) {
@@ -517,12 +558,26 @@ pub fn show_teacher_view(
                             .filter(|s| !s.is_empty())
                             .or_else(|| vocab_entry.map(|v| v.translation.as_str()))
                             .unwrap_or("");
-                        let pron = vocab_entry
-                            .and_then(|v| v.pronunciation.as_deref())
+                        let pron = item
+                            .get("pronunciation")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| vocab_entry.and_then(|v| v.pronunciation.as_deref()))
                             .unwrap_or("");
                         if let Some(v) = vocab_entry {
                             if let Some(a) = v.extra.get("audioAsset").and_then(Value::as_str) {
                                 show_audio_preview_bar_for_lang(ui, course_dir.as_deref(), &lang, a);
+                            }
+                            if item.get("imageAsset").is_none() {
+                                if let Some(img) = v.extra.get("imageAsset").and_then(Value::as_str) {
+                                    show_image_preview_for_lang(
+                                        ui,
+                                        course_dir.as_deref(),
+                                        &lang,
+                                        img,
+                                        Vec2::new(260.0, 160.0),
+                                    );
+                                }
                             }
                         }
                         ui.heading(term);
@@ -531,9 +586,17 @@ pub fn show_teacher_view(
                         }
                         ui.add_space(6.0);
                         ui.label(RichText::new(trans).size(16.0));
+                        if let Some(ctx_txt) = item.get("context").and_then(Value::as_str) {
+                            if !ctx_txt.trim().is_empty() {
+                                ui.add_space(4.0);
+                                ui.weak(format!("语境：{ctx_txt}"));
+                            }
+                        }
                         if let Some(ex) = item.get("example").and_then(Value::as_str) {
-                            ui.add_space(6.0);
-                            ui.weak(format!("例句：{ex}"));
+                            if !ex.trim().is_empty() {
+                                ui.add_space(6.0);
+                                ui.weak(format!("例句：{ex}"));
+                            }
                         }
                     }
                     "showExpression" => {
@@ -632,8 +695,16 @@ pub fn show_teacher_view(
                                 }
                             }
                         }
-                        let min_sel = item.get("minSelect").and_then(Value::as_u64).map(|n| n as usize);
-                        let max_sel = item.get("maxSelect").and_then(Value::as_u64).map(|n| n as usize);
+                        let min_sel = item
+                            .get("minSelections")
+                            .or_else(|| item.get("minSelect"))
+                            .and_then(Value::as_u64)
+                            .map(|n| n as usize);
+                        let max_sel = item
+                            .get("maxSelections")
+                            .or_else(|| item.get("maxSelect"))
+                            .and_then(Value::as_u64)
+                            .map(|n| n as usize);
                         if min_sel.is_some() || max_sel.is_some() {
                             ui.weak(format!(
                                 "选择约束：最少 {} 项 / 最多 {} 项（当前已选 {} 项）",
@@ -727,6 +798,22 @@ pub fn show_teacher_view(
                         };
                         ui.label(RichText::new("正面 (Front):").small().weak());
                         ui.heading(&front_text);
+                        if let Some(fimgs) = item.get("frontImageAssets").and_then(Value::as_array) {
+                            for img in fimgs.iter().filter_map(Value::as_str) {
+                                show_image_preview_for_lang(
+                                    ui,
+                                    course_dir.as_deref(),
+                                    &lang,
+                                    img,
+                                    Vec2::new(260.0, 160.0),
+                                );
+                            }
+                        }
+                        if let Some(fauds) = item.get("frontAudioAssets").and_then(Value::as_array) {
+                            for aud in fauds.iter().filter_map(Value::as_str) {
+                                show_audio_preview_bar_for_lang(ui, course_dir.as_deref(), &lang, aud);
+                            }
+                        }
                         ui.add_space(8.0);
                         if !state.card_flipped {
                             if ui.button("🔄 翻面查看答案").clicked() {
@@ -736,6 +823,22 @@ pub fn show_teacher_view(
                             ui.separator();
                             ui.label(RichText::new("背面 (Back):").small().weak());
                             ui.label(RichText::new(&back_text).size(16.0));
+                            if let Some(bimgs) = item.get("backImageAssets").and_then(Value::as_array) {
+                                for img in bimgs.iter().filter_map(Value::as_str) {
+                                    show_image_preview_for_lang(
+                                        ui,
+                                        course_dir.as_deref(),
+                                        &lang,
+                                        img,
+                                        Vec2::new(260.0, 160.0),
+                                    );
+                                }
+                            }
+                            if let Some(bauds) = item.get("backAudioAssets").and_then(Value::as_array) {
+                                for aud in bauds.iter().filter_map(Value::as_str) {
+                                    show_audio_preview_bar_for_lang(ui, course_dir.as_deref(), &lang, aud);
+                                }
+                            }
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 if ui.button("✅ 已记住 (Good)").clicked() {
@@ -814,7 +917,19 @@ pub fn show_teacher_view(
                                     state.show_translate_hints = !state.show_translate_hints;
                                 }
                                 if state.show_translate_hints {
-                                    ui.weak(format!("提示词：{}", h_list.join(" · ")));
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.weak("点击提示词追加:");
+                                        for h in h_list {
+                                            if ui.small_button(h).clicked() {
+                                                if !state.typed_answer.is_empty()
+                                                    && !state.typed_answer.ends_with(' ')
+                                                {
+                                                    state.typed_answer.push(' ');
+                                                }
+                                                state.typed_answer.push_str(h);
+                                            }
+                                        }
+                                    });
                                 }
                             }
                         }
@@ -958,11 +1073,20 @@ pub fn show_teacher_view(
                         ui.heading(target);
                         ui.weak(prompt);
                         ui.add_space(8.0);
-                        ui.add(
-                            TextEdit::singleline(&mut state.typed_answer)
-                                .hint_text("输入模拟听写文本（如 merhaba nasilsiniz）...")
-                                .desired_width(360.0),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                TextEdit::singleline(&mut state.typed_answer)
+                                    .hint_text("输入模拟听写文本（如 merhaba nasilsiniz）...")
+                                    .desired_width(320.0),
+                            );
+                            if ui
+                                .small_button("填入目标句")
+                                .on_hover_text("快速填入目标朗读句以验证 100% 评分")
+                                .clicked()
+                            {
+                                state.typed_answer = target.to_string();
+                            }
+                        });
                         show_turkish_char_bar(ui, &mut state.typed_answer);
                         ui.add_space(8.0);
                         if ui.button("🎙 评分 (LCS)").clicked() {
@@ -1012,6 +1136,7 @@ pub fn show_teacher_view(
                             ui.horizontal(|ui| {
                                 ui.colored_label(fg, RichText::new(msg).strong());
                                 if !*ok
+                                    && state.preview_fix_suggest_enabled
                                     && secondary_button(
                                         ui,
                                         Some(Icon::Sparkles),
@@ -1460,7 +1585,40 @@ fn show_teacher_inline_author(
                 }
             }
         }
-        ui.weak("支持 subLessons/stages/listeningPhases 原地增删、排序、改题型与单题 AI 改写芯片。");
+        let tpl_now = find_lesson(store, sid, uid, lid)
+            .map(Lesson::template_type)
+            .unwrap_or(TemplateType::Legacy);
+        if matches!(
+            tpl_now,
+            TemplateType::Intro | TemplateType::Practice | TemplateType::Review
+        ) && ui.button("+ 新增教学环节").clicked()
+        {
+            if let Some(lesson) = find_lesson_mut(store, sid, uid, lid) {
+                let subs = lesson
+                    .content
+                    .entry("subLessons".to_string())
+                    .or_insert_with(|| json!([]));
+                if let Some(arr) = subs.as_array_mut() {
+                    let n = arr.len() + 1;
+                    arr.push(json!({
+                        "id": CourseBundle::next_short_id("sl"),
+                        "name": format!("教学环节 {n}"),
+                        "stages": [{
+                            "id": CourseBundle::next_short_id("st"),
+                            "name": "练习步骤 1",
+                            "items": []
+                        }]
+                    }));
+                }
+            }
+        }
+        if tpl_now.prefers_blueprint() {
+            ui.toggle_value(
+                &mut state.show_template_blueprint_inline,
+                format!("🧩 {} 模板专用编辑", tpl_now.label()),
+            );
+        }
+        ui.weak("支持完整 17 题型原地编辑、教学环节管理、选词生成与单题 AI 改写芯片。");
     });
 
     if state.word_picker_open {
@@ -1510,42 +1668,51 @@ fn show_teacher_inline_author(
                                     }));
                                 }
                                 if state.word_picker_gen_mcq {
-                                    let mut opts = vec![w.translation.clone()];
+                                    let mut raw_opts = vec![w.translation.clone()];
                                     for d in &all_trans {
-                                        if opts.len() >= 4 {
+                                        if raw_opts.len() >= 4 {
                                             break;
                                         }
-                                        if d != &w.translation && !opts.contains(d) {
-                                            opts.push(d.clone());
+                                        if d != &w.translation && !raw_opts.contains(d) {
+                                            raw_opts.push(d.clone());
                                         }
                                     }
-                                    while opts.len() < 4 {
-                                        opts.push(format!("干扰项 {}", opts.len()));
+                                    while raw_opts.len() < 4 {
+                                        raw_opts.push(format!("干扰项 {}", raw_opts.len()));
                                     }
+                                    let pref = items.len() % raw_opts.len();
+                                    let (opts, cidx) = arrange_choice(&raw_opts, 0, &w.id, pref)
+                                        .unwrap_or((raw_opts, 0));
                                     items.push(json!({
                                         "id": CourseBundle::next_short_id("mc"),
                                         "runtimeType": "multipleChoice",
                                         "prompt": format!("「{}」的中文意思是？", w.term),
                                         "options": opts,
-                                        "correctIndex": 0
+                                        "correctIndex": cidx
                                     }));
                                 }
                                 if state.word_picker_gen_fill_blank {
                                     items.push(json!({
                                         "id": CourseBundle::next_short_id("fb"),
                                         "runtimeType": "fillBlank",
-                                        "sentence": format!("___ ({})", w.translation),
+                                        "sentence": format!("___! （{}）", w.translation),
                                         "answer": w.term,
                                         "choices": [w.term]
                                     }));
                                 }
                                 if state.word_picker_gen_type_word {
+                                    let audio = w
+                                        .extra
+                                        .get("audioAsset")
+                                        .and_then(Value::as_str)
+                                        .filter(|s| !s.trim().is_empty())
+                                        .unwrap_or(w.id.as_str());
                                     items.push(json!({
                                         "id": CourseBundle::next_short_id("tw"),
                                         "runtimeType": "typeTheWord",
-                                        "wordId": w.id,
-                                        "prompt": format!("请拼写「{}」", w.translation),
-                                        "answer": w.term
+                                        "audioAsset": audio,
+                                        "expected": w.term,
+                                        "prompt": format!("请拼写「{}」", w.translation)
                                     }));
                                 }
                             }
@@ -1586,6 +1753,49 @@ fn show_teacher_inline_author(
     }
 
     ui.add_space(6.0);
+    let vocab_opts: Vec<(String, String)> = store
+        .bundle
+        .vocab
+        .iter()
+        .map(|v| (v.id.clone(), format!("{} — {} ({})", v.term, v.translation, v.id)))
+        .collect();
+    let expr_opts: Vec<(String, String)> = store
+        .bundle
+        .expressions
+        .iter()
+        .map(|e| (e.id.clone(), format!("{} — {} ({})", e.term, e.translation, e.id)))
+        .collect();
+    let grammar_opts: Vec<(String, String)> = store
+        .bundle
+        .grammar_points
+        .iter()
+        .map(|g| (g.id.clone(), format!("{} ({})", g.title, g.id)))
+        .collect();
+    let course_dir = store.course_dir.clone();
+    let mut media_err: Option<String> = None;
+
+    if state.show_template_blueprint_inline {
+        if let Some(lesson) = find_lesson_mut(store, sid, uid, lid) {
+            let (_, err) = show_lesson_blueprint(
+                ui,
+                lesson,
+                course_dir.as_deref(),
+                &mut state.inline_add_type,
+                &vocab_opts,
+                &expr_opts,
+                &grammar_opts,
+            );
+            if err.is_some() {
+                media_err = err;
+            }
+        }
+        if let Some(err) = media_err {
+            state.teacher_vocab_notice = Some((err, true));
+        }
+        state.record_debounced_undo(store, before);
+        return action;
+    }
+
     ScrollArea::vertical()
         .id_salt("teacher_inline_cards")
         .show(ui, |ui| {
@@ -1593,15 +1803,34 @@ fn show_teacher_inline_author(
                 return;
             };
             let mut global_idx = 0usize;
-            // Support subLessons (intro/practice/review), stages, AND listeningPhases!
+            // Support subLessons (with rename/reorder/delete/add-stage management), stages, & listeningPhases!
             if let Some(subs) = lesson.content.get_mut("subLessons").and_then(Value::as_array_mut) {
+                let sl_len = subs.len();
+                let mut sl_swap = None;
+                let mut sl_rm = None;
                 for (sl_i, sl) in subs.iter_mut().enumerate() {
-                    let sl_name = sl
+                    let mut sl_name = sl
                         .get("name")
                         .and_then(Value::as_str)
-                        .unwrap_or("子课")
+                        .unwrap_or("教学环节")
                         .to_string();
-                    ui.colored_label(BRAND_TEAL, RichText::new(format!("子课 {} · {sl_name}", sl_i + 1)).strong());
+                    ui.horizontal(|ui| {
+                        ui.colored_label(BRAND_TEAL, RichText::new(format!("环节 {}", sl_i + 1)).strong());
+                        if ui.add(TextEdit::singleline(&mut sl_name).desired_width(180.0)).changed() {
+                            if let Some(so) = sl.as_object_mut() {
+                                so.insert("name".to_string(), Value::String(sl_name));
+                            }
+                        }
+                        if sl_i > 0 && ui.small_button("↑").clicked() {
+                            sl_swap = Some((sl_i - 1, sl_i));
+                        }
+                        if sl_i + 1 < sl_len && ui.small_button("↓").clicked() {
+                            sl_swap = Some((sl_i, sl_i + 1));
+                        }
+                        if sl_len > 1 && ui.small_button("删环节").clicked() {
+                            sl_rm = Some(sl_i);
+                        }
+                    });
                     if let Some(stages) = sl.get_mut("stages").and_then(Value::as_array_mut) {
                         for (st_i, stage) in stages.iter_mut().enumerate() {
                             if let Some(items) = stage.get_mut("items").and_then(Value::as_array_mut) {
@@ -1614,10 +1843,20 @@ fn show_teacher_inline_author(
                                     &format!("sl{sl_i}_st{st_i}"),
                                     &mut global_idx,
                                     &mut action,
+                                    &vocab_opts,
+                                    &expr_opts,
+                                    &grammar_opts,
+                                    course_dir.as_deref(),
+                                    &mut media_err,
                                 );
                             }
                         }
                     }
+                }
+                if let Some((a, b)) = sl_swap {
+                    subs.swap(a, b);
+                } else if let Some(i) = sl_rm {
+                    subs.remove(i);
                 }
             }
             for key in ["stages", "listeningPhases"] {
@@ -1633,6 +1872,11 @@ fn show_teacher_inline_author(
                                 &format!("{key}_{ci}"),
                                 &mut global_idx,
                                 &mut action,
+                                &vocab_opts,
+                                &expr_opts,
+                                &grammar_opts,
+                                course_dir.as_deref(),
+                                &mut media_err,
                             );
                         }
                     }
@@ -1643,7 +1887,10 @@ fn show_teacher_inline_author(
             }
         });
 
-    store.push_undo_if_changed(before);
+    if let Some(err) = media_err {
+        state.teacher_vocab_notice = Some((err, true));
+    }
+    state.record_debounced_undo(store, before);
     action
 }
 
@@ -1657,6 +1904,11 @@ fn render_inline_card_list(
     salt: &str,
     global_idx: &mut usize,
     action: &mut TeacherAction,
+    vocab_opts: &[(String, String)],
+    expr_opts: &[(String, String)],
+    grammar_opts: &[(String, String)],
+    course_dir: Option<&std::path::Path>,
+    media_err: &mut Option<String>,
 ) {
     let len = items.len();
     let mut swap_pair = None;
@@ -1664,107 +1916,71 @@ fn render_inline_card_list(
     for (local_i, item) in items.iter_mut().enumerate() {
         let idx = *global_idx;
         *global_idx += 1;
-        if let Some(obj) = item.as_object_mut() {
-            let rt = obj
-                .get("runtimeType")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .to_string();
-            let mut new_rt: Option<InteractionType> = None;
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.colored_label(BRAND_TEAL, RichText::new(format!("#{} [{rt}]", idx + 1)).strong());
-                    let cur_it = InteractionType::from_str_opt(&rt);
-                    egui::ComboBox::from_id_salt(format!("t_rt_{salt}_{local_i}"))
-                        .selected_text(cur_it.map(|t| t.label()).unwrap_or(&rt))
-                        .width(120.0)
-                        .show_ui(ui, |ui| {
-                            for t in InteractionType::ALL {
-                                if ui
-                                    .selectable_label(cur_it == Some(*t), t.label())
-                                    .clicked()
-                                    && cur_it != Some(*t)
-                                {
-                                    new_rt = Some(*t);
-                                }
-                            }
-                        });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("删").clicked() {
-                            rm_idx = Some(local_i);
-                        }
-                        if local_i + 1 < len && ui.small_button("↓").clicked() {
-                            swap_pair = Some((local_i, local_i + 1));
-                        }
-                        if local_i > 0 && ui.small_button("↑").clicked() {
-                            swap_pair = Some((local_i - 1, local_i));
-                        }
-                        ui.menu_button("AI 改写芯片", |ui| {
-                            for (label, instr) in [
-                                ("改写更自然", "保持考点不变，把题干和表达改写得更自然地道"),
-                                ("生成一道相似题", "基于该题考点改写为一道难度相当的新题"),
-                                ("强化干扰项", "优化错误选项使其更具教学区分度与合理性"),
-                                ("转为听力辨音题", "保留核心句意，转为 listenAndPick 听力选择题"),
-                            ] {
-                                if ui.button(label).clicked() {
-                                    *action = TeacherAction::RequestItemAiRewrite {
-                                        section_id: sid.to_string(),
-                                        unit_id: uid.to_string(),
-                                        lesson_id: lid.to_string(),
-                                        item_index: idx,
-                                        instruction: instr.to_string(),
-                                    };
-                                    ui.close_menu();
-                                }
-                            }
-                        });
-                    });
-                });
-                let pk = if obj.contains_key("prompt") {
-                    "prompt"
-                } else if obj.contains_key("sentence") {
-                    "sentence"
-                } else if obj.contains_key("statement") {
-                    "statement"
-                } else if obj.contains_key("targetText") {
-                    "targetText"
-                } else if obj.contains_key("wordId") {
-                    "wordId"
-                } else {
-                    "prompt"
-                };
-                let mut pval = obj
-                    .get(pk)
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                ui.horizontal(|ui| {
-                    ui.label(format!("{pk}:"));
-                    if ui
-                        .add(TextEdit::singleline(&mut pval).desired_width(420.0))
-                        .changed()
-                    {
-                        obj.insert(pk.to_string(), Value::String(pval));
+        let rt = item
+            .get("runtimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let cur_it = InteractionType::from_str_opt(&rt);
+        let rt_label = cur_it.map(|t| t.label()).unwrap_or(&rt);
+        let mut new_rt: Option<InteractionType> = None;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    BRAND_TEAL,
+                    RichText::new(format!("#{} [{rt_label}]", idx + 1)).strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("删").clicked() {
+                        rm_idx = Some(local_i);
                     }
-                });
-                if let Some(ans) = obj.get("answer").and_then(Value::as_str) {
-                    let mut aval = ans.to_string();
-                    ui.horizontal(|ui| {
-                        ui.label("answer:");
-                        if ui
-                            .add(TextEdit::singleline(&mut aval).desired_width(260.0))
-                            .changed()
-                        {
-                            obj.insert("answer".to_string(), Value::String(aval));
+                    if local_i + 1 < len && ui.small_button("↓").clicked() {
+                        swap_pair = Some((local_i, local_i + 1));
+                    }
+                    if local_i > 0 && ui.small_button("↑").clicked() {
+                        swap_pair = Some((local_i - 1, local_i));
+                    }
+                    ui.menu_button("AI 改写芯片", |ui| {
+                        if ui.button("🔊 直接转为听力辨音题 (零 AI)").clicked() {
+                            new_rt = Some(InteractionType::ListenAndPick);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        for (label, instr) in [
+                            ("改写更自然", "保持考点不变，把题干和表达改写得更自然地道"),
+                            ("生成一道相似题", "基于该题考点改写为一道难度相当的新题"),
+                            ("强化干扰项", "优化错误选项使其更具教学区分度与合理性"),
+                            ("AI 改写为听力辨音题", "保留核心句意，转为 listenAndPick 听力选择题"),
+                        ] {
+                            if ui.button(label).clicked() {
+                                *action = TeacherAction::RequestItemAiRewrite {
+                                    section_id: sid.to_string(),
+                                    unit_id: uid.to_string(),
+                                    lesson_id: lid.to_string(),
+                                    item_index: idx,
+                                    instruction: instr.to_string(),
+                                };
+                                ui.close_menu();
+                            }
                         }
                     });
-                }
+                });
             });
-            if let Some(target_rt) = new_rt {
-                *item = switch_runtime_type(item, target_rt);
-            }
-            ui.add_space(4.0);
+            let _ = show_interaction_item_editor(
+                ui,
+                item,
+                vocab_opts,
+                expr_opts,
+                grammar_opts,
+                &format!("tcard_{salt}_{local_i}"),
+                course_dir,
+                media_err,
+            );
+        });
+        if let Some(target_rt) = new_rt {
+            *item = switch_runtime_type(item, target_rt);
         }
+        ui.add_space(4.0);
     }
     if let Some((a, b)) = swap_pair {
         items.swap(a, b);
@@ -1944,7 +2160,7 @@ fn show_teacher_vocab_table(ui: &mut Ui, store: &mut CourseStore, state: &mut Te
         }
     }
 
-    store.push_undo_if_changed(before);
+    state.record_debounced_undo(store, before);
 }
 
 fn show_pick_lesson_context_prompt(ui: &mut Ui, store: &CourseStore, selected: &mut SelectedNode) {

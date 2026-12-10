@@ -1,3 +1,6 @@
+pub mod ai_bench;
+pub mod ai_genre;
+pub mod ai_scope;
 pub mod cache;
 pub mod client;
 pub mod config;
@@ -9,45 +12,78 @@ pub mod prompt_library;
 pub mod textbook;
 pub mod usage;
 
+pub use ai_bench::{
+    count_empty_translations, count_mcq_duplicate_options, count_needs_review, count_placeholders,
+    find_dangling_refs, format_hygiene_line, probe_section_hygiene,
+    probe_section_hygiene_with_errors, SectionHygieneReport, PLACEHOLDER,
+};
+pub use ai_genre::{
+    find_genre_meta, genre_prompt_block, genre_tags_in_text, genre_to_template,
+    parse_genre_directives, parse_genre_tag, plan_genre_batches, template_label,
+    GenreBatchDirective, GenreBatchPlan, GenreTemplateMeta, GENRE_TEMPLATES,
+};
+pub use ai_scope::{
+    format_scope_resolution, resolve_edit_scope, resolve_edit_scope_in_section, ResolvedScope,
+    ScopeTarget,
+};
 pub use cache::{CacheStats, ResponseCache};
-pub use client::{apply_reasoning_payload, parse_json_obj, AiClient};
+pub use client::{
+    apply_reasoning_payload, build_response_format, looks_like_sse, parse_json_obj, AiClient,
+};
 pub use config::{
-    find_provider_preset, friendly_http_error, migrate_legacy_ai_config, AiConfig, AiError,
-    AiProviderPreset, ChatMessage, ContentPart, ModelRole, SchemaStrictness, PROVIDER_PRESETS,
+    find_provider_preset, friendly_http_error, migrate_deprecated_model, migrate_legacy_ai_config,
+    AiConfig, AiError, AiProviderPreset, ChatMessage, ContentPart, ModelRole, SchemaStrictness,
+    PROVIDER_PRESETS,
 };
 pub use course_plan::{
     ai_extract_syllabus_brief, ai_generate_course_plan, ai_generate_course_plan_with_context,
-    assign_deterministic_plan_ids, default_course_plans_root, parse_syllabus_heuristic,
-    validate_course_plan, CoursePlan, CoursePlanParams, CoursePlanStore, PlannedSection,
-    PlannedWord,
+    ai_refine_syllabus_params, assign_deterministic_plan_ids, default_course_plans_root,
+    parse_syllabus_heuristic, validate_course_plan, CoursePlan, CoursePlanParams, CoursePlanStore,
+    PlannedSection, PlannedWord,
 };
 pub use grounded_stats::{
-    compute_draft_coverage, count_pool_kinds, DraftCoverageReport, PoolKindCounts,
+    compute_draft_coverage, count_pool_kinds, format_coverage_line, DraftCoverageReport,
+    PoolKindCounts,
 };
 pub use node_ops::{
     ai_diagnose_error, ai_diagnose_error_stream, ai_edit_lesson, ai_edit_section, ai_edit_unit,
-    ai_fix_section_problems, ai_rewrite_item, build_quality_campaign_items,
-    build_quality_campaign_items_filtered, group_problems_for_fix, redact_local_paths,
-    regenerate_lesson_in_section, regenerate_unit_in_section, QualityCampaignItem,
+    ai_fix_node_problems_with_hint, ai_fix_section_problems, ai_rewrite_item,
+    build_problem_fix_instruction, build_quality_campaign_items,
+    build_quality_campaign_items_filtered, group_problems_by_node, group_problems_for_fix,
+    redact_local_paths, regenerate_lesson_in_section, regenerate_unit_in_section, NodeProblemGroup,
+    QualityCampaignItem,
 };
 pub use pipeline::{
-    apply_rule_based_resource_fix, initial_pipeline_steps, llm_edit_deleted_nodes,
-    run_generation_pipeline, run_generation_pipeline_with_progress, score_section_quality,
-    section_json_schema, validate_section_with_native, ContentQualityIssue,
-    DraftGenerationRequest, GenerationMode, GenerationSummary, PipelineResult, PipelineStep,
-    QualityDimensionScore, QualityReport, StepStatus,
+    ai_fill_empty_lessons, ai_fill_listening_gaps, ai_fill_needs_review,
+    apply_rule_based_resource_fix, build_quality_fix_hint_for_dimension,
+    build_quality_fix_hint_for_report_dimension, collect_listening_gaps,
+    collect_needs_review_targets, evaluate_lesson_balance, evaluate_unit_spiral,
+    find_deleted_node_ids, initial_pipeline_steps, llm_edit_deleted_nodes,
+    run_generation_pipeline, run_generation_pipeline_resumable,
+    run_generation_pipeline_with_progress, score_section_quality,
+    score_section_quality_with_errors, section_json_schema, validate_section_with_native,
+    ContentQualityIssue, DeletedNodeIds, DraftGenerationRequest, GenerationMode, GenerationSummary,
+    LessonBalanceReport, ListeningGap, PipelineResult, PipelineResumeState, PipelineStep,
+    QualityDimensionScore, QualityReport, StepStatus, UnitSpiralReport, UnsurfacedWord,
 };
 pub use prompt_library::{
-    KnowledgePromptTemplates, PromptLibrary, PromptTemplate, EXTRACTION_PROMPT_BLOCKS,
+    resolve_extraction_block_key, KnowledgePromptTemplates, PromptLibrary, PromptTemplate,
+    EXTRACTION_PROMPT_BLOCKS, PYTHON_EXTRACTION_PROMPT_BLOCKS,
 };
 pub use textbook::{
-    analyze_extraction_quality, default_workshop_root, extract_chapter_knowledge,
-    load_last_project_id, load_source_text, merge_extracted_knowledge, profile_document,
-    promote_plain_headings, reextract_knowledge_targeted, save_last_project_id,
-    slice_chapter_windows, slugify, split_chapters_auto, Chapter, DocumentKind, DocumentProfile,
-    ExtractionContext, ExtractionQualitySummary, KnowledgeItem, TextbookProject, WorkshopStage,
+    analyze_extraction_quality, build_section_from_chapter, classify_document_with_ai,
+    convert_chapters_to_sections, default_workshop_root, extract_chapter_knowledge,
+    extract_chapter_knowledge_with_preset, extract_chapters_concurrent, load_last_project_id,
+    load_source_text, merge_extracted_knowledge, profile_document, promote_plain_headings,
+    reextract_chapter_by_quality, reextract_knowledge_targeted, save_last_project_id,
+    slice_chapter_windows, slugify, split_chapters_auto, Chapter, ChapterExtractionQuality,
+    DocumentKind, DocumentProfile, ExtractionContext, ExtractionQualitySummary, KnowledgeItem,
+    TextbookPreset, TextbookPresetSpec, TextbookProject, WorkshopStage,
 };
-pub use usage::{price_per_million_usd, UsageSnapshot, UsageSummary, UsageTracker, USD_TO_CNY};
+pub use usage::{
+    estimate_tokens_from_text, price_per_million_cny, price_per_million_usd, pricing_for_model,
+    ModelPricing, UsageSnapshot, UsageSummary, UsageTracker, USD_TO_CNY,
+};
 
 #[cfg(test)]
 mod tests {

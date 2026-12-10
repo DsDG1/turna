@@ -17,6 +17,7 @@ pub enum OverviewAction {
     None,
     JumpToNode(SelectedNode),
     OpenValidationPane,
+    RunValidation,
     ExecuteHealthStep {
         action_id: String,
         node: SelectedNode,
@@ -56,8 +57,16 @@ pub fn show_overview_view(
                     state.health.refresh(store);
                 }
             }
+            if secondary_button(ui, Some(Icon::RefreshCw), "刷新校验").clicked() {
+                action = OverviewAction::RunValidation;
+            }
+            if secondary_button(ui, Some(Icon::Copy), "复制 Markdown").clicked() {
+                let md = build_filtered_markdown(&stats, store, state);
+                ui.ctx().copy_text(md);
+                state.export_status = Some("已复制当前筛选结果 Markdown 至剪贴板".to_string());
+            }
             if secondary_button(ui, Some(Icon::Download), "导出 Markdown").clicked() {
-                let md = stats.to_markdown(&store.bundle.index.language);
+                let md = build_filtered_markdown(&stats, store, state);
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name("course_overview.md")
                     .add_filter("Markdown", &["md"])
@@ -378,6 +387,68 @@ pub fn show_overview_view(
             }
         });
     action
+}
+
+fn build_filtered_markdown(
+    stats: &OverviewStats,
+    store: &CourseStore,
+    state: &OverviewState,
+) -> String {
+    let q = state.search.trim().to_lowercase();
+    if q.is_empty() && state.filter_template.is_none() {
+        return stats.to_markdown_with_hierarchy(
+            &store.bundle,
+            &state.search,
+            state.filter_template.as_deref(),
+        );
+    }
+    let mut out = stats.to_markdown(&store.bundle.index.language);
+    out.push_str("\n## 筛选后的课程层级\n");
+    for sec in &store.bundle.sections {
+        let mut matched_units = Vec::new();
+        for unit in &sec.units {
+            let mut matched_lessons = Vec::new();
+            for l in &unit.lessons {
+                if let Some(ref ft) = state.filter_template {
+                    if l.template_type().as_str() != ft.as_str() {
+                        continue;
+                    }
+                }
+                if !q.is_empty()
+                    && !l.name.to_lowercase().contains(&q)
+                    && !l.id.to_lowercase().contains(&q)
+                    && !unit.name.to_lowercase().contains(&q)
+                    && !sec.name.to_lowercase().contains(&q)
+                {
+                    continue;
+                }
+                matched_lessons.push(format!(
+                    "    - `{}` {} [{}] ({} 题)",
+                    l.id,
+                    l.name,
+                    l.template_type().as_str(),
+                    l.item_count()
+                ));
+            }
+            if !matched_lessons.is_empty() {
+                matched_units.push(format!(
+                    "  - **{}** (`{}`)\n{}",
+                    unit.name,
+                    unit.id,
+                    matched_lessons.join("\n")
+                ));
+            }
+        }
+        if !matched_units.is_empty() {
+            out.push_str(&format!(
+                "- **{}** (`{}`)\n{}\n",
+                sec.name,
+                sec.id,
+                matched_units.join("\n")
+            ));
+        }
+    }
+    out
 }
 
 fn coverage_row(ui: &mut Ui, label: &str, used: usize, total: usize) {

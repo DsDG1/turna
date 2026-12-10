@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use egui::{Color32, Id, Key, RichText, ScrollArea, Stroke, TextEdit, Ui};
-use turna_course_core::{CourseStore, TemplateType, LESSON_PRESETS};
+use turna_course_core::{switch_template, CourseStore, TemplateType, LESSON_PRESETS};
 
 use crate::icons::Icon;
 use crate::theme::{palette, DANGER_RED, WARN_AMBER};
@@ -60,6 +60,7 @@ pub struct TreeState {
     pub multi_selected: BTreeSet<(String, String, String)>,
     pub last_clicked_lesson: Option<(String, String, String)>,
     pub batch_preset_id: String,
+    pub batch_template: TemplateType,
     pub batch_move_target: Option<(String, String)>,
     /// One-shot expand/collapse all directive (`Some(true)` = expand all, `Some(false)` = collapse all).
     pub force_open: Option<bool>,
@@ -82,6 +83,7 @@ impl Default for TreeState {
                 .first()
                 .map(|p| p.id.to_string())
                 .unwrap_or_default(),
+            batch_template: TemplateType::Practice,
             batch_move_target: None,
             force_open: None,
             rename_target: None,
@@ -91,12 +93,25 @@ impl Default for TreeState {
     }
 }
 
+impl TreeState {
+    pub fn reset_for_course_switch(&mut self) {
+        self.multi_selected.clear();
+        self.last_clicked_lesson = None;
+        self.batch_move_target = None;
+        self.rename_target = None;
+        self.rename_draft.clear();
+        self.pending_delete = None;
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TreeExternalAction {
     None,
     OpenNewLessonWizard { section_id: String, unit_id: String },
     RequestAiEdit(SelectedNode),
     RequestAiFix(SelectedNode),
+    FocusEditorName,
+    ToggleTeacherPane,
     Toast(String, bool),
 }
 
@@ -108,13 +123,14 @@ enum TreeAction {
     AddUnit(String),
     ConfirmDeleteUnit(String, String),
     MoveUnit(String, String, isize),
-    ReparentUnit(String, String, String),
+    ReparentUnit(String, String, String, Option<usize>),
     AddLesson(String, String, TemplateType),
     ApplyPresetLesson(String, String, String, String),
     CloneLesson(String, String, String),
+    BatchCloneLessons(Vec<(String, String, String)>),
     ConfirmDeleteLesson(String, String, String),
     MoveLesson(String, String, String, isize),
-    ReparentLesson(String, String, String, String, String),
+    ReparentLesson(String, String, String, String, String, Option<usize>),
     StartRename(SelectedNode, String),
 }
 
@@ -155,33 +171,39 @@ pub fn show_course_tree(
         let plain_down = ui.input(|i| !i.modifiers.command && i.key_pressed(Key::ArrowDown));
 
         if f2 {
-            if let Some(cur_name) = current_node_name(store, selected) {
-                state.rename_target = Some(selected.clone());
-                state.rename_draft = cur_name;
+            if !matches!(selected, SelectedNode::None) {
+                ext_action = TreeExternalAction::FocusEditorName;
             }
         } else if del {
-            match selected.clone() {
-                SelectedNode::Section(sid) => {
-                    state.pending_delete = build_delete_section(store, &sid);
+            if !state.multi_selected.is_empty() {
+                state.pending_delete = Some(PendingTreeDelete::BatchLessons {
+                    targets: state.multi_selected.iter().cloned().collect(),
+                });
+            } else {
+                match selected.clone() {
+                    SelectedNode::Section(sid) => {
+                        state.pending_delete = build_delete_section(store, &sid);
+                    }
+                    SelectedNode::Unit {
+                        section_id,
+                        unit_id,
+                    } => {
+                        state.pending_delete = build_delete_unit(store, &section_id, &unit_id);
+                    }
+                    SelectedNode::Lesson {
+                        section_id,
+                        unit_id,
+                        lesson_id,
+                    } => {
+                        state.pending_delete =
+                            build_delete_lesson(store, &section_id, &unit_id, &lesson_id);
+                    }
+                    SelectedNode::None => {}
                 }
-                SelectedNode::Unit {
-                    section_id,
-                    unit_id,
-                } => {
-                    state.pending_delete = build_delete_unit(store, &section_id, &unit_id);
-                }
-                SelectedNode::Lesson {
-                    section_id,
-                    unit_id,
-                    lesson_id,
-                } => {
-                    state.pending_delete =
-                        build_delete_lesson(store, &section_id, &unit_id, &lesson_id);
-                }
-                SelectedNode::None => {}
             }
         } else if ctrl_up || ctrl_down {
             let delta = if ctrl_up { -1 } else { 1 };
+            let insert_at = if delta > 0 { Some(0) } else { None };
             match selected.clone() {
                 SelectedNode::Section(sid) => {
                     store.move_section(&sid, delta);
@@ -191,9 +213,9 @@ pub fn show_course_tree(
                     unit_id,
                 } => {
                     if !store.move_unit(&section_id, &unit_id, delta) {
-                        // Cross-section movement when already at top/bottom edge of Section
+                        // Cross-section movement: moving down inserts at index 0 of next Section.
                         if let Some(new_sec) = adjacent_section_id(store, &section_id, delta) {
-                            if store.reparent_unit(&section_id, &unit_id, &new_sec) {
+                            if store.reparent_unit_at(&section_id, &unit_id, &new_sec, insert_at) {
                                 *selected = SelectedNode::Unit {
                                     section_id: new_sec,
                                     unit_id,
@@ -208,11 +230,18 @@ pub fn show_course_tree(
                     lesson_id,
                 } => {
                     if !store.move_lesson(&section_id, &unit_id, &lesson_id, delta) {
-                        // Cross-unit movement when already at top/bottom edge of Unit
+                        // Cross-unit movement: moving down inserts at index 0 of next Unit.
                         if let Some((ns, nu)) =
                             adjacent_unit_id(store, &section_id, &unit_id, delta)
                         {
-                            if store.reparent_lesson(&section_id, &unit_id, &lesson_id, &ns, &nu) {
+                            if store.reparent_lesson_at(
+                                &section_id,
+                                &unit_id,
+                                &lesson_id,
+                                &ns,
+                                &nu,
+                                insert_at,
+                            ) {
                                 *selected = SelectedNode::Lesson {
                                     section_id: ns,
                                     unit_id: nu,
@@ -350,6 +379,41 @@ pub fn show_course_tree(
                     state.multi_selected.clear();
                 }
             });
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("batch_tpl_combo")
+                    .selected_text(state.batch_template.label())
+                    .width(115.0)
+                    .show_ui(ui, |ui| {
+                        for tpl in TemplateType::ALL {
+                            ui.selectable_value(&mut state.batch_template, *tpl, tpl.label());
+                        }
+                    });
+                if ui.small_button("批量改模板").clicked() {
+                    store.push_undo();
+                    let mut changed_n = 0usize;
+                    for (fs, fu, lid) in &targets {
+                        if let Some(lesson) = store
+                            .bundle
+                            .sections
+                            .iter_mut()
+                            .find(|s| s.id == *fs)
+                            .and_then(|s| s.units.iter_mut().find(|u| u.id == *fu))
+                            .and_then(|u| u.lessons.iter_mut().find(|l| l.id == *lid))
+                        {
+                            switch_template(lesson, state.batch_template);
+                            changed_n += 1;
+                        }
+                    }
+                    state.multi_selected.clear();
+                    ext_action = TreeExternalAction::Toast(
+                        format!(
+                            "已将 {changed_n} 节课时切换为「{}」模板（支持 Undo）",
+                            state.batch_template.label()
+                        ),
+                        false,
+                    );
+                }
+            });
             if !all_units.is_empty() {
                 ui.horizontal(|ui| {
                     let cur_lbl = state
@@ -382,17 +446,11 @@ pub fn show_course_tree(
                         .clicked()
                     {
                         if let Some((ts, tu)) = state.batch_move_target.clone() {
-                            let mut moved = 0usize;
-                            for (fs, fu, lid) in &targets {
-                                if (fs != &ts || fu != &tu)
-                                    && store.reparent_lesson(fs, fu, lid, &ts, &tu)
-                                {
-                                    moved += 1;
-                                }
-                            }
+                            // Single atomic Undo snapshot for batch move!
+                            let moved = store.move_lessons_batch(&targets, &ts, &tu);
                             state.multi_selected.clear();
                             ext_action = TreeExternalAction::Toast(
-                                format!("已批量移动 {moved} 节课时"),
+                                format!("已批量移动 {moved} 节课时（支持单步 Undo）"),
                                 false,
                             );
                         }
@@ -435,13 +493,16 @@ pub fn show_course_tree(
                     RichText::new(format!("{} ({})", section.name, section.units.len())).strong(),
                 )
                 .id_salt(format!("sec-{}", section.id))
-                .default_open(section.units.len() <= 8 || !query.is_empty());
+                .default_open(section.units.len() <= 8);
                 if let Some(open_flag) = force_open {
                     sec_header = sec_header.open(Some(open_flag));
+                } else if !query.is_empty() {
+                    // Force expand matching ancestors even if previously collapsed in egui memory.
+                    sec_header = sec_header.open(Some(true));
                 }
 
                 let sec_resp = sec_header.show(ui, |ui| {
-                    for unit in &section.units {
+                    for (unit_idx, unit) in section.units.iter().enumerate() {
                         let unit_matches = query.is_empty()
                             || sec_matches
                             || unit.name.to_lowercase().contains(&query)
@@ -462,13 +523,15 @@ pub fn show_course_tree(
                             unit.lessons.len()
                         ))
                         .id_salt(format!("unit-{}", unit.id))
-                        .default_open(!query.is_empty() || unit.lessons.len() <= 10);
+                        .default_open(unit.lessons.len() <= 10);
                         if let Some(open_flag) = force_open {
                             unit_header = unit_header.open(Some(open_flag));
+                        } else if !query.is_empty() {
+                            unit_header = unit_header.open(Some(true));
                         }
 
                         let unit_resp = unit_header.show(ui, |ui| {
-                            for lesson in &unit.lessons {
+                            for (lesson_idx, lesson) in unit.lessons.iter().enumerate() {
                                 let lesson_matches = query.is_empty()
                                     || unit_matches
                                     || lesson.name.to_lowercase().contains(&query)
@@ -557,6 +620,7 @@ pub fn show_course_tree(
                                                     fl,
                                                     section.id.clone(),
                                                     unit.id.clone(),
+                                                    Some(lesson_idx),
                                                 );
                                             }
                                         }
@@ -604,6 +668,28 @@ pub fn show_course_tree(
                                         unit_id: unit.id.clone(),
                                         lesson_id: lesson.id.clone(),
                                     };
+                                    if state.multi_selected.len() > 1
+                                        && state.multi_selected.contains(&key)
+                                    {
+                                        let targets: Vec<(String, String, String)> =
+                                            state.multi_selected.iter().cloned().collect();
+                                        ui.label(
+                                            RichText::new(format!("批量操作（已选 {} 课）", targets.len()))
+                                                .small()
+                                                .strong(),
+                                        );
+                                        if ui.button("批量克隆已选课时").clicked() {
+                                            action = TreeAction::BatchCloneLessons(targets.clone());
+                                            state.multi_selected.clear();
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("批量删除已选课时...").clicked() {
+                                            state.pending_delete =
+                                                Some(PendingTreeDelete::BatchLessons { targets });
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                    }
                                     if ui.button("AI 编辑此课时").clicked() {
                                         ext_action = TreeExternalAction::RequestAiEdit(node.clone());
                                         ui.close_menu();
@@ -674,6 +760,7 @@ pub fn show_course_tree(
                                                     lesson.id.clone(),
                                                     ts.clone(),
                                                     tu.clone(),
+                                                    None,
                                                 );
                                                 ui.close_menu();
                                             }
@@ -692,8 +779,14 @@ pub fn show_course_tree(
                             }
                         });
 
-                        // Unit header acts as drag source (for Unit reparent) and drop target (for Lesson/Unit)
-                        if unit_resp.header_response.drag_started() {
+                        // Unit header drag handle + drop target (CollapsingHeader header only has click sense,
+                        // so register an explicit drag sense on the exact header rect).
+                        let unit_drag_resp = ui.interact(
+                            unit_resp.header_response.rect,
+                            Id::new(("unit_dnd_drag", &section.id, &unit.id)),
+                            egui::Sense::drag(),
+                        );
+                        if unit_drag_resp.drag_started() {
                             egui::DragAndDrop::set_payload(
                                 ui.ctx(),
                                 DragPayload::Unit {
@@ -730,6 +823,7 @@ pub fn show_course_tree(
                                         fl,
                                         section.id.clone(),
                                         unit.id.clone(),
+                                        None,
                                     );
                                 }
                                 DragPayload::Unit {
@@ -748,8 +842,12 @@ pub fn show_course_tree(
                                             );
                                         }
                                     } else {
-                                        action =
-                                            TreeAction::ReparentUnit(fs, fu, section.id.clone());
+                                        action = TreeAction::ReparentUnit(
+                                            fs,
+                                            fu,
+                                            section.id.clone(),
+                                            Some(unit_idx),
+                                        );
                                     }
                                 }
                                 _ => {}
@@ -823,6 +921,7 @@ pub fn show_course_tree(
                                                 section.id.clone(),
                                                 unit.id.clone(),
                                                 ts.clone(),
+                                                None,
                                             );
                                             ui.close_menu();
                                         }
@@ -841,8 +940,13 @@ pub fn show_course_tree(
                     }
                 });
 
-                // Section header drag source & drop target (reorder Section or accept dropped Unit)
-                if sec_resp.header_response.drag_started() {
+                // Section header drag source & drop target (explicit drag sense on header rect)
+                let sec_drag_resp = ui.interact(
+                    sec_resp.header_response.rect,
+                    Id::new(("sec_dnd_drag", &section.id)),
+                    egui::Sense::drag(),
+                );
+                if sec_drag_resp.drag_started() {
                     egui::DragAndDrop::set_payload(
                         ui.ctx(),
                         DragPayload::Section(section.id.clone()),
@@ -867,7 +971,7 @@ pub fn show_course_tree(
                             section_id: fs,
                             unit_id: fu,
                         } if fs != section.id => {
-                            action = TreeAction::ReparentUnit(fs, fu, section.id.clone());
+                            action = TreeAction::ReparentUnit(fs, fu, section.id.clone(), None);
                         }
                         _ => {}
                     }
@@ -911,6 +1015,77 @@ pub fn show_course_tree(
             }
         });
 
+    // TreeSidebar bottom mini toolbar (Move Up/Down, contextual + Unit/Lesson, Teacher toggle)
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let can_move = !matches!(selected, SelectedNode::None);
+        if ui
+            .add_enabled(can_move, egui::Button::new("⬆").small())
+            .on_hover_text("上移当前节点 (Ctrl+↑)")
+            .clicked()
+        {
+            match selected.clone() {
+                SelectedNode::Section(sid) => action = TreeAction::MoveSection(sid, -1),
+                SelectedNode::Unit { section_id, unit_id } => {
+                    action = TreeAction::MoveUnit(section_id, unit_id, -1)
+                }
+                SelectedNode::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                } => action = TreeAction::MoveLesson(section_id, unit_id, lesson_id, -1),
+                SelectedNode::None => {}
+            }
+        }
+        if ui
+            .add_enabled(can_move, egui::Button::new("⬇").small())
+            .on_hover_text("下移当前节点 (Ctrl+↓)")
+            .clicked()
+        {
+            match selected.clone() {
+                SelectedNode::Section(sid) => action = TreeAction::MoveSection(sid, 1),
+                SelectedNode::Unit { section_id, unit_id } => {
+                    action = TreeAction::MoveUnit(section_id, unit_id, 1)
+                }
+                SelectedNode::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                } => action = TreeAction::MoveLesson(section_id, unit_id, lesson_id, 1),
+                SelectedNode::None => {}
+            }
+        }
+        match selected.clone() {
+            SelectedNode::Section(sid) => {
+                if ui.small_button("+ 单元").clicked() {
+                    action = TreeAction::AddUnit(sid);
+                }
+            }
+            SelectedNode::Unit { section_id, unit_id }
+            | SelectedNode::Lesson {
+                section_id,
+                unit_id,
+                ..
+            } => {
+                if ui.small_button("+ 课时").clicked() {
+                    ext_action = TreeExternalAction::OpenNewLessonWizard {
+                        section_id,
+                        unit_id,
+                    };
+                }
+            }
+            SelectedNode::None => {}
+        }
+        if ui
+            .small_button("🎓 教师")
+            .on_hover_text("切换/聚焦教师模式")
+            .clicked()
+        {
+            ext_action = TreeExternalAction::ToggleTeacherPane;
+        }
+    });
+
     match action {
         TreeAction::None => {}
         TreeAction::ConfirmDeleteSection(sid) => {
@@ -938,8 +1113,8 @@ pub fn show_course_tree(
         TreeAction::MoveUnit(sid, uid, delta) => {
             store.move_unit(&sid, &uid, delta);
         }
-        TreeAction::ReparentUnit(from_s, uid, to_s) => {
-            if store.reparent_unit(&from_s, &uid, &to_s) {
+        TreeAction::ReparentUnit(from_s, uid, to_s, at) => {
+            if store.reparent_unit_at(&from_s, &uid, &to_s, at) {
                 *selected = SelectedNode::Unit {
                     section_id: to_s,
                     unit_id: uid,
@@ -972,14 +1147,18 @@ pub fn show_course_tree(
                 };
             }
         }
+        TreeAction::BatchCloneLessons(targets) => {
+            let n = store.clone_lessons_batch(&targets);
+            ext_action = TreeExternalAction::Toast(format!("已批量克隆 {n} 节课时"), false);
+        }
         TreeAction::ConfirmDeleteLesson(sid, uid, lid) => {
             state.pending_delete = build_delete_lesson(store, &sid, &uid, &lid);
         }
         TreeAction::MoveLesson(sid, uid, lid, delta) => {
             store.move_lesson(&sid, &uid, &lid, delta);
         }
-        TreeAction::ReparentLesson(fs, fu, lid, ts, tu) => {
-            if store.reparent_lesson(&fs, &fu, &lid, &ts, &tu) {
+        TreeAction::ReparentLesson(fs, fu, lid, ts, tu, at) => {
+            if store.reparent_lesson_at(&fs, &fu, &lid, &ts, &tu, at) {
                 *selected = SelectedNode::Lesson {
                     section_id: ts,
                     unit_id: tu,
@@ -1330,6 +1509,7 @@ fn build_delete_lesson(
     })
 }
 
+#[allow(dead_code)]
 fn current_node_name(store: &CourseStore, selected: &SelectedNode) -> Option<String> {
     match selected {
         SelectedNode::None => None,

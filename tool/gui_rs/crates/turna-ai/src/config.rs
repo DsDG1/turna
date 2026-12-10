@@ -124,6 +124,18 @@ impl Default for AiConfig {
     }
 }
 
+/// Migrate a single deprecated DeepSeek / MiMo model alias to its current canonical ID.
+/// Unknown or custom proxy model IDs are returned unchanged (trimmed).
+pub fn migrate_deprecated_model(model: &str) -> String {
+    match model.trim() {
+        "deepseek-v4-flash" | "deepseek-chat" => "deepseek-v4.1-flash".to_string(),
+        "deepseek-v4-pro" | "deepseek-reasoner" => "deepseek-v4.1-pro".to_string(),
+        "mimo-v2.5-pro" | "mimo-v2-flash" => "mimo-v2.6-pro".to_string(),
+        "mimo-v2.5" | "mimo-v2" => "mimo-v2.6".to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// Migrate legacy provider IDs (`kimi` -> `moonshot`) and deprecated DeepSeek/MiMo model IDs.
 pub fn migrate_legacy_ai_config(cfg: &mut AiConfig) -> bool {
     let mut changed = false;
@@ -138,6 +150,14 @@ pub fn migrate_legacy_ai_config(cfg: &mut AiConfig) -> bool {
 
     let migrate_model = |m: &mut String, is_json: bool| -> bool {
         match m.trim() {
+            "deepseek-v4-flash" => {
+                *m = "deepseek-v4.1-flash".to_string();
+                true
+            }
+            "deepseek-v4-pro" => {
+                *m = "deepseek-v4.1-pro".to_string();
+                true
+            }
             "deepseek-chat" => {
                 *m = if is_json {
                     "deepseek-v4.1-pro".to_string()
@@ -148,6 +168,14 @@ pub fn migrate_legacy_ai_config(cfg: &mut AiConfig) -> bool {
             }
             "deepseek-reasoner" => {
                 *m = "deepseek-v4.1-pro".to_string();
+                true
+            }
+            "mimo-v2.5-pro" => {
+                *m = "mimo-v2.6-pro".to_string();
+                true
+            }
+            "mimo-v2.5" => {
+                *m = "mimo-v2.6".to_string();
                 true
             }
             "mimo-v2-flash" | "mimo-v2" => {
@@ -218,12 +246,47 @@ impl AiConfig {
             || base.starts_with("http://127.0.0.1")
             || base.starts_with("http://localhost")
     }
+
+    /// Migrate legacy provider IDs and deprecated model aliases on `self` in place.
+    pub fn migrate_legacy(&mut self) -> bool {
+        migrate_legacy_ai_config(self)
+    }
+
+    /// True when `base_url` points at `api.deepseek.com` or any `*.deepseek.com` host.
+    pub fn is_deepseek_host(&self) -> bool {
+        let raw = self.base_url.trim().to_ascii_lowercase();
+        let after_scheme = raw
+            .strip_prefix("https://")
+            .or_else(|| raw.strip_prefix("http://"))
+            .unwrap_or(&raw);
+        let authority = after_scheme.split('/').next().unwrap_or("");
+        let host_port = authority.rsplit('@').next().unwrap_or("");
+        let host = host_port.split(':').next().unwrap_or("");
+        host == "api.deepseek.com" || host.ends_with(".deepseek.com")
+    }
+
+    /// Whether reasoning controls should be sent: true when `self.reasoning` is enabled
+    /// or auto-inferred on `*.deepseek.com` hosts (mirroring `AiApiConfig.reasoning_enabled`).
+    pub fn should_send_reasoning(&self) -> bool {
+        self.reasoning || self.is_deepseek_host()
+    }
+
+    /// Resolve reasoning with an optional explicit override (`None` = auto-infer).
+    pub fn should_send_reasoning_with_override(&self, explicit: Option<bool>) -> bool {
+        match explicit {
+            Some(v) => v,
+            None => self.should_send_reasoning(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
+    #[serde(default)]
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Vec<ContentPart>>,
 }
 
 impl ChatMessage {
@@ -231,6 +294,7 @@ impl ChatMessage {
         Self {
             role: "system".to_string(),
             content: content.into(),
+            parts: None,
         }
     }
 
@@ -238,6 +302,7 @@ impl ChatMessage {
         Self {
             role: "user".to_string(),
             content: content.into(),
+            parts: None,
         }
     }
 
@@ -245,11 +310,58 @@ impl ChatMessage {
         Self {
             role: "assistant".to_string(),
             content: content.into(),
+            parts: None,
         }
+    }
+
+    /// Construct a multimodal user message carrying text and/or image `ContentPart` segments.
+    /// `content` stores a plain-text summary of all text parts for display and fallback.
+    pub fn user_multimodal(parts: Vec<ContentPart>) -> Self {
+        let fallback_text = parts
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text { text } => Some(text.as_str()),
+                ContentPart::ImageUrl { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Self {
+            role: "user".to_string(),
+            content: fallback_text,
+            parts: Some(parts),
+        }
+    }
+
+    /// Convert to an OpenAI Chat Completions wire-format JSON message object,
+    /// using an array of content parts when `parts` is populated.
+    pub fn to_api_value(&self) -> serde_json::Value {
+        if let Some(ref parts) = self.parts {
+            if !parts.is_empty() {
+                let arr: Vec<serde_json::Value> = parts
+                    .iter()
+                    .map(|p| match p {
+                        ContentPart::Text { text } => {
+                            serde_json::json!({ "type": "text", "text": text })
+                        }
+                        ContentPart::ImageUrl { url } => {
+                            serde_json::json!({ "type": "image_url", "image_url": { "url": url } })
+                        }
+                    })
+                    .collect();
+                return serde_json::json!({
+                    "role": self.role,
+                    "content": arr,
+                });
+            }
+        }
+        serde_json::json!({
+            "role": self.role,
+            "content": self.content,
+        })
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentPart {
     Text { text: String },

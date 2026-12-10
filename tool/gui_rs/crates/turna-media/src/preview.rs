@@ -6,11 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -78,7 +78,7 @@ pub fn section_content_hash(section: &Section) -> String {
 // Reviewer Feedback Store & Persistent Preview State
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PreviewFeedbackItem {
     pub id: String,
     pub section_id: String,
@@ -87,6 +87,8 @@ pub struct PreviewFeedbackItem {
     pub item_index: Option<usize>,
     #[serde(default)]
     pub item_key: String,
+    #[serde(default)]
+    pub location: String,
     #[serde(default = "default_feedback_category")]
     pub category: String,
     #[serde(default)]
@@ -178,6 +180,7 @@ pub fn append_preview_feedback_ext(
         lesson_id,
         item_index,
         item_key: resolved_key,
+        location: String::new(),
         category: cat,
         author: if author.trim().is_empty() {
             "审校者".to_string()
@@ -314,6 +317,9 @@ pub fn build_feedback_revision_prompt(
             fb.category
         ));
         prompt.push_str(&format!("定位 path/lesson: {}/{}\n", fb.section_id, fb.lesson_id));
+        if !fb.location.is_empty() {
+            prompt.push_str(&format!("定位 location: {}\n", fb.location));
+        }
         if !fb.item_key.is_empty() {
             prompt.push_str(&format!("item_key: {}\n", fb.item_key));
         }
@@ -388,6 +394,332 @@ pub struct SshPreviewClient {
     pub config: SshPreviewConfig,
 }
 
+/// Spawn a child process with Windows `CREATE_NO_WINDOW`, optional stdin payload,
+/// and strict wall-clock timeout enforcement (kills child on timeout).
+pub fn run_process_with_timeout(
+    cmd: &mut Command,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    cmd.stdin(if stdin_bytes.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("无法启动子进程：{e}"))?;
+
+    let stdin_handle = if let Some(bytes) = stdin_bytes {
+        let owned = bytes.to_vec();
+        child.stdin.take().map(|mut stdin| {
+            std::thread::spawn(move || {
+                let _ = stdin.write_all(&owned);
+            })
+        })
+    } else {
+        None
+    };
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe.take() {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe.take() {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let effective_timeout = timeout.max(Duration::from_millis(50));
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if started.elapsed() >= effective_timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "进程执行超时（>{:.1}s）",
+                        effective_timeout.as_secs_f64()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("等待子进程响应失败：{e}"));
+            }
+        }
+    };
+
+    if let Some(h) = stdin_handle {
+        let _ = h.join();
+    }
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn extract_key_segment(key: &str, prefix: &str) -> Option<String> {
+    for part in key.split('/') {
+        if let Some(rest) = part.trim().strip_prefix(prefix) {
+            let clean = rest.trim();
+            if !clean.is_empty() {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_lesson_from_location(location: &str) -> Option<String> {
+    let trimmed = location.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed
+        .split('›')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() >= 2 {
+        Some(parts[1].to_string())
+    } else {
+        parts.first().map(|s| (*s).to_string())
+    }
+}
+
+/// Parse the JSON payload returned by Python's `course_preview.cli publish-course`.
+/// Prefers `"publications"` (which preserves `unchanged` and exact `url`) and falls back to `"entries"`.
+pub fn parse_course_publish_response(
+    resp: &Value,
+    fallback_course_id: &str,
+    public_base: &str,
+) -> SshCoursePublishResult {
+    let cid = resp
+        .get("course_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_course_id)
+        .to_string();
+    let url = resp
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("{}/c/{}", public_base.trim_end_matches('/'), cid));
+    let mut section_states = BTreeMap::new();
+    if let Some(entries) = resp
+        .get("publications")
+        .or_else(|| resp.get("entries"))
+        .and_then(Value::as_array)
+    {
+        for e in entries {
+            let sid = e
+                .get("section_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let pid = e
+                .get("preview_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if sid.is_empty() || pid.is_empty() {
+                continue;
+            }
+            let surl = e
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("{}/p/{}", public_base.trim_end_matches('/'), pid));
+            let rev = e
+                .get("current_revision")
+                .or_else(|| e.get("revision"))
+                .and_then(Value::as_u64)
+                .unwrap_or(1) as u32;
+            let hash = e
+                .get("current_hash")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            section_states.insert(
+                sid,
+                SshPublishResult {
+                    preview_id: pid,
+                    url: surl,
+                    revision: rev,
+                    content_hash: hash,
+                    unchanged: e.get("unchanged").and_then(Value::as_bool).unwrap_or(false),
+                },
+            );
+        }
+    }
+    SshCoursePublishResult {
+        course_id: cid,
+        url,
+        section_states,
+    }
+}
+
+/// Parse the JSON payload returned by Python's `course_preview.cli feedback`.
+/// Reads reviewer comment from `"message"` (Python preview server), `"comment"`, or `"body"`,
+/// extracts `location` cleanly, and populates `lesson_id` / `section_id` from `question.key` / `question.location`
+/// when explicit `lesson_id` is absent.
+pub fn parse_ssh_feedback_response(
+    resp: &Value,
+    fallback_section_id: &str,
+) -> Result<Vec<PreviewFeedbackItem>, String> {
+    let entries = resp
+        .get("feedback")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "预览服务没有返回反馈列表。".to_string())?;
+    let mut out = Vec::new();
+    for entry in entries {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let question = obj.get("question").and_then(Value::as_object);
+        let q_key = question
+            .and_then(|q| q.get("key"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let item_key = obj
+            .get("item_key")
+            .or_else(|| question.and_then(|q| q.get("item_key")))
+            .or_else(|| question.and_then(|q| q.get("key")))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let location = question
+            .and_then(|q| q.get("location"))
+            .and_then(Value::as_str)
+            .or_else(|| obj.get("location").and_then(Value::as_str))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let lesson_id = question
+            .and_then(|q| q.get("lesson_id"))
+            .and_then(Value::as_str)
+            .or_else(|| obj.get("lesson_id").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| extract_key_segment(&item_key, "lesson:"))
+            .or_else(|| extract_key_segment(q_key, "lesson:"))
+            .or_else(|| extract_lesson_from_location(&location))
+            .unwrap_or_default();
+        let section_id = question
+            .and_then(|q| q.get("section_id"))
+            .and_then(Value::as_str)
+            .or_else(|| obj.get("section_id").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| extract_key_segment(&item_key, "section:"))
+            .or_else(|| extract_key_segment(q_key, "section:"))
+            .unwrap_or_else(|| fallback_section_id.to_string());
+        let snapshot_prompt = question
+            .and_then(|q| q.get("prompt"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let snapshot_answer = question
+            .and_then(|q| q.get("answer"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let author = obj
+            .get("reviewer")
+            .or_else(|| obj.get("author"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("审校者")
+            .to_string();
+        let comment = obj
+            .get("message")
+            .or_else(|| obj.get("comment"))
+            .or_else(|| obj.get("body"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let category = obj
+            .get("category")
+            .and_then(Value::as_str)
+            .unwrap_or("other")
+            .to_string();
+        let revision = obj
+            .get("revision")
+            .and_then(Value::as_u64)
+            .map(|r| r as u32);
+        let item_index = obj
+            .get("item_index")
+            .and_then(Value::as_u64)
+            .map(|u| u as usize);
+        let created_at = obj
+            .get("created_at")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        out.push(PreviewFeedbackItem {
+            id,
+            section_id,
+            lesson_id,
+            item_index,
+            item_key,
+            location,
+            category,
+            author,
+            comment,
+            revision,
+            snapshot_prompt,
+            snapshot_answer,
+            created_at,
+            handled: false,
+        });
+    }
+    Ok(out)
+}
+
 impl SshPreviewClient {
     pub fn new(ssh_target: impl Into<String>) -> Self {
         let mut cfg = SshPreviewConfig::default();
@@ -440,46 +772,26 @@ impl SshPreviewClient {
     ) -> Result<Value, String> {
         let argv = self.build_command(action, arguments);
         let mut cmd = Command::new(&argv[0]);
-        cmd.args(&argv[1..])
-            .stdin(if payload.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        cmd.args(&argv[1..]);
 
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("无法连接课程预览服务器（启动 ssh 失败）：{e}"))?;
-
-        if let Some(body) = payload {
-            let bytes = serde_json::to_vec(body).map_err(|e| format!("序列化预览载荷失败: {e}"))?;
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin
-                    .write_all(&bytes)
-                    .map_err(|e| format!("写入 SSH 预览输入失败: {e}"))?;
-            }
-        }
-
-        let output = child
-            .wait_with_output()
-            .map_err(|e| format!("等待课程预览服务器响应失败：{e}"))?;
+        let bytes_opt = match payload {
+            Some(body) => Some(
+                serde_json::to_vec(body)
+                    .map_err(|e| format!("序列化预览载荷失败: {e}"))?,
+            ),
+            None => None,
+        };
+        let timeout = Duration::from_secs(self.config.timeout_secs.max(1));
+        let output = run_process_with_timeout(&mut cmd, bytes_opt.as_deref(), timeout)
+            .map_err(|e| format!("无法连接课程预览服务器：{e}"))?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
             let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
             let mut detail = if !stderr.is_empty() { stderr } else { stdout };
-            if detail.len() > 2000 {
-                let start = detail.len().saturating_sub(2000);
-                detail = detail[start..].to_string();
+            if detail.chars().count() > 2000 {
+                let chars: Vec<char> = detail.chars().collect();
+                detail = chars[chars.len() - 2000..].iter().collect();
             }
             return Err(if detail.is_empty() {
                 format!(
@@ -567,71 +879,11 @@ impl SshPreviewClient {
             .unwrap_or(course_id)
             .to_string();
         let resp = self.run_rpc("publish-course", &[], Some(&payload))?;
-        let url = resp
-            .get("url")
-            .and_then(Value::as_str)
-            .map(ToString::to_string)
-            .unwrap_or_else(|| {
-                format!(
-                    "{}/c/{}",
-                    self.config.public_base.trim_end_matches('/'),
-                    cid
-                )
-            });
-        let mut section_states = BTreeMap::new();
-        if let Some(entries) = resp.get("entries").and_then(Value::as_array) {
-            for e in entries {
-                let sid = e
-                    .get("section_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let pid = e
-                    .get("preview_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if sid.is_empty() || pid.is_empty() {
-                    continue;
-                }
-                let surl = e
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| {
-                        format!(
-                            "{}/p/{}",
-                            self.config.public_base.trim_end_matches('/'),
-                            pid
-                        )
-                    });
-                let rev = e
-                    .get("current_revision")
-                    .or_else(|| e.get("revision"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1) as u32;
-                let hash = e
-                    .get("current_hash")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                section_states.insert(
-                    sid,
-                    SshPublishResult {
-                        preview_id: pid,
-                        url: surl,
-                        revision: rev,
-                        content_hash: hash,
-                        unchanged: e.get("unchanged").and_then(Value::as_bool).unwrap_or(false),
-                    },
-                );
-            }
-        }
-        Ok(SshCoursePublishResult {
-            course_id: cid,
-            url,
-            section_states,
-        })
+        Ok(parse_course_publish_response(
+            &resp,
+            &cid,
+            &self.config.public_base,
+        ))
     }
 
     /// Pull reviewer feedback items for `preview_id` from the remote preview server.
@@ -641,98 +893,7 @@ impl SshPreviewClient {
         fallback_section_id: &str,
     ) -> Result<Vec<PreviewFeedbackItem>, String> {
         let resp = self.run_rpc("feedback", &["--preview-id", preview_id.trim()], None)?;
-        let entries = resp
-            .get("feedback")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "预览服务没有返回反馈列表。".to_string())?;
-        let mut out = Vec::new();
-        for entry in entries {
-            let Some(obj) = entry.as_object() else {
-                continue;
-            };
-            let id = obj
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if id.is_empty() {
-                continue;
-            }
-            let question = obj.get("question").and_then(Value::as_object);
-            let item_key = obj
-                .get("item_key")
-                .or_else(|| question.and_then(|q| q.get("item_key")))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let lesson_id = question
-                .and_then(|q| q.get("lesson_id"))
-                .and_then(Value::as_str)
-                .or_else(|| obj.get("lesson_id").and_then(Value::as_str))
-                .unwrap_or("")
-                .to_string();
-            let section_id = question
-                .and_then(|q| q.get("section_id"))
-                .and_then(Value::as_str)
-                .or_else(|| obj.get("section_id").and_then(Value::as_str))
-                .filter(|s| !s.is_empty())
-                .unwrap_or(fallback_section_id)
-                .to_string();
-            let snapshot_prompt = question
-                .and_then(|q| q.get("prompt"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let snapshot_answer = question
-                .and_then(|q| q.get("answer"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let author = obj
-                .get("reviewer")
-                .or_else(|| obj.get("author"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("审校者")
-                .to_string();
-            let comment = obj
-                .get("comment")
-                .or_else(|| obj.get("body"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let category = obj
-                .get("category")
-                .and_then(Value::as_str)
-                .unwrap_or("other")
-                .to_string();
-            let revision = obj
-                .get("revision")
-                .and_then(Value::as_u64)
-                .map(|r| r as u32);
-            let created_at = obj
-                .get("created_at")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            out.push(PreviewFeedbackItem {
-                id,
-                section_id,
-                lesson_id,
-                item_index: None,
-                item_key,
-                category,
-                author,
-                comment,
-                revision,
-                snapshot_prompt,
-                snapshot_answer,
-                created_at,
-                handled: false,
-            });
-        }
-        Ok(out)
+        parse_ssh_feedback_response(&resp, fallback_section_id)
     }
 }
 
@@ -897,7 +1058,50 @@ fn value_as_text(v: Option<&Value>) -> String {
     }
 }
 
-fn format_guide_block_html(block: &Value) -> String {
+#[allow(clippy::too_many_arguments)]
+fn format_fb_button(
+    sec_id: &str,
+    lesson_id: &str,
+    item_index: Option<usize>,
+    item_key: &str,
+    prompt_text: &str,
+    plain_answer: &str,
+    label: &str,
+    extra_class: &str,
+) -> String {
+    let js_sec = serde_json::to_string(sec_id).unwrap_or_else(|_| "\"\"".to_string());
+    let js_les = serde_json::to_string(lesson_id).unwrap_or_else(|_| "\"\"".to_string());
+    let js_key = serde_json::to_string(item_key).unwrap_or_else(|_| "\"\"".to_string());
+    let js_pr = serde_json::to_string(prompt_text).unwrap_or_else(|_| "\"\"".to_string());
+    let js_an = serde_json::to_string(plain_answer).unwrap_or_else(|_| "\"\"".to_string());
+    let idx_str = item_index.map(|i| i.to_string()).unwrap_or_default();
+    let cls = if extra_class.is_empty() {
+        "fb-btn".to_string()
+    } else {
+        format!("fb-btn {extra_class}")
+    };
+    format!(
+        " <button class=\"{cls}\" data-sec=\"{}\" data-lesson=\"{}\" data-idx=\"{idx_str}\" data-key=\"{}\" data-prompt=\"{}\" data-answer=\"{}\" onclick=\"openFeedbackFromBtn(this)\">{}</button>",
+        html_escape(&js_sec),
+        html_escape(&js_les),
+        html_escape(&js_key),
+        html_escape(&js_pr),
+        html_escape(&js_an),
+        html_escape(label),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_guide_block_html(
+    block: &Value,
+    sec_id: &str,
+    unit_id: &str,
+    lesson_id: &str,
+    page_id: &str,
+    page_title: &str,
+    block_idx: usize,
+    interactive_feedback: bool,
+) -> String {
     let rt = block
         .get("runtimeType")
         .or_else(|| block.get("type"))
@@ -909,6 +1113,56 @@ fn format_guide_block_html(block: &Value) -> String {
     } else {
         format!("<strong>{}</strong>", html_escape(title))
     };
+    let instruction = block
+        .get("instruction")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let instr_html = if instruction.is_empty() {
+        String::new()
+    } else {
+        format!("<p class='hint'>说明：{}</p>", html_escape(instruction))
+    };
+
+    let block_token = block
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("block-{block_idx}"));
+    let item_key =
+        format!("section:{sec_id}/unit:{unit_id}/lesson:{lesson_id}/pages:{page_id}/block:{block_token}");
+    let block_prompt = if !title.trim().is_empty() {
+        title.trim()
+    } else if !page_title.trim().is_empty() {
+        page_title.trim()
+    } else {
+        rt
+    };
+    let block_answer = if rt == "classification" {
+        block
+            .get("completionNote")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+    } else {
+        ""
+    };
+    let fb_btn = if interactive_feedback {
+        format_fb_button(
+            sec_id,
+            lesson_id,
+            None,
+            &item_key,
+            block_prompt,
+            block_answer,
+            "💬 批注",
+            "guide-fb-btn",
+        )
+    } else {
+        String::new()
+    };
 
     match rt {
         "text" => {
@@ -918,7 +1172,7 @@ fn format_guide_block_html(block: &Value) -> String {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             format!(
-                "<div class='block'><code>[导览说明]</code> {title_html}<p>{}</p></div>",
+                "<div class='block'><code>[导览说明]</code> {title_html}{fb_btn}{instr_html}<p>{}</p></div>",
                 html_escape(body)
             )
         }
@@ -943,7 +1197,7 @@ fn format_guide_block_html(block: &Value) -> String {
                 }
                 list.push_str("</ul>");
             }
-            format!("<div class='block'><code>[导览词卡]</code> {title_html}{list}</div>")
+            format!("<div class='block'><code>[导览词卡]</code> {title_html}{fb_btn}{instr_html}{list}</div>")
         }
         "classification" => {
             let mut cat_labels: HashMap<String, String> = HashMap::new();
@@ -996,7 +1250,7 @@ fn format_guide_block_html(block: &Value) -> String {
                 format!("<p class='hint'>完成说明：{}</p>", html_escape(note))
             };
             format!(
-                "<div class='block'><code>[导览分类]</code> {title_html}<div>{cat_html}</div>{cards_html}{note_html}</div>"
+                "<div class='block'><code>[导览分类]</code> {title_html}{fb_btn}{instr_html}<div>{cat_html}</div>{cards_html}{note_html}</div>"
             )
         }
         "suffixBuilder" => {
@@ -1029,7 +1283,7 @@ fn format_guide_block_html(block: &Value) -> String {
                 }
                 ex_html.push_str("</ul>");
             }
-            format!("<div class='block'><code>[导览词缀拼接]</code> {title_html}{ex_html}</div>")
+            format!("<div class='block'><code>[导览词缀拼接]</code> {title_html}{fb_btn}{instr_html}{ex_html}</div>")
         }
         "wordOrder" => {
             let mut toks = String::new();
@@ -1052,13 +1306,23 @@ fn format_guide_block_html(block: &Value) -> String {
                     ));
                 }
             }
+            let translation = block
+                .get("translation")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let trans_html = if translation.is_empty() {
+                String::new()
+            } else {
+                format!("<p class='hint'>译文：{}</p>", html_escape(translation))
+            };
             let note = block.get("note").and_then(Value::as_str).unwrap_or("");
             let note_html = if note.is_empty() {
                 String::new()
             } else {
                 format!("<p class='hint'>{}</p>", html_escape(note))
             };
-            format!("<div class='block'><code>[导览语序探索]</code> {title_html}<div>{toks}</div>{note_html}</div>")
+            format!("<div class='block'><code>[导览语序探索]</code> {title_html}{fb_btn}{instr_html}<div>{toks}</div>{trans_html}{note_html}</div>")
         }
         other => {
             let summary = block
@@ -1068,7 +1332,7 @@ fn format_guide_block_html(block: &Value) -> String {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             format!(
-                "<div class='block'><code>[{}]</code> {title_html} {}</div>",
+                "<div class='block'><code>[{}]</code> {title_html}{fb_btn}{instr_html} {}</div>",
                 html_escape(other),
                 html_escape(summary)
             )
@@ -1137,8 +1401,22 @@ fn format_interaction_html(
             .unwrap_or_default()
     };
 
-    // Extra visual elements (scrambled chips, fillBlank choices, media placeholders)
+    // Extra visual elements (context/example/hint/transcript, scrambled chips, fillBlank choices, media placeholders)
     let mut extra_html = String::new();
+    for (k, lbl) in [
+        ("context", "语境"),
+        ("example", "例句"),
+        ("hint", "提示"),
+        ("transcript", "原文"),
+    ] {
+        let v = value_as_text(it.get(k));
+        if !v.is_empty() && v != prompt_text {
+            extra_html.push_str(&format!(
+                "<div class='context'><strong>{lbl}：</strong>{}</div>",
+                html_escape(&v)
+            ));
+        }
+    }
     if rt == "reorderSentence" {
         if let Some(scrambled) = it.get("scrambled").and_then(Value::as_array) {
             let chips = scrambled
@@ -1167,16 +1445,26 @@ fn format_interaction_html(
     for (k, lbl) in [
         ("audioAsset", "音频"),
         ("audioAssets", "音频"),
+        ("frontAudioAssets", "正面音频"),
+        ("backAudioAssets", "背面音频"),
         ("imageAsset", "图片"),
         ("imageAssets", "图片"),
+        ("frontImageAssets", "正面图片"),
+        ("backImageAssets", "背面图片"),
+        ("mediaBasePath", "媒体目录"),
     ] {
         let v = value_as_text(it.get(k));
         if !v.is_empty() {
             extra_html.push_str(&format!(
-                "<div class='media-note'>[{lbl}占位: {}]</div>",
+                "<div class='media-note'>[{lbl}占位: {}（网页版不加载本地资源）]</div>",
                 html_escape(&v)
             ));
         }
+    }
+    if rt == "ankiHtmlCard" {
+        extra_html.push_str(
+            "<div class='media-note'>原卡 HTML/CSS/JS 不在粗预览中执行，仅显示转义文本。</div>",
+        );
     }
 
     // Resolve human-readable answer (HTML-escaped everywhere!)
@@ -1308,18 +1596,15 @@ fn format_interaction_html(
 
     let item_key = format!("section:{sec_id}/lesson:{lesson_id}/item:{idx}");
     let fb_btn = if interactive_feedback {
-        let js_sec = serde_json::to_string(sec_id).unwrap_or_else(|_| "\"\"".to_string());
-        let js_les = serde_json::to_string(lesson_id).unwrap_or_else(|_| "\"\"".to_string());
-        let js_key = serde_json::to_string(&item_key).unwrap_or_else(|_| "\"\"".to_string());
-        let js_pr = serde_json::to_string(&prompt_text).unwrap_or_else(|_| "\"\"".to_string());
-        let js_an = serde_json::to_string(&plain_answer).unwrap_or_else(|_| "\"\"".to_string());
-        format!(
-            " <button class='fb-btn' data-sec={} data-les={} data-idx='{idx}' data-key={} data-prompt={} data-answer={} onclick='openFeedbackFromBtn(this)'>💬 批注</button>",
-            html_escape(&js_sec),
-            html_escape(&js_les),
-            html_escape(&js_key),
-            html_escape(&js_pr),
-            html_escape(&js_an),
+        format_fb_button(
+            sec_id,
+            lesson_id,
+            Some(idx),
+            &item_key,
+            &prompt_text,
+            &plain_answer,
+            "💬 批注",
+            "",
         )
     } else {
         String::new()
@@ -1360,8 +1645,22 @@ pub fn render_section_preview_html_with_vocab(
         .collect();
 
     let mut body = String::new();
+    let sec_top_fb = if interactive_feedback {
+        format_fb_button(
+            &section.id,
+            "",
+            None,
+            &format!("section:{}", section.id),
+            &section.name,
+            "",
+            "💬 整章留言",
+            "section-fb-btn",
+        )
+    } else {
+        String::new()
+    };
     body.push_str(&format!(
-        "<h1>{} <small>({}, {})</small></h1>\n<p>{}</p>\n",
+        "<h1>{} <small>({}, {})</small>{sec_top_fb}</h1>\n<p>{}</p>\n",
         html_escape(&section.name),
         html_escape(&section.id),
         html_escape(language),
@@ -1389,6 +1688,13 @@ pub fn render_section_preview_html_with_vocab(
             // Canonical Guide pages + 5 GuideBlock types
             if let Some(pages) = l.content.get("pages").and_then(Value::as_array) {
                 for (pi, p) in pages.iter().enumerate() {
+                    let pid = p
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| format!("page-{}", pi + 1));
                     let pt = p.get("title").and_then(Value::as_str).unwrap_or("");
                     let pb = p
                         .get("intro")
@@ -1404,8 +1710,17 @@ pub fn render_section_preview_html_with_vocab(
                         body.push_str(&format!("<p>{}</p>", html_escape(pb)));
                     }
                     if let Some(blocks) = p.get("blocks").and_then(Value::as_array) {
-                        for b in blocks {
-                            body.push_str(&format_guide_block_html(b));
+                        for (bi, b) in blocks.iter().enumerate() {
+                            body.push_str(&format_guide_block_html(
+                                b,
+                                &section.id,
+                                &u.id,
+                                &l.id,
+                                &pid,
+                                pt,
+                                bi,
+                                interactive_feedback,
+                            ));
                         }
                     }
                     body.push_str("</div>");
@@ -1486,6 +1801,11 @@ pub fn render_section_preview_html_with_vocab(
                 }
                 if let Some(turns) = scene.get("turns").and_then(Value::as_array) {
                     body.push_str("<div class='passage'>");
+                    if let Some(title) = scene.get("title").and_then(Value::as_str) {
+                        if !title.trim().is_empty() {
+                            body.push_str(&format!("<h4>💬 {}</h4>", html_escape(title)));
+                        }
+                    }
                     if let Some(setting) = scene.get("setting").and_then(Value::as_str) {
                         if !setting.trim().is_empty() {
                             body.push_str(&format!(
@@ -1545,6 +1865,29 @@ pub fn render_section_preview_html_with_vocab(
         body.push_str("</section>");
     }
 
+    if interactive_feedback {
+        let js_sec = serde_json::to_string(&section.id).unwrap_or_else(|_| "\"\"".to_string());
+        let js_name = serde_json::to_string(&section.name).unwrap_or_else(|_| "\"\"".to_string());
+        body.push_str(&format!(
+            "<section class=\"section-feedback\" id=\"section-feedback-form\">\
+             <h3>💬 整章审校意见（给整节课程留言）</h3>\
+             <form data-sec=\"{}\" data-title=\"{}\" onsubmit=\"submitSectionFeedback(event, this)\">\
+             <div style=\"margin-bottom:6px;\"><label>反馈类型：<select id=\"sec-fb-category\">\
+             <option value=\"content\">内容问题 (content)</option>\
+             <option value=\"answer\">答案有误 (answer)</option>\
+             <option value=\"ambiguity\">表述歧义 (ambiguity)</option>\
+             <option value=\"difficulty\">难度不当 (difficulty)</option>\
+             <option value=\"other\" selected>其他建议 (other)</option>\
+             </select></label></div>\
+             <div style=\"margin-bottom:6px;\"><input id=\"sec-fb-author\" placeholder=\"审校人姓名（可选）\" style=\"width:100%;max-width:360px;padding:4px;box-sizing:border-box;\"/></div>\
+             <div style=\"margin-bottom:6px;\"><textarea id=\"sec-fb-comment\" rows=\"3\" required placeholder=\"请输入针对本章节的整体审校建议...\" style=\"width:100%;padding:6px;box-sizing:border-box;\"></textarea></div>\
+             <button type=\"submit\">提交整章意见</button>\
+             </form></section>",
+            html_escape(&js_sec),
+            html_escape(&js_name),
+        ));
+    }
+
     let fb_script = if interactive_feedback {
         r#"
 <div id="fb-box" style="position:fixed;bottom:16px;right:16px;background:#fff;border:1px solid #1F727E;border-radius:8px;padding:12px;box-shadow:0 4px 16px rgba(0,0,0,.15);display:none;width:340px;z-index:99;">
@@ -1565,15 +1908,18 @@ pub fn render_section_preview_html_with_vocab(
 <script>
 let curFb = {};
 function openFeedbackFromBtn(btn){
+  const idxRaw = btn.dataset.idx;
+  const itemIndex = (idxRaw !== undefined && idxRaw !== '' && !Number.isNaN(Number(idxRaw))) ? Number(idxRaw) : null;
   curFb = {
     section_id: JSON.parse(btn.dataset.sec),
-    lesson_id: JSON.parse(btn.dataset.les),
-    item_index: Number(btn.dataset.idx),
+    lesson_id: JSON.parse(btn.dataset.lesson || btn.dataset.les || '""'),
+    item_index: itemIndex,
     item_key: JSON.parse(btn.dataset.key),
     snapshot_prompt: JSON.parse(btn.dataset.prompt),
     snapshot_answer: JSON.parse(btn.dataset.answer),
   };
-  document.getElementById('fb-target').innerText = curFb.section_id + ' / ' + curFb.lesson_id + ' #' + (curFb.item_index+1);
+  const suffix = curFb.item_index !== null ? (' #' + (curFb.item_index+1)) : (curFb.item_key ? (' · ' + curFb.item_key) : '（整章意见）');
+  document.getElementById('fb-target').innerText = curFb.section_id + (curFb.lesson_id ? (' / ' + curFb.lesson_id) : '') + suffix;
   document.getElementById('fb-box').style.display = 'block';
 }
 async function submitFeedback(){
@@ -1588,6 +1934,27 @@ async function submitFeedback(){
   document.getElementById('fb-comment').value = '';
   document.getElementById('fb-box').style.display = 'none';
   alert('审校批注已提交！请在 Turna 编辑器「网页预览」窗口点击「刷新反馈」查看。');
+}
+async function submitSectionFeedback(ev, form){
+  ev.preventDefault();
+  const commentEl = document.getElementById('sec-fb-comment');
+  if(!commentEl.value.trim()) return;
+  const secId = JSON.parse(form.dataset.sec);
+  const secTitle = JSON.parse(form.dataset.title);
+  const payload = {
+    section_id: secId,
+    lesson_id: '',
+    item_index: null,
+    item_key: 'section:' + secId,
+    category: document.getElementById('sec-fb-category').value,
+    author: document.getElementById('sec-fb-author').value,
+    comment: commentEl.value,
+    snapshot_prompt: secTitle,
+    snapshot_answer: '',
+  };
+  await fetch('/api/feedback', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+  commentEl.value = '';
+  alert('整章审校意见已提交！请在 Turna 编辑器「网页预览」窗口点击「刷新反馈」查看。');
 }
 </script>"#
     } else {
@@ -1610,6 +1977,8 @@ async function submitFeedback(){
          .chip.opt{{border-style:dashed;opacity:0.85;}}\
          .chips{{margin:4px 0;}}\
          .media-note{{font-size:0.85em;color:#666;}}\
+         .context{{font-size:0.9em;color:#444;margin:3px 0;}}\
+         .section-feedback{{border:1px solid #bcd4d8;background:#f7fbfc;border-radius:8px;padding:1rem;margin-top:1.5rem;}}\
          .hint{{font-size:0.88em;color:#666;}}\
          .fb-btn{{margin-left:8px;font-size:12px;cursor:pointer;}}\
          .empty{{color:#888;font-style:italic;}}</style></head><body>{body}{fb_script}</body></html>",
@@ -1654,19 +2023,80 @@ pub fn export_course_preview_site(
     Ok(index_path)
 }
 
-/// Publish a local preview directory to a remote host via `scp -r`.
+/// Publish a local preview directory to a remote host via `scp -r` (default 60s timeout + Windows `CREATE_NO_WINDOW`).
 pub fn publish_preview_via_scp(local_dir: &Path, ssh_target: &str) -> Result<String, String> {
-    let output = Command::new("scp")
-        .arg("-r")
+    publish_preview_via_scp_with_timeout(
+        local_dir,
+        ssh_target,
+        SshPreviewConfig::default().timeout_secs,
+    )
+}
+
+/// Publish a local preview directory to a remote host via `scp -r` with explicit timeout enforcement
+/// and Windows `CREATE_NO_WINDOW`.
+pub fn publish_preview_via_scp_with_timeout(
+    local_dir: &Path,
+    ssh_target: &str,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    let mut cmd = Command::new("scp");
+    cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-r"])
         .arg(local_dir)
-        .arg(ssh_target)
-        .output()
+        .arg(ssh_target);
+    let output = run_process_with_timeout(&mut cmd, None, Duration::from_secs(timeout_secs.max(1)))
         .map_err(|e| format!("无法调用 scp: {e}"))?;
     if output.status.success() {
         Ok(format!("已发布至 {ssh_target}"))
     } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            format!("scp 退出码 {}", output.status.code().unwrap_or(-1))
+        } else {
+            stderr
+        })
     }
+}
+
+fn decode_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Percent-decode a single URL path segment (RFC 3986; `+` is kept literal).
+pub fn percent_decode_path_segment(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) =
+                (decode_hex_nibble(bytes[i + 1]), decode_hex_nibble(bytes[i + 2]))
+            {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn percent_encode_path_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1767,7 +2197,7 @@ pub async fn start_local_preview_server(
     for offset in 0..10u16 {
         let p = preferred_port.saturating_add(offset);
         if let Ok(l) = TcpListener::bind(("127.0.0.1", p)).await {
-            bound_port = p;
+            bound_port = l.local_addr().map(|a| a.port()).unwrap_or(p);
             listener = Some(l);
             break;
         }
@@ -1810,7 +2240,12 @@ pub async fn start_local_preview_server(
                                     let key = v.get("item_key").and_then(Value::as_str).unwrap_or("").to_string();
                                     let cat = v.get("category").and_then(Value::as_str).unwrap_or("other").to_string();
                                     let author = v.get("author").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let comment = v.get("comment").and_then(Value::as_str).unwrap_or("").to_string();
+                                    let comment = v
+                                        .get("comment")
+                                        .or_else(|| v.get("message"))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
                                     let sp = v.get("snapshot_prompt").and_then(Value::as_str).unwrap_or("").to_string();
                                     let sa = v.get("snapshot_answer").and_then(Value::as_str).unwrap_or("").to_string();
                                     let _ = append_preview_feedback_ext(&d, sec, les, idx, key, cat, author, comment, sp, sa);
@@ -1822,8 +2257,9 @@ pub async fn start_local_preview_server(
                             let items = load_preview_feedback(&d);
                             let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string());
                             ("200 OK", "application/json; charset=utf-8", json)
-                        } else if let Some(sec_id) = path.strip_prefix("/section/") {
-                            let sec_id = sec_id.trim_end_matches(".html");
+                        } else if let Some(raw_sec_id) = path.strip_prefix("/section/") {
+                            let decoded_sec_id = percent_decode_path_segment(raw_sec_id);
+                            let sec_id = decoded_sec_id.trim_end_matches(".html");
                             let guard = b.read().ok();
                             if let Some(bundle_ref) = guard.as_deref() {
                                 if let Some(sec) = bundle_ref.sections.iter().find(|s| s.id == sec_id) {
@@ -1851,7 +2287,7 @@ pub async fn start_local_preview_server(
                                     let badge = if sec.units.is_empty() { " <span style='color:#888'>[待施工]</span>" } else { "" };
                                     links.push_str(&format!(
                                         "<li><a href='/section/{}'>{}</a> <small>({})</small>{badge}</li>",
-                                        html_escape(&sec.id),
+                                        percent_encode_path_segment(&sec.id),
                                         html_escape(&sec.name),
                                         html_escape(&sec.id)
                                     ));
@@ -1873,7 +2309,13 @@ pub async fn start_local_preview_server(
                         };
 
                         let resp = format!(
-                            "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            "HTTP/1.1 {status}\r\n\
+                             Content-Type: {ctype}\r\n\
+                             Content-Length: {}\r\n\
+                             X-Content-Type-Options: nosniff\r\n\
+                             Referrer-Policy: no-referrer\r\n\
+                             Connection: close\r\n\r\n\
+                             {body}",
                             body.len()
                         );
                         let _ = stream.write_all(resp.as_bytes()).await;

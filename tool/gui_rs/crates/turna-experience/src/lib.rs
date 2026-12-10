@@ -9,37 +9,54 @@ pub mod skills;
 pub mod suggestions;
 
 pub use autopilot::{
-    normalize_bundle_in_place, preview_soft_autopilot, preview_soft_autopilot_items,
-    run_save_pipeline, run_soft_autopilot, AutopilotSummary, SavePipelineResult, SoftFixPreview,
+    build_post_save_hint, normalize_bundle_in_place, preview_soft_autopilot,
+    preview_soft_autopilot_items, run_save_pipeline, run_soft_autopilot, strip_wrapping_quotes,
+    AutopilotSummary, PostSaveHintSummary, SavePipelineResult, SoftFixPreview,
 };
 pub use context_bus::{
     BackgroundJobInfo, CircuitState, ContextBus, ContextEvent, DeferEntry, ExperienceMetrics,
-    FocusSnapshot, ResolvedFocus,
+    FocusSnapshot, PrecogCache, PrecogRefreshOutcome, ResolvedFocus, TimelineEntry,
 };
 pub use goal::{
-    build_goal_plan, run_goal_in_sandbox, run_goal_in_sandbox_async, GoalPlan, GoalSandboxPreview,
-    GoalStep, GoalStepKind, MAX_GOAL_STEPS,
+    apply_goal_subset, build_goal_plan, build_goal_plan_from_focus_actions,
+    build_goal_plan_with_mode, expand_goal_with_llm, parse_goal_expand_reply,
+    run_goal_in_sandbox, run_goal_in_sandbox_async, GoalPlan, GoalSandboxPreview, GoalStep,
+    GoalStepKind, GoalStepOutcome, GOAL_EXPAND_ALLOWED_ACTIONS, GOAL_LLM_MIN_CONFIDENCE,
+    MAX_GOAL_STEPS,
 };
 pub use intent::{
-    build_help_summary, compare_sections_summary, compare_sections_summary_args,
-    explain_validation_why, route_user_intent, route_user_intent_meta, IntentMeta, RoutedIntent,
-    SLASH_COMMANDS,
+    build_help_summary, classify_intent_llm, compare_sections_detailed, compare_sections_summary,
+    compare_sections_summary_args, explain_validation_why, explain_validation_why_structured,
+    parse_llm_intent_reply, route_action_id, route_user_intent, route_user_intent_meta,
+    IntentMeta, RoutedIntent, SectionCompareReport, SectionCompareSnapshot, WhyExplanation,
+    WhyItem, ALLOWED_LLM_ACTION_IDS, LLM_INTENT_MIN_CONFIDENCE, SLASH_COMMANDS,
 };
 pub use memory::{redact_memory_text, AuthorMemory, MemoryStore, ProjectMemory, SessionMemory};
 pub use patch::{
-    compute_bundle_fingerprint, compute_node_fingerprint, ConflictGuard, CoursePatch,
-    TransactionSnapshot,
+    compute_bundle_fingerprint, compute_node_fingerprint, field_diff_lines,
+    lesson_patches_from_section_diff, ConflictGuard, CoursePatch, TransactionSnapshot,
 };
 pub use policy::{
-    AuditEntry, AutoApplyToken, ExperienceFeatureFlags, ExperienceMode, PolicyConfig,
-    PolicyDecision, PolicyEngine, SET_B_HARD_DENY, SET_C_DANGEROUS_CONFIRM,
+    AuditEntry, AutoApplyToken, EffectiveExperienceFlags, ExperienceFeatureFlags, ExperienceMode,
+    PolicyConfig, PolicyDecision, PolicyEngine, SET_B_HARD_DENY, SET_C_DANGEROUS_CONFIRM,
+    SILENT_DRIVE_ALLOWLIST,
 };
 pub use skills::{
-    apply_outline_to_section, build_publish_brief, build_save_brief, clamp_transcript,
-    encode_rgba_to_png_data_url, is_tesseract_available, parse_outline_text, run_git_skill_summary,
-    run_ocr_skill, run_pos_skill, run_screenshot_skill, run_term_conflict_skill, run_voice_skill,
-    suggest_commit_message, OcrResult, OutlineDraftUnit, PosSuggestion, TermConflictProposal,
-    VoiceCaptureResult, VoiceStatus, TRANSCRIPT_MAX_CHARS,
+    ai_balance_lesson_skill, ai_batch_polish_resources, ai_batch_regenerate_lessons_skill,
+    ai_batch_regenerate_units_skill, ai_boost_distractors, ai_explain_git_diff,
+    ai_fill_listening_gaps_skill, ai_fill_listening_transcript_gap_skill,
+    ai_fill_resource_stubs_batch, ai_generate_commit_message, ai_generate_reading_passage_skill,
+    ai_generate_similar_item, ai_regenerate_lesson_skill, ai_regenerate_unit_skill,
+    ai_spiral_vocab_unit_skill, apply_outline_to_section, batch_set_lesson_template,
+    build_publish_brief, build_save_brief, build_stub_fill_patches, clamp_transcript,
+    convert_item_to_listening, encode_rgba_to_png_data_url, gather_git_diff,
+    is_tesseract_available, map_course_lang_to_tesseract, parse_batch_polish_patches,
+    parse_outline_text, parse_pos_align_llm_reply, run_git_skill_summary, run_ocr_on_pdf_or_image,
+    run_ocr_skill, run_pos_align_llm, run_pos_skill, run_screenshot_skill,
+    run_term_conflict_skill, run_voice_file_skill, run_voice_skill, select_resource_stubs,
+    suggest_commit_message, OcrResult, OutlineDraftUnit, PosIssueKind, PosSuggestion,
+    ResourceStubEntry, TermConflictProposal, VoiceCaptureResult, VoiceStatus,
+    TRANSCRIPT_MAX_CHARS,
 };
 pub use suggestions::{
     active_suggestion_id_set, compute_proactive_suggestions,
@@ -62,15 +79,15 @@ mod tests {
 
         store.bundle.vocab[0].term = "  「\u{200B}Merhaba\u{3000}  dünya」  ".to_string();
         store.bundle.vocab[0].pronunciation = Some("  “mer-ha-ba” ".to_string());
-        store.bundle.sections[0].units[0].lessons[0].prerequisite_lesson_ids = vec![
-            "l-a".to_string(),
-            "l-a".to_string(),
-        ];
+        store.bundle.sections[0].units[0].lessons[0].prerequisite_lesson_ids =
+            vec!["l-a".to_string(), "l-a".to_string()];
 
         let (prev_sum, prev_items) = preview_soft_autopilot_items(&store.bundle);
         assert!(prev_sum.total_changes() >= 3);
         assert!(prev_items.iter().any(|p| p.location.ends_with(".term")));
-        assert!(prev_items.iter().any(|p| p.location.ends_with(".pronunciation")));
+        assert!(prev_items
+            .iter()
+            .any(|p| p.location.ends_with(".pronunciation")));
 
         let summary = run_soft_autopilot(&mut store);
         assert_eq!(store.bundle.vocab[0].term, "Merhaba dünya");
@@ -130,10 +147,10 @@ mod tests {
         assert!(engine.consume_token(&tok));
         assert!(!engine.consume_token(&tok));
 
-        // Emergency demote drops immediately to Observer
+        // Emergency demote drops immediately to Copilot (matching presence_mode.py:39-79)
         let msg = engine.emergency_demote();
-        assert!(msg.contains("Observer"));
-        assert_eq!(engine.config.mode, ExperienceMode::Observer);
+        assert!(msg.contains("Copilot"));
+        assert_eq!(engine.config.mode, ExperienceMode::Copilot);
         assert!(!engine.recent_audit(10).is_empty());
     }
 

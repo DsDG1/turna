@@ -397,6 +397,33 @@ fn format_cgi_http_response(cgi_stdout: &[u8]) -> Vec<u8> {
     out
 }
 
+fn push_log(logs: &Arc<Mutex<Vec<String>>>, entry: String) {
+    if let Ok(mut lg) = logs.lock() {
+        let now = chrono::Local::now().format("%H:%M:%S");
+        lg.push(format!("[{now}] {entry}"));
+        while lg.len() > 100 {
+            lg.remove(0);
+        }
+    }
+}
+
+async fn write_and_close(stream: &mut TcpStream, bytes: &[u8]) {
+    let _ = stream.write_all(bytes).await;
+    let _ = stream.flush().await;
+    let _ = stream.shutdown().await;
+    // Drain any unread client bytes briefly so closing the socket on Windows
+    // does not emit a TCP RST that discards the response we just sent.
+    let mut drain = [0u8; 512];
+    let _ = tokio::time::timeout(Duration::from_millis(100), async {
+        while let Ok(n) = stream.read(&mut drain).await {
+            if n == 0 {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
 async fn handle_connection(
     mut stream: TcpStream,
     peer_addr: SocketAddr,
@@ -406,14 +433,13 @@ async fn handle_connection(
 ) {
     let ip = peer_addr.ip().to_string();
     if !cfg.allowed_ips.is_empty() && !cfg.allowed_ips.iter().any(|a| a.trim() == ip) {
-        let _ = stream
-            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden")
-            .await;
+        push_log(&logs, format!("{ip} 403 Forbidden - IP not allowed"));
+        write_and_close(
+            &mut stream,
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden",
+        )
+        .await;
         return;
-    }
-
-    if let Ok(mut g) = peers.lock() {
-        g.insert(ip.clone(), Instant::now());
     }
 
     let Some((header_str, body)) = read_full_http_request(&mut stream).await else {
@@ -432,19 +458,36 @@ async fn handle_connection(
 
     // Strict auth verification (Basic Base64 / Bearer / X-Turna-Token)
     if !verify_lan_auth_headers(&header_str, &cfg.access_token) {
-        let _ = stream
-            .write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"TurnaGit\"\r\nContent-Length: 12\r\nConnection: close\r\n\r\nUnauthorized")
-            .await;
+        push_log(
+            &logs,
+            format!("{ip} 401 Unauthorized - {method} {target}"),
+        );
+        write_and_close(
+            &mut stream,
+            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"TurnaGit\"\r\nContent-Length: 12\r\nConnection: close\r\n\r\nUnauthorized",
+        )
+        .await;
         return;
+    }
+
+    // Record active peer ONLY after authentication succeeds
+    if let Ok(mut g) = peers.lock() {
+        g.insert(ip.clone(), Instant::now());
     }
 
     // Read-only guard
     if cfg.read_only
         && (path_info.contains("git-receive-pack") || query_string.contains("git-receive-pack"))
     {
-        let _ = stream
-            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\nConnection: close\r\n\r\nRead-only server")
-            .await;
+        push_log(
+            &logs,
+            format!("{ip} 403 Forbidden - read-only push rejected ({method} {target})"),
+        );
+        write_and_close(
+            &mut stream,
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\nConnection: close\r\n\r\nRead-only server",
+        )
+        .await;
         return;
     }
 
@@ -466,6 +509,7 @@ async fn handle_connection(
     };
 
     let mut cmd = Command::new(git_bin);
+    cmd.kill_on_drop(true);
     if !cfg.read_only {
         cmd.args([
             "-c",
@@ -497,37 +541,76 @@ async fn handle_connection(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    if let Ok(mut child) = cmd.spawn() {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(&body).await;
-            drop(stdin);
-        }
-        let wait_res =
-            tokio::time::timeout(Duration::from_secs(CGI_TIMEOUT_SECS), child.wait_with_output())
-                .await;
-        match wait_res {
-            Ok(Ok(out)) => {
-                if let Ok(mut lg) = logs.lock() {
-                    lg.push(format!("{ip} {method} {target} -> {} bytes", out.stdout.len()));
-                    if lg.len() > 100 {
-                        lg.remove(0);
-                    }
-                }
-                let http_resp = format_cgi_http_response(&out.stdout);
-                let _ = stream.write_all(&http_resp).await;
-                return;
+    match cmd.spawn() {
+        Ok(mut child) => {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(&body).await;
+                drop(stdin);
             }
-            Err(_) => {
-                let _ = stream
-                    .write_all(b"HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 23\r\nConnection: close\r\n\r\ngit http-backend timeout")
+            let wait_res =
+                tokio::time::timeout(Duration::from_secs(CGI_TIMEOUT_SECS), child.wait_with_output())
                     .await;
-                return;
+            match wait_res {
+                Ok(Ok(out)) => {
+                    let stderr_raw = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    if !stderr_raw.is_empty() || !out.status.success() {
+                        let snippet: String = stderr_raw.chars().take(240).collect();
+                        let safe_err =
+                            crate::credentials::redact_secrets(&snippet, &[&cfg.access_token]);
+                        push_log(
+                            &logs,
+                            format!(
+                                "{ip} {method} {target} -> git http-backend stderr (exit {:?}): {safe_err}",
+                                out.status.code()
+                            ),
+                        );
+                    } else {
+                        push_log(
+                            &logs,
+                            format!("{ip} {method} {target} -> {} bytes", out.stdout.len()),
+                        );
+                    }
+                    let http_resp = format_cgi_http_response(&out.stdout);
+                    write_and_close(&mut stream, &http_resp).await;
+                    return;
+                }
+                Err(_) => {
+                    push_log(
+                        &logs,
+                        format!(
+                            "{ip} 504 Gateway Timeout - git http-backend timeout ({method} {target})"
+                        ),
+                    );
+                    write_and_close(
+                        &mut stream,
+                        b"HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 23\r\nConnection: close\r\n\r\ngit http-backend timeout",
+                    )
+                    .await;
+                    return;
+                }
+                Ok(Err(e)) => {
+                    push_log(
+                        &logs,
+                        format!(
+                            "{ip} 500 Internal Server Error - git http-backend wait failed ({method} {target}): {e}"
+                        ),
+                    );
+                }
             }
-            Ok(Err(_)) => {}
+        }
+        Err(e) => {
+            push_log(
+                &logs,
+                format!(
+                    "{ip} 500 Internal Server Error - git http-backend spawn failed ({method} {target}): {e}"
+                ),
+            );
         }
     }
 
-    let _ = stream
-        .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\nConnection: close\r\n\r\ngit http-backend fail")
-        .await;
+    write_and_close(
+        &mut stream,
+        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\nConnection: close\r\n\r\ngit http-backend fail",
+    )
+    .await;
 }
