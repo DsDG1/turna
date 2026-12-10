@@ -636,3 +636,36 @@ fn memos_sorted_chronologically_and_build_memo_threads_supports_arbitrary_depth(
     let total_nodes: usize = forest.iter().map(|n| n.flatten().len()).sum();
     assert_eq!(total_nodes, entries.len());
 }
+
+#[test]
+fn lan_http_returns_400_on_truncated_chunked_stream() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = LanShareConfig {
+            repo_dir: tmp.path().to_path_buf(),
+            bind_addr: "127.0.0.1".to_string(),
+            port: 0,
+            access_token: String::new(),
+            read_only: true,
+            allowed_ips: vec!["127.0.0.1".to_string()],
+            git_bin: "git".to_string(),
+        };
+        let mut handle = start_lan_share(cfg).await.unwrap();
+        let mut stream = tokio::net::TcpStream::connect(handle.bound_addr)
+            .await
+            .unwrap();
+        stream
+            .write_all(
+                b"POST /course.git/git-upload-pack HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello",
+            )
+            .await
+            .unwrap();
+        stream.shutdown().await.unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "resp={resp}");
+        handle.stop();
+    });
+}

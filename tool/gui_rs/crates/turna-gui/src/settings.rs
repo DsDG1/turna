@@ -160,7 +160,7 @@ impl Default for AppSettings {
             git_timeout_secs: 120,
             git_assets_repo_root: String::new(),
             git_default_lan_port: 8765,
-            git_lan_bind_address: "0.0.0.0".to_string(),
+            git_lan_bind_address: "127.0.0.1".to_string(),
             git_lan_token: String::new(),
             git_ssh_key_path: String::new(),
             tts_model: "speech-2.8-hd".to_string(),

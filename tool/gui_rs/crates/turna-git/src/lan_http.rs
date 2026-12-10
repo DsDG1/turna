@@ -247,24 +247,31 @@ pub fn verify_lan_auth_headers(header_str: &str, expected: &str) -> bool {
 }
 
 /// Read full HTTP request headers and body (supporting both `Content-Length` and `Transfer-Encoding: chunked`).
-async fn read_full_http_request(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+enum HttpRequestRead {
+    Complete(String, Vec<u8>),
+    BadRequest(&'static str),
+    Closed,
+}
+
+/// Read full HTTP request headers and body (supporting both `Content-Length` and `Transfer-Encoding: chunked`).
+async fn read_full_http_request(stream: &mut TcpStream) -> HttpRequestRead {
     const MAX_BODY_BYTES: usize = 64 * 1024 * 1024; // 64 MiB packfile limit
     let mut raw = Vec::with_capacity(8192);
     let mut chunk = [0u8; 8192];
     let header_end = loop {
-        let n = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut chunk))
-            .await
-            .ok()?
-            .ok()?;
+        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut chunk)).await
+        else {
+            return HttpRequestRead::Closed;
+        };
         if n == 0 {
-            return None;
+            return HttpRequestRead::Closed;
         }
         raw.extend_from_slice(&chunk[..n]);
         if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos;
         }
         if raw.len() > 128 * 1024 {
-            return None;
+            return HttpRequestRead::BadRequest("Request headers too large");
         }
     };
 
@@ -295,38 +302,42 @@ async fn read_full_http_request(stream: &mut TcpStream) -> Option<(String, Vec<u
     if is_chunked {
         loop {
             if let Some(decoded) = try_decode_chunked(&body_buf) {
-                return Some((header_str, decoded));
+                return HttpRequestRead::Complete(header_str, decoded);
             }
             if body_buf.len() >= MAX_BODY_BYTES {
-                return None;
+                return HttpRequestRead::BadRequest("Chunked body too large");
             }
-            let n = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut chunk))
-                .await
-                .ok()?
-                .ok()?;
+            let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_secs(30), stream.read(&mut chunk)).await
+            else {
+                return HttpRequestRead::Closed;
+            };
             if n == 0 {
                 break;
             }
             body_buf.extend_from_slice(&chunk[..n]);
         }
-        let decoded = try_decode_chunked(&body_buf).unwrap_or(body_buf);
-        Some((header_str, decoded))
+        match try_decode_chunked(&body_buf) {
+            Some(decoded) => HttpRequestRead::Complete(header_str, decoded),
+            None => HttpRequestRead::BadRequest("Truncated or invalid chunked transfer encoding"),
+        }
     } else if let Some(expected) = content_length {
         let target = expected.min(MAX_BODY_BYTES);
         while body_buf.len() < target {
-            let n = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut chunk))
-                .await
-                .ok()?
-                .ok()?;
+            let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_secs(30), stream.read(&mut chunk)).await
+            else {
+                return HttpRequestRead::Closed;
+            };
             if n == 0 {
                 break;
             }
             body_buf.extend_from_slice(&chunk[..n]);
         }
         body_buf.truncate(target);
-        Some((header_str, body_buf))
+        HttpRequestRead::Complete(header_str, body_buf)
     } else {
-        Some((header_str, body_buf))
+        HttpRequestRead::Complete(header_str, body_buf)
     }
 }
 
@@ -442,8 +453,18 @@ async fn handle_connection(
         return;
     }
 
-    let Some((header_str, body)) = read_full_http_request(&mut stream).await else {
-        return;
+    let (header_str, body) = match read_full_http_request(&mut stream).await {
+        HttpRequestRead::Complete(h, b) => (h, b),
+        HttpRequestRead::BadRequest(msg) => {
+            push_log(&logs, format!("{ip} 400 Bad Request - {msg}"));
+            write_and_close(
+                &mut stream,
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Request",
+            )
+            .await;
+            return;
+        }
+        HttpRequestRead::Closed => return,
     };
 
     let mut lines = header_str.lines();

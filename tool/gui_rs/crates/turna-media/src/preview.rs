@@ -20,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use turna_course_core::{
-    iter_lesson_interactions, write_json_atomic, CourseBundle, InteractionType, Section, VocabEntry,
+    write_json_atomic, CourseBundle, InteractionType, Lesson, Section, VocabEntry,
 };
 
 const MAX_HTTP_REQUEST_BYTES: usize = 1024 * 1024;
@@ -1340,12 +1340,128 @@ fn format_guide_block_html(
     }
 }
 
+fn collect_lesson_interactions_with_keys<'a>(
+    sec_id: &str,
+    unit_id: &str,
+    lesson: &'a Lesson,
+) -> Vec<(&'a Value, String)> {
+    let mut out = Vec::new();
+    let lesson_id = lesson.id.as_str();
+    let item_token = |it: &Value, idx: usize| -> String {
+        it.get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("item-{idx}"))
+    };
+    let obj_token = |obj: &Value, fallback_prefix: &str, idx: usize| -> String {
+        obj.get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("{fallback_prefix}-{idx}"))
+    };
+
+    if let Some(subs) = lesson.content.get("subLessons").and_then(Value::as_array) {
+        for (sli, sl) in subs.iter().enumerate() {
+            let sl_tok = obj_token(sl, "sub", sli);
+            if let Some(items) = sl.get("items").and_then(Value::as_array) {
+                for (ii, it) in items.iter().enumerate() {
+                    let it_tok = item_token(it, ii);
+                    out.push((
+                        it,
+                        format!(
+                            "section:{sec_id}/unit:{unit_id}/lesson:{lesson_id}/subLessons:{sl_tok}/item:{it_tok}"
+                        ),
+                    ));
+                }
+            }
+            if let Some(stages) = sl.get("stages").and_then(Value::as_array) {
+                for (sti, st) in stages.iter().enumerate() {
+                    let st_tok = obj_token(st, "st", sti);
+                    if let Some(items) = st.get("items").and_then(Value::as_array) {
+                        for (ii, it) in items.iter().enumerate() {
+                            let it_tok = item_token(it, ii);
+                            out.push((
+                                it,
+                                format!(
+                                    "section:{sec_id}/unit:{unit_id}/lesson:{lesson_id}/subLessons:{sl_tok}/stages:{st_tok}/item:{it_tok}"
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(stages) = lesson.content.get("stages").and_then(Value::as_array) {
+        for (sti, st) in stages.iter().enumerate() {
+            let st_tok = obj_token(st, "st", sti);
+            if let Some(items) = st.get("items").and_then(Value::as_array) {
+                for (ii, it) in items.iter().enumerate() {
+                    let it_tok = item_token(it, ii);
+                    out.push((
+                        it,
+                        format!(
+                            "section:{sec_id}/unit:{unit_id}/lesson:{lesson_id}/stages:{st_tok}/item:{it_tok}"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(phases) = lesson
+        .content
+        .get("listeningPhases")
+        .and_then(Value::as_array)
+    {
+        for (pi, ph) in phases.iter().enumerate() {
+            let ph_tok = obj_token(ph, "phase", pi);
+            if let Some(items) = ph.get("items").and_then(Value::as_array) {
+                for (ii, it) in items.iter().enumerate() {
+                    let it_tok = item_token(it, ii);
+                    out.push((
+                        it,
+                        format!(
+                            "section:{sec_id}/unit:{unit_id}/lesson:{lesson_id}/listeningPhases:{ph_tok}/item:{it_tok}"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(items) = lesson.content.get("items").and_then(Value::as_array) {
+        for (ii, it) in items.iter().enumerate() {
+            let it_tok = item_token(it, ii);
+            out.push((
+                it,
+                format!("section:{sec_id}/unit:{unit_id}/lesson:{lesson_id}/items/item:{it_tok}"),
+            ));
+        }
+    }
+    if let Some(qs) = lesson.content.get("questions").and_then(Value::as_array) {
+        for (ii, it) in qs.iter().enumerate() {
+            let it_tok = item_token(it, ii);
+            out.push((
+                it,
+                format!(
+                    "section:{sec_id}/unit:{unit_id}/lesson:{lesson_id}/questions/item:{it_tok}"
+                ),
+            ));
+        }
+    }
+    out
+}
+
 fn format_interaction_html(
     it: &Value,
     vocab_map: &HashMap<&str, (&str, &str)>,
     sec_id: &str,
     lesson_id: &str,
     idx: usize,
+    item_key: &str,
     interactive_feedback: bool,
 ) -> String {
     let rt = it.get("runtimeType").and_then(Value::as_str).unwrap_or("item");
@@ -1594,13 +1710,12 @@ fn format_interaction_html(
         )
     };
 
-    let item_key = format!("section:{sec_id}/lesson:{lesson_id}/item:{idx}");
     let fb_btn = if interactive_feedback {
         format_fb_button(
             sec_id,
             lesson_id,
             Some(idx),
-            &item_key,
+            item_key,
             &prompt_text,
             &plain_answer,
             "💬 批注",
@@ -1843,18 +1958,19 @@ pub fn render_section_preview_html_with_vocab(
                 }
             }
 
-            let items = iter_lesson_interactions(l);
+            let items = collect_lesson_interactions_with_keys(&section.id, &u.id, l);
             if items.is_empty() && !l.content.contains_key("pages") {
                 body.push_str("<p class='empty'>（空课时）</p>");
             } else if !items.is_empty() {
                 body.push_str("<ol>");
-                for (idx, it) in items.iter().enumerate() {
+                for (idx, (it, item_key)) in items.iter().enumerate() {
                     body.push_str(&format_interaction_html(
                         it,
                         &vocab_map,
                         &section.id,
                         &l.id,
                         idx,
+                        item_key,
                         interactive_feedback,
                     ));
                 }
@@ -2248,8 +2364,22 @@ pub async fn start_local_preview_server(
                                         .to_string();
                                     let sp = v.get("snapshot_prompt").and_then(Value::as_str).unwrap_or("").to_string();
                                     let sa = v.get("snapshot_answer").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let _ = append_preview_feedback_ext(&d, sec, les, idx, key, cat, author, comment, sp, sa);
-                                    ("200 OK", "application/json; charset=utf-8", "{\"ok\":true}".to_string())
+                                    if comment.trim().is_empty() {
+                                        (
+                                            "400 Bad Request",
+                                            "application/json; charset=utf-8",
+                                            "{\"ok\":false,\"error\":\"comment is empty\"}".to_string(),
+                                        )
+                                    } else {
+                                        match append_preview_feedback_ext(&d, sec, les, idx, key, cat, author, comment, sp, sa) {
+                                            Ok(_) => ("200 OK", "application/json; charset=utf-8", "{\"ok\":true}".to_string()),
+                                            Err(e) => (
+                                                "500 Internal Server Error",
+                                                "application/json; charset=utf-8",
+                                                serde_json::json!({"ok": false, "error": e}).to_string(),
+                                            ),
+                                        }
+                                    }
                                 }
                                 Err(_) => ("400 Bad Request", "application/json", "{\"ok\":false}".to_string()),
                             }

@@ -524,12 +524,29 @@ fn derive_clone_target(clone_root: &str, url: &str) -> String {
     };
     let tail = url
         .trim()
-        .trim_end_matches('/')
-        .rsplit('/')
+        .trim_end_matches(&['/', '\\'][..])
+        .rsplit(&['/', '\\', ':'][..])
         .next()
         .unwrap_or("course-repo")
         .trim_end_matches(".git");
-    let clean = if tail.is_empty() { "course-repo" } else { tail };
+    let sanitized: String = tail
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+                || c.is_control()
+            {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim_matches(|c: char| c == ' ' || c == '.');
+    let clean = if trimmed.is_empty() {
+        "course-repo"
+    } else {
+        trimmed
+    };
     base.join(clean).display().to_string()
 }
 
@@ -1911,5 +1928,24 @@ fn show_confirm_modal(
         });
     if close {
         state.pending_confirm = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::derive_clone_target;
+
+    #[test]
+    fn derive_clone_target_sanitizes_windows_illegal_chars_and_colons() {
+        let p = derive_clone_target(r"C:\repos", "git@github.com:org/host:my?repo*.git/");
+        assert!(
+            p.ends_with("my-repo-"),
+            "expected sanitized leaf dir ending in my-repo-, got: {p}"
+        );
+        let p2 = derive_clone_target(r"C:\repos", "https://example.com/turna-tr.git");
+        assert!(
+            p2.ends_with("turna-tr"),
+            "expected sanitized leaf dir ending in turna-tr, got: {p2}"
+        );
     }
 }

@@ -163,7 +163,7 @@ fn run_git_command(
         let escaped = cfg.ssh_key_path.trim().replace('"', "\\\"");
         cmd.env(
             "GIT_SSH_COMMAND",
-            format!("ssh -i \"{escaped}\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"),
+            format!("ssh -i \"{escaped}\" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"),
         );
     }
 

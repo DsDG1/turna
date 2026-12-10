@@ -12,7 +12,30 @@ use crate::theme::{BRAND_TEAL, WARN_AMBER};
 
 static ACTIVE_PLAYER: Mutex<Option<Child>> = Mutex::new(None);
 static ACTIVE_PATH: Mutex<Option<String>> = Mutex::new(None);
-static LAST_PLAY_ERROR: Mutex<Option<String>> = Mutex::new(None);
+static LAST_PLAY_ERROR: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// Build a properly escaped `file://` URI from a local OS path so `#`, `?`, `%`, and spaces
+/// are percent-encoded instead of being misinterpreted as URI fragments or query strings.
+pub fn path_to_file_uri_encoded(raw: &str) -> String {
+    let slash_path = raw.replace('\\', "/");
+    let mut encoded = String::with_capacity(slash_path.len() + 16);
+    for ch in slash_path.chars() {
+        match ch {
+            '%' => encoded.push_str("%25"),
+            '#' => encoded.push_str("%23"),
+            '?' => encoded.push_str("%3F"),
+            ' ' => encoded.push_str("%20"),
+            _ => encoded.push(ch),
+        }
+    }
+    if let Some(unc) = encoded.strip_prefix("//") {
+        format!("file://{unc}")
+    } else if encoded.starts_with('/') {
+        format!("file://{encoded}")
+    } else {
+        format!("file:///{encoded}")
+    }
+}
 
 /// Strip Windows `\\?\` / `\\?\UNC\` verbatim path prefix so `.NET [Uri]::new(...)`
 /// and `file:///` image loaders accept the path cleanly.
@@ -46,36 +69,39 @@ pub fn stop_audio() {
 
 /// Play a local audio file (MP3/WAV/M4A/OGG) in a managed background process.
 pub fn play_audio_file(path: &Path) -> Result<(), String> {
+    let abs_str = normalize_os_path_str(path);
     if !path.is_file() {
         let msg = format!("音频文件不存在：{}", path.display());
         if let Ok(mut err) = LAST_PLAY_ERROR.lock() {
-            *err = Some(msg.clone());
+            *err = Some((abs_str, msg.clone()));
         }
         return Err(msg);
     }
     stop_audio();
     if let Ok(mut err) = LAST_PLAY_ERROR.lock() {
-        *err = None;
+        if err.as_ref().is_some_and(|(k, _)| k == &abs_str) {
+            *err = None;
+        }
     }
-
-    let abs_str = normalize_os_path_str(path);
 
     #[cfg(target_os = "windows")]
     let child = {
-        let escaped = abs_str.replace('\'', "''");
+        let uri_escaped = path_to_file_uri_encoded(&abs_str).replace('\'', "''");
         // Use WPF MediaPlayer (supports MP3/WAV/M4A/WMA natively on Windows without extra deps).
-        // Guard against corrupt/unopenable files via MediaFailed flag + 180s wall-clock timeout.
+        // Handle MediaFailed, MediaEnded, positive duration check, and a bounded wall-clock timeout.
         let ps_script = format!(
             "Add-Type -AssemblyName presentationCore; \
              $failed = $false; \
+             $ended = $false; \
              $p = New-Object System.Windows.Media.MediaPlayer; \
              $p.Add_MediaFailed({{ $script:failed = $true }}); \
-             $p.Open([Uri]::new('{escaped}')); \
+             $p.Add_MediaEnded({{ $script:ended = $true }}); \
+             $p.Open([Uri]::new('{uri_escaped}')); \
              $p.Play(); \
              $sw = [System.Diagnostics.Stopwatch]::StartNew(); \
              Start-Sleep -Milliseconds 300; \
-             while (-not $failed -and $sw.Elapsed.TotalSeconds -lt 180) {{ \
-               if ($p.NaturalDuration.HasTimeSpan -and $p.Position -ge $p.NaturalDuration.TimeSpan) {{ break }}; \
+             while (-not $failed -and -not $ended -and $sw.Elapsed.TotalSeconds -lt 180) {{ \
+               if ($p.NaturalDuration.HasTimeSpan -and $p.NaturalDuration.TimeSpan.TotalSeconds -gt 0 -and $p.Position -ge $p.NaturalDuration.TimeSpan) {{ break }}; \
                if (-not $p.NaturalDuration.HasTimeSpan -and $sw.Elapsed.TotalSeconds -gt 8) {{ break }}; \
                Start-Sleep -Milliseconds 120; \
              }}; \
@@ -227,15 +253,19 @@ pub fn show_audio_preview_bar_for_lang(
                 } else {
                     if ui.small_button("▶ 试听").clicked() {
                         if let Err(e) = play_audio_file(abs) {
+                            let key = normalize_os_path_str(abs);
                             if let Ok(mut guard) = LAST_PLAY_ERROR.lock() {
-                                *guard = Some(e);
+                                *guard = Some((key, e));
                             }
                         }
                     }
                     ui.weak(format!("🔊 {trimmed}"));
+                    let key = normalize_os_path_str(abs);
                     if let Ok(err) = LAST_PLAY_ERROR.lock() {
-                        if let Some(ref e) = *err {
-                            ui.colored_label(WARN_AMBER, RichText::new(e).small());
+                        if let Some((err_key, e)) = err.as_ref() {
+                            if err_key == &key {
+                                ui.colored_label(WARN_AMBER, RichText::new(e).small());
+                            }
                         }
                     }
                 }
@@ -267,12 +297,7 @@ pub fn show_image_preview_for_lang(
     }
     if let Some(abs) = resolve_course_asset_for_lang(course_dir, language, trimmed) {
         if abs.is_file() {
-            let norm = normalize_os_path_str(&abs).replace('\\', "/");
-            let uri = if norm.starts_with('/') {
-                format!("file://{norm}")
-            } else {
-                format!("file:///{norm}")
-            };
+            let uri = path_to_file_uri_encoded(&normalize_os_path_str(&abs));
             ui.add(
                 egui::Image::new(uri)
                     .max_size(max_size)
@@ -284,5 +309,22 @@ pub fn show_image_preview_for_lang(
                 RichText::new(format!("⚠ 图片文件不存在：{trimmed}")).small(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_to_file_uri_encoded;
+
+    #[test]
+    fn file_uri_encodes_hash_question_percent_and_spaces() {
+        assert_eq!(
+            path_to_file_uri_encoded(r"C:\courses\unit #1\100% test?.mp3"),
+            "file:///C:/courses/unit%20%231/100%25%20test%3F.mp3"
+        );
+        assert_eq!(
+            path_to_file_uri_encoded(r"\\nas\share\a#b.wav"),
+            "file://nas/share/a%23b.wav"
+        );
     }
 }

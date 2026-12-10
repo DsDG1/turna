@@ -2012,15 +2012,38 @@ pub fn render_delivery_report_md(
     diff: &ContentDiffSummary,
     media: &MediaGateReport,
 ) -> String {
+    render_delivery_report_md_with_meta(language, None, None, diff, media)
+}
+
+/// Render a full 6-scope Markdown finalization & delivery report including course version
+/// and validation error/warning summary when provided.
+pub fn render_delivery_report_md_with_meta(
+    language: &str,
+    course_version: Option<u32>,
+    validation_summary: Option<(usize, usize)>,
+    diff: &ContentDiffSummary,
+    media: &MediaGateReport,
+) -> String {
     let ts = Local::now().format("%Y-%m-%d %H:%M:%S");
     let gate_str = if media.passed() {
         "✅ 通过（可定稿 / 交给 App）"
     } else {
         "❌ 阻断（存在缺失或未审校媒体）"
     };
+    let version_line = course_version
+        .map(|v| format!("- 课程清单版本：v{v}\n"))
+        .unwrap_or_default();
+    let val_line = validation_summary
+        .map(|(errs, warns)| {
+            let icon = if errs == 0 { "✅" } else { "❌" };
+            format!("- 课程结构校验：{icon} {errs} 个错误 / {warns} 条警告\n")
+        })
+        .unwrap_or_default();
     let mut md = format!(
         "# Turna 课程定稿检查报告 ({language})\n\n\
          - 生成时间：{ts}\n\
+         {version_line}\
+         {val_line}\
          - 媒体硬门状态：**{gate_str}**\n\
          - 引用媒体：图片 {} 个，音频 {} 个\n\n\
          ## 1. 全域同 ID 内容 Diff（6 个域）\n\n\

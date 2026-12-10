@@ -16,7 +16,7 @@ use turna_course_core::{
 };
 use turna_media::{
     audit_delivery_media_gate, compute_content_diff, deliver_builtin_course,
-    deliver_turnapack_with_options, finalize_course_delivery, render_delivery_report_md,
+    deliver_turnapack_with_options, finalize_course_delivery, render_delivery_report_md_with_meta,
     ContentDiffSummary, FinalizeDeliveryOptions, MediaGateReport, TurnapackOptions,
 };
 
@@ -234,8 +234,10 @@ pub fn show_delivery_dialog(
                     action = DeliveryDialogAction::OpenManifestEditor;
                 }
                 if ui.button("📄 导出 Markdown 报告").clicked() {
-                    let md = render_delivery_report_md(
+                    let md = render_delivery_report_md_with_meta(
                         &store.bundle.index.language,
+                        Some(store.bundle.index.version),
+                        Some((state.validation_errors, state.validation_warnings)),
                         &state.diff,
                         &state.media_report,
                     );

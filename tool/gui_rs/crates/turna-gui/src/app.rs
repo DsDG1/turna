@@ -241,6 +241,7 @@ impl TurnaEditorApp {
     }
 
     fn open_course_dir_immediate(&mut self, dir: &Path) {
+        crate::media_player::stop_audio();
         if self.use_cli_validator && self.cli_validator.is_none() {
             self.cli_validator = CourseCliValidator::discover(Some(dir));
         }
@@ -440,12 +441,7 @@ impl TurnaEditorApp {
             }
             PaletteAction::OpenCoursePlan => self.course_plan_state.open = true,
             PaletteAction::OpenDeliveryCheck => {
-                if self.store.is_loaded() {
-                    self.delivery_dialog.teacher_mode = self.workspace.is_open(Pane::Teacher);
-                    self.delivery_dialog.publish_brief = build_publish_brief(&self.store);
-                    self.delivery_dialog.run_check(&self.store);
-                    self.delivery_dialog.open = true;
-                }
+                self.open_delivery_dialog();
             }
             PaletteAction::OpenAudioGenerator => {
                 if self.store.is_loaded() {
@@ -950,8 +946,7 @@ impl eframe::App for TurnaEditorApp {
                                 )
                                 .clicked()
                             {
-                                self.delivery_dialog.run_check(&self.store);
-                                self.delivery_dialog.open = true;
+                                self.open_delivery_dialog();
                                 ui.close_menu();
                             }
                             if ui
@@ -1383,6 +1378,19 @@ impl eframe::App for TurnaEditorApp {
                 self.manifest_dialog.open_and_load(&self.store);
             }
         }
+        if self.delivery_dialog.pending_reload_course {
+            self.delivery_dialog.pending_reload_course = false;
+            if let Some(dir) = self.store.course_dir.clone() {
+                let keep_open = self.delivery_dialog.open;
+                let saved_msg = self.delivery_dialog.status_msg.clone();
+                self.open_course_dir_immediate(&dir);
+                if keep_open {
+                    self.delivery_dialog.open = true;
+                    self.delivery_dialog.status_msg = saved_msg;
+                    self.delivery_dialog.run_check(&self.store);
+                }
+            }
+        }
         if show_manifest_dialog(ctx, &mut self.manifest_dialog, &self.store) {
             self.delivery_dialog.refresh_async(&self.store);
         }
@@ -1572,12 +1580,27 @@ impl eframe::App for TurnaEditorApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::media_player::stop_audio();
         self.settings.save();
         self.workspace.save();
     }
 }
 
 impl TurnaEditorApp {
+    fn open_delivery_dialog(&mut self) {
+        if !self.store.is_loaded() {
+            return;
+        }
+        self.delivery_dialog.teacher_mode = self.workspace.is_open(Pane::Teacher);
+        self.delivery_dialog.publish_brief =
+            if self.copilot_state.policy.config.flags.auto_publish_brief {
+                build_publish_brief(&self.store)
+            } else {
+                String::new()
+            };
+        self.delivery_dialog.run_check(&self.store);
+        self.delivery_dialog.open = true;
+    }
     fn apply_pending_action(&mut self, ctx: &Context, act: PendingDirtyAction) {
         match act {
             PendingDirtyAction::OpenDir(dir) => self.open_course_dir_immediate(&dir),
@@ -1758,10 +1781,7 @@ impl TurnaEditorApp {
             RoutedIntent::OpenTeacher => self.workspace.focus_or_open(Pane::Teacher),
             RoutedIntent::OpenCoursePlan => self.course_plan_state.open = true,
             RoutedIntent::OpenDelivery => {
-                if self.store.is_loaded() {
-                    self.delivery_dialog.run_check(&self.store);
-                    self.delivery_dialog.open = true;
-                }
+                self.open_delivery_dialog();
             }
             RoutedIntent::OpenResources => self.workspace.focus_or_open(Pane::Resources),
             RoutedIntent::OpenResourcesSubtab(sub) => {

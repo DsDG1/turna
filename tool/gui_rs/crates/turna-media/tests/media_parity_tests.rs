@@ -521,10 +521,13 @@ fn preview_html_quotes_data_attrs_and_renders_full_document_parity() {
     // 1. Verify data-* attributes on .fb-btn are double-quoted and round-trip spaces/quotes through JSON.parse
     let marker = "data-prompt=\"";
     let start = html.find(marker).expect("data-prompt must be double-quoted") + marker.len();
-    // Skip past the first section-fb-btn to check the guide/item buttons too
+    // Skip past the section/guide buttons to check the container-scoped interaction item button
+    let uid = &bundle.sections[0].units[0].id;
+    let lid = &bundle.sections[0].units[0].lessons[0].id;
+    let item_marker = format!("section:section1/unit:{uid}/lesson:{lid}/stages:");
     let item_btn_pos = html
-        .find("section:section1/lesson:")
-        .expect("interaction item key must be present");
+        .find(&item_marker)
+        .expect("container-scoped interaction item key must be present");
     let item_slice = &html[item_btn_pos..];
     let p_start = item_slice.find(marker).expect("item data-prompt must be double-quoted") + marker.len();
     let p_end = item_slice[p_start..].find('"').expect("closing quote for data-prompt");
@@ -818,4 +821,74 @@ fn tts_presets_normalization_disable_and_custom_assets_root() {
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].output_path, p_bare);
     assert!(tasks[0].exists_on_disk);
+}
+
+#[test]
+fn preview_container_scoped_item_key_http_errors_and_delivery_report_meta() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bundle = init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
+    let sec = &bundle.sections[0];
+    let html = render_section_preview_html_ext(sec, &bundle.index.language, true);
+    let uid = &sec.units[0].id;
+    let lid = &sec.units[0].lessons[0].id;
+    assert!(
+        html.contains(&format!("section:{}/unit:{uid}/lesson:{lid}/", sec.id)),
+        "expected container-scoped item_key in rendered preview html"
+    );
+
+    let diff = compute_content_diff(&bundle, &bundle);
+    let gate = audit_delivery_media_gate(&bundle, tmp.path());
+    let md = render_delivery_report_md_with_meta(
+        &bundle.index.language,
+        Some(7),
+        Some((1, 2)),
+        &diff,
+        &gate,
+    );
+    assert!(md.contains("v7"));
+    assert!(md.contains("1 个错误 / 2 条警告"));
+
+    // Preview HTTP POST /api/feedback returns 400 on empty comment and 500 on write error.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut handle = start_local_preview_server(bundle.clone(), tmp.path().to_path_buf(), 0)
+            .await
+            .unwrap();
+        let addr = handle
+            .url
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_string();
+
+        // 1. Empty comment -> 400 Bad Request
+        let mut s1 = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        let body1 = r#"{"section_id":"s1","lesson_id":"l1","comment":"   "}"#;
+        let req1 = format!(
+            "POST /api/feedback HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n{body1}",
+            body1.len()
+        );
+        s1.write_all(req1.as_bytes()).await.unwrap();
+        let mut resp1 = String::new();
+        s1.read_to_string(&mut resp1).await.unwrap();
+        assert!(resp1.starts_with("HTTP/1.1 400 Bad Request"), "resp1={resp1}");
+
+        // 2. Write failure (feedback JSON path is a directory) -> 500 Internal Server Error
+        std::fs::create_dir_all(tmp.path().join(".preview_feedback.json")).unwrap();
+        let mut s2 = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        let body2 = r#"{"section_id":"s1","lesson_id":"l1","comment":"valid feedback"}"#;
+        let req2 = format!(
+            "POST /api/feedback HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n{body2}",
+            body2.len()
+        );
+        s2.write_all(req2.as_bytes()).await.unwrap();
+        let mut resp2 = String::new();
+        s2.read_to_string(&mut resp2).await.unwrap();
+        assert!(
+            resp2.starts_with("HTTP/1.1 500 Internal Server Error"),
+            "resp2={resp2}"
+        );
+
+        handle.stop();
+    });
 }
