@@ -342,17 +342,20 @@ pub fn is_sentence_level_item(item: &Value) -> bool {
     }
 }
 
+fn first_non_empty_str<'a>(item: &'a Value, keys: &[&str]) -> &'a str {
+    keys.iter()
+        .filter_map(|k| item.get(*k).and_then(Value::as_str))
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
+}
+
 fn item_signature(item: &Value) -> String {
     let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
-    let stem = item
-        .get("prompt")
-        .or_else(|| item.get("sentence"))
-        .or_else(|| item.get("source"))
-        .or_else(|| item.get("statement"))
-        .or_else(|| item.get("targetText"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
+    let stem = first_non_empty_str(
+        item,
+        &["prompt", "sentence", "source", "statement", "targetText"],
+    );
     let ans = if is_choice_type(rt) {
         let opts = item.get("options").and_then(Value::as_array);
         let ci = item.get("correctIndex").and_then(Value::as_i64);
@@ -386,13 +389,22 @@ fn item_signature(item: &Value) -> String {
             })
             .unwrap_or_default()
     } else {
-        item.get("answer")
-            .or_else(|| item.get("expected"))
-            .or_else(|| item.get("expectedAnswer"))
-            .map(|v| match v {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
+        ["answer", "expected", "expectedAnswer"]
+            .iter()
+            .filter_map(|k| item.get(*k))
+            .filter_map(|v| match v {
+                Value::Null => None,
+                Value::String(s) => {
+                    let t = s.trim();
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(t.to_string())
+                    }
+                }
+                other => Some(other.to_string()),
             })
+            .next()
             .unwrap_or_default()
     };
     format!("{rt}\x1f{stem}\x1f{ans}")

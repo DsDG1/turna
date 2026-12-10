@@ -245,6 +245,7 @@ impl TemplateType {
         match self {
             TemplateType::Guide => {
                 map.insert("pages".to_string(), json!([]));
+                map.insert("linkedGrammarPointIds".to_string(), json!([]));
             }
             TemplateType::Intro | TemplateType::Practice | TemplateType::Review => {
                 map.insert("subLessons".to_string(), json!([]));
@@ -252,17 +253,21 @@ impl TemplateType {
             }
             TemplateType::Listening => {
                 map.insert("listeningPhases".to_string(), json!([]));
+                map.insert("linkedGrammarPointIds".to_string(), json!([]));
             }
             TemplateType::Dialogue => {
                 map.insert("dialogueScene".to_string(), empty_dialogue_scene());
                 map.insert("stages".to_string(), json!([]));
+                map.insert("linkedGrammarPointIds".to_string(), json!([]));
             }
             TemplateType::Reading => {
                 map.insert("readingPassage".to_string(), empty_reading_passage());
                 map.insert("stages".to_string(), json!([]));
+                map.insert("linkedGrammarPointIds".to_string(), json!([]));
             }
             TemplateType::Mastery | TemplateType::Legacy => {
                 map.insert("stages".to_string(), json!([]));
+                map.insert("linkedGrammarPointIds".to_string(), json!([]));
             }
         }
         map
@@ -523,12 +528,7 @@ pub fn switch_template(lesson: &mut Lesson, new_template: TemplateType) {
     ];
     for (k, v) in &lesson.content {
         if !STRUCTURAL_KEYS.contains(&k.as_str()) && !content.contains_key(k) {
-            if k == "reviewPolicy"
-                && !matches!(
-                    new_template,
-                    TemplateType::Review | TemplateType::Mastery | TemplateType::Legacy
-                )
-            {
+            if k == "reviewPolicy" && new_template != TemplateType::Review {
                 continue;
             }
             content.insert(k.clone(), v.clone());
@@ -587,20 +587,24 @@ pub fn normalize_item(item: &mut Value) {
             .get("options")
             .and_then(Value::as_array)
             .map(|a| a.len())
-            .unwrap_or(0)
-            .max(1);
-        let min_s = obj
-            .get("minSelections")
-            .and_then(Value::as_u64)
-            .unwrap_or(1)
-            .clamp(1, opt_len as u64);
-        let max_s = obj
-            .get("maxSelections")
-            .and_then(Value::as_u64)
-            .unwrap_or(opt_len as u64)
-            .clamp(min_s, opt_len as u64);
-        obj.insert("minSelections".to_string(), json!(min_s));
-        obj.insert("maxSelections".to_string(), json!(max_s));
+            .unwrap_or(0);
+        if opt_len == 0 {
+            obj.insert("minSelections".to_string(), json!(0));
+            obj.insert("maxSelections".to_string(), json!(0));
+        } else {
+            let min_s = obj
+                .get("minSelections")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .clamp(1, opt_len as u64);
+            let max_s = obj
+                .get("maxSelections")
+                .and_then(Value::as_u64)
+                .unwrap_or(opt_len as u64)
+                .clamp(min_s, opt_len as u64);
+            obj.insert("minSelections".to_string(), json!(min_s));
+            obj.insert("maxSelections".to_string(), json!(max_s));
+        }
     }
 }
 

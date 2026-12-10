@@ -603,12 +603,17 @@ fn diff_lesson_pair(
     diff_sections(&wrap(before), &wrap(after))
 }
 
-/// Replace the Nth interaction item across a lesson's containers (`stages`, `subLessons`, `listeningPhases`, `questions`).
+/// Replace the Nth interaction item across a lesson's containers matching `iter_lesson_interactions` order:
+/// `subLessons` -> `stages` -> `listeningPhases` -> `items` -> `questions`.
 fn replace_lesson_item_at(lesson: &mut Lesson, target_idx: usize, new_item: Value) -> bool {
     let mut cursor = 0usize;
-    if let Some(stages) = lesson.content.get_mut("stages").and_then(Value::as_array_mut) {
-        for st in stages {
-            if let Some(items) = st.get_mut("items").and_then(Value::as_array_mut) {
+    if let Some(subs) = lesson
+        .content
+        .get_mut("subLessons")
+        .and_then(Value::as_array_mut)
+    {
+        for sub in subs {
+            if let Some(items) = sub.get_mut("items").and_then(Value::as_array_mut) {
                 for it in items.iter_mut() {
                     if cursor == target_idx {
                         *it = new_item;
@@ -617,14 +622,6 @@ fn replace_lesson_item_at(lesson: &mut Lesson, target_idx: usize, new_item: Valu
                     cursor += 1;
                 }
             }
-        }
-    }
-    if let Some(subs) = lesson
-        .content
-        .get_mut("subLessons")
-        .and_then(Value::as_array_mut)
-    {
-        for sub in subs {
             if let Some(stages) = sub.get_mut("stages").and_then(Value::as_array_mut) {
                 for st in stages {
                     if let Some(items) = st.get_mut("items").and_then(Value::as_array_mut) {
@@ -636,6 +633,19 @@ fn replace_lesson_item_at(lesson: &mut Lesson, target_idx: usize, new_item: Valu
                             cursor += 1;
                         }
                     }
+                }
+            }
+        }
+    }
+    if let Some(stages) = lesson.content.get_mut("stages").and_then(Value::as_array_mut) {
+        for st in stages {
+            if let Some(items) = st.get_mut("items").and_then(Value::as_array_mut) {
+                for it in items.iter_mut() {
+                    if cursor == target_idx {
+                        *it = new_item;
+                        return true;
+                    }
+                    cursor += 1;
                 }
             }
         }
@@ -655,6 +665,15 @@ fn replace_lesson_item_at(lesson: &mut Lesson, target_idx: usize, new_item: Valu
                     cursor += 1;
                 }
             }
+        }
+    }
+    if let Some(items) = lesson.content.get_mut("items").and_then(Value::as_array_mut) {
+        for it in items.iter_mut() {
+            if cursor == target_idx {
+                *it = new_item;
+                return true;
+            }
+            cursor += 1;
         }
     }
     if let Some(qs) = lesson

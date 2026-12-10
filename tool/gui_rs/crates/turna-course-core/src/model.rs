@@ -400,6 +400,15 @@ impl Lesson {
                 }
             }
         }
+        for top_key in ["items", "questions"] {
+            if let Some(items) = self.content.get(top_key).and_then(Value::as_array) {
+                for item in items {
+                    if let Some(rt) = item.get("runtimeType").and_then(Value::as_str) {
+                        out.push(rt.to_string());
+                    }
+                }
+            }
+        }
         out
     }
 
@@ -424,10 +433,15 @@ impl Unit {
         if let Some(name) = custom_name {
             cloned.name = name;
         }
+        cloned.prerequisite_unit_ids = Some(Vec::new());
         cloned.lessons = self
             .lessons
             .iter()
-            .map(|l| l.clone_with_fresh_ids(None))
+            .map(|l| {
+                let mut cl = l.clone_with_fresh_ids(None);
+                cl.prerequisite_lesson_ids.clear();
+                cl
+            })
             .collect();
         cloned
     }

@@ -70,10 +70,12 @@ pub struct AnkiCollection {
 /// Mirrors `anki_import.py:_strip_html`.
 pub fn strip_html(html: &str) -> String {
     let br_re = Regex::new(r"(?i)<br\s*/?>").expect("valid regex");
+    let sound_re = Regex::new(r"\[sound:[^\]]+\]").expect("valid regex");
     let tag_re = Regex::new(r"<[^>]+>").expect("valid regex");
     let step1 = br_re.replace_all(html, "\n");
-    let step2 = tag_re.replace_all(&step1, "");
-    step2
+    let step2 = sound_re.replace_all(&step1, "");
+    let step3 = tag_re.replace_all(&step2, "");
+    step3
         .replace("&nbsp;", " ")
         .replace("&amp;", "&")
         .replace("&lt;", "<")
@@ -82,6 +84,43 @@ pub fn strip_html(html: &str) -> String {
         .replace("&#39;", "'")
         .trim()
         .to_string()
+}
+
+fn extract_anki_media_refs(
+    fields: &[String],
+    known_media: &std::collections::HashSet<&str>,
+) -> (Vec<String>, Vec<String>) {
+    let sound_re = Regex::new(r"\[sound:([^\]]+)\]").expect("valid regex");
+    let img_re = Regex::new(r#"(?i)<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))"#)
+        .expect("valid regex");
+    let mut audio_assets = Vec::new();
+    let mut image_assets = Vec::new();
+    for field in fields {
+        for cap in sound_re.captures_iter(field) {
+            if let Some(m) = cap.get(1) {
+                let name = m.as_str().trim();
+                if !name.is_empty()
+                    && (known_media.is_empty() || known_media.contains(name))
+                    && !audio_assets.iter().any(|a| a == name)
+                {
+                    audio_assets.push(name.to_string());
+                }
+            }
+        }
+        for cap in img_re.captures_iter(field) {
+            let matched = cap.get(1).or(cap.get(2)).or(cap.get(3));
+            if let Some(m) = matched {
+                let name = m.as_str().trim();
+                if !name.is_empty()
+                    && (known_media.is_empty() || known_media.contains(name))
+                    && !image_assets.iter().any(|img| img == name)
+                {
+                    image_assets.push(name.to_string());
+                }
+            }
+        }
+    }
+    (audio_assets, image_assets)
 }
 
 fn short_deck_name(name: &str) -> String {
@@ -291,6 +330,7 @@ fn build_anki_unit(
     import_id: &str,
     cards: &[&AnkiCard],
     notes_by_id: &HashMap<i64, &AnkiNote>,
+    known_media: &std::collections::HashSet<&str>,
     cards_per_lesson: usize,
 ) -> Option<Unit> {
     let chunk_size = cards_per_lesson.max(1);
@@ -307,9 +347,10 @@ fn build_anki_unit(
             }
             let front = strip_html(&note.fields[0]);
             let back = strip_html(&note.fields[1]);
-            if front.is_empty() && back.is_empty() {
+            if front.is_empty() || back.is_empty() {
                 continue;
             }
+            let (audio_assets, image_assets) = extract_anki_media_refs(&note.fields, known_media);
             let interaction_id = format!("anki-{import_id}-n{}-c{}", note.id, card.ord);
             stages.push(json!({
                 "id": format!("{lesson_id}-s{i}"),
@@ -319,8 +360,8 @@ fn build_anki_unit(
                     "id": interaction_id,
                     "front": front,
                     "back": back,
-                    "audioAssets": [],
-                    "imageAssets": [],
+                    "audioAssets": audio_assets,
+                    "imageAssets": image_assets,
                     "sourceNoteId": note.id.to_string(),
                 }]
             }));
@@ -361,6 +402,8 @@ pub fn convert_apkg_to_sections(
 ) -> Vec<Section> {
     let notes_by_id: HashMap<i64, &AnkiNote> =
         collection.notes.iter().map(|n| (n.id, n)).collect();
+    let known_media: std::collections::HashSet<&str> =
+        collection.media.values().map(String::as_str).collect();
     let mut cards_by_deck: HashMap<i64, Vec<&AnkiCard>> = HashMap::new();
     for card in &collection.cards {
         cards_by_deck.entry(card.did).or_default().push(card);
@@ -396,6 +439,7 @@ pub fn convert_apkg_to_sections(
                         import_id,
                         cc,
                         &notes_by_id,
+                        &known_media,
                         cards_per_lesson,
                     ) {
                         units.push(u);
@@ -410,6 +454,7 @@ pub fn convert_apkg_to_sections(
                 import_id,
                 dc,
                 &notes_by_id,
+                &known_media,
                 cards_per_lesson,
             ) {
                 units.push(u);

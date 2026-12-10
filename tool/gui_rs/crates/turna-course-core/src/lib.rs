@@ -64,8 +64,9 @@ pub use pedagogy::{
     phase_two_prompt_block, template_gradient_block, LevelRule, PedagogyFinding,
 };
 pub use presets::{
-    apply_preset_to_lesson, apply_preset_to_lesson_with_vocab, build_preset_lesson,
-    build_preset_lesson_with_vocab, default_content_for_template, LessonPresetInfo, LESSON_PRESETS,
+    apply_preset_to_lesson, apply_preset_to_lesson_with_vocab, build_intro_lesson,
+    build_practice_lesson, build_preset_lesson, build_preset_lesson_with_vocab,
+    build_review_lesson, default_content_for_template, LessonPresetInfo, LESSON_PRESETS,
 };
 pub use scaffold::{init_new_course, NewCourseConfig};
 pub use schema::{

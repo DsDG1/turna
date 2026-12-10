@@ -40,9 +40,23 @@ impl ValidationResult {
     }
 }
 
+use crate::model::CourseBundle;
+
 pub trait CourseValidator: Send + Sync {
     fn validate(&self, course_dir: &Path) -> ValidationResult;
     fn lint(&self, course_dir: &Path) -> Vec<Problem>;
+    /// Optional direct in-memory bundle validation without reading stale disk state.
+    fn validate_bundle_in_memory(&self, _bundle: &CourseBundle) -> Option<ValidationResult> {
+        None
+    }
+    /// Optional direct in-memory bundle linting with optional disk dir for media checks.
+    fn lint_bundle_in_memory(
+        &self,
+        _bundle: &CourseBundle,
+        _course_dir: Option<&Path>,
+    ) -> Option<Vec<Problem>> {
+        None
+    }
 }
 
 /// Invokes `tool/course_cli.py` via Python subprocess.

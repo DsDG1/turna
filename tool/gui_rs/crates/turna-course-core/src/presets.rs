@@ -626,3 +626,184 @@ pub fn apply_preset_to_lesson_with_vocab(
 pub fn default_content_for_template(template: TemplateType) -> Map<String, Value> {
     template.default_content()
 }
+
+/// Dynamically construct an `intro` lesson introducing up to `word_ids` across sub-lessons.
+pub fn build_intro_lesson(word_ids: &[&str], custom_name: Option<&str>) -> Lesson {
+    let lid = CourseBundle::next_short_id("l");
+    let mut sub_lessons = Vec::new();
+    let fallbacks = ["Merhaba", "Teşekkürler", "Kahve"];
+    if word_ids.is_empty() {
+        sub_lessons.push(json!({
+            "id": CourseBundle::next_short_id("sl"),
+            "name": "新词引入",
+            "stages": [{
+                "id": CourseBundle::next_short_id("st"),
+                "name": "词义识别",
+                "items": [{
+                    "id": CourseBundle::next_short_id("mc"),
+                    "runtimeType": "multipleChoice",
+                    "prompt": "“Merhaba”的意思是？",
+                    "options": ["你好", "谢谢", "再见"],
+                    "correctIndex": 0
+                }]
+            }]
+        }));
+    } else {
+        for (i, wid) in word_ids.iter().enumerate() {
+            let term = fallbacks[i % fallbacks.len()];
+            sub_lessons.push(json!({
+                "id": CourseBundle::next_short_id("sl"),
+                "name": format!("词汇引入 {}", i + 1),
+                "stages": [{
+                    "id": CourseBundle::next_short_id("st"),
+                    "name": "词义展示与巩固",
+                    "items": [
+                        {
+                            "id": CourseBundle::next_short_id("sw"),
+                            "runtimeType": "showWord",
+                            "wordId": *wid,
+                            "term": term,
+                            "translation": "词汇释义"
+                        },
+                        {
+                            "id": CourseBundle::next_short_id("mc"),
+                            "runtimeType": "multipleChoice",
+                            "wordId": *wid,
+                            "prompt": format!("选择 `{term}` 的正确含义："),
+                            "options": ["正确释义", "干扰项 A", "干扰项 B"],
+                            "correctIndex": (i % 3)
+                        }
+                    ]
+                }]
+            }));
+        }
+    }
+    Lesson {
+        id: lid,
+        name: custom_name.unwrap_or("动态导入新词课").to_string(),
+        description: "基于目标词表动态生成的新词引入课时。".to_string(),
+        lesson_type: Some("normal".to_string()),
+        template: Some("intro".to_string()),
+        prerequisite_lesson_ids: Vec::new(),
+        content: json_map(json!({
+            "subLessons": sub_lessons,
+            "linkedGrammarPointIds": []
+        })),
+        extra: BTreeMap::new(),
+    }
+}
+
+/// Dynamically construct a `practice` lesson reinforcing `word_ids`.
+pub fn build_practice_lesson(word_ids: &[&str], custom_name: Option<&str>) -> Lesson {
+    let lid = CourseBundle::next_short_id("l");
+    let first_wid = word_ids.first().copied();
+    let mut mcq = json!({
+        "id": CourseBundle::next_short_id("mc"),
+        "runtimeType": "multipleChoice",
+        "prompt": "进店打招呼应说哪句？",
+        "options": ["Merhaba", "Teşekkürler", "Hoşça kal"],
+        "correctIndex": 0
+    });
+    let mut fb = json!({
+        "id": CourseBundle::next_short_id("fb"),
+        "runtimeType": "fillBlank",
+        "sentence": "Merhaba, bir kahve ___.",
+        "answer": "lütfen",
+        "hint": "请",
+        "choices": ["lütfen", "hayır", "evet"]
+    });
+    if let Some(wid) = first_wid {
+        mcq.as_object_mut()
+            .unwrap()
+            .insert("wordId".to_string(), json!(wid));
+        fb.as_object_mut()
+            .unwrap()
+            .insert("wordId".to_string(), json!(wid));
+    }
+    Lesson {
+        id: lid,
+        name: custom_name.unwrap_or("动态综合练习").to_string(),
+        description: "基于目标词表动态生成的混合练习课时。".to_string(),
+        lesson_type: Some("normal".to_string()),
+        template: Some("practice".to_string()),
+        prerequisite_lesson_ids: Vec::new(),
+        content: json_map(json!({
+            "subLessons": [{
+                "id": CourseBundle::next_short_id("sl"),
+                "name": "综合练习",
+                "stages": [{
+                    "id": CourseBundle::next_short_id("st"),
+                    "name": "选择与填空",
+                    "items": [
+                        mcq,
+                        fb,
+                        {
+                            "id": CourseBundle::next_short_id("ts"),
+                            "runtimeType": "translateSentence",
+                            "source": "谢谢",
+                            "expected": "Teşekkürler",
+                            "hints": []
+                        }
+                    ]
+                }]
+            }],
+            "linkedGrammarPointIds": []
+        })),
+        extra: BTreeMap::new(),
+    }
+}
+
+/// Dynamically construct a `review` lesson with `reviewPolicy` and flat `stages`.
+pub fn build_review_lesson(
+    word_ids: &[&str],
+    min_items: usize,
+    max_items: usize,
+    custom_name: Option<&str>,
+) -> Lesson {
+    let lid = CourseBundle::next_short_id("l");
+    let mut items = vec![
+        json!({
+            "id": CourseBundle::next_short_id("mc"),
+            "runtimeType": "multipleChoice",
+            "prompt": "向对方道谢时常用哪句表达？",
+            "options": ["Merhaba", "Teşekkürler", "Lütfen"],
+            "correctIndex": 1
+        }),
+        json!({
+            "id": CourseBundle::next_short_id("ts"),
+            "runtimeType": "translateSentence",
+            "source": "你好",
+            "expected": "Merhaba",
+            "hints": []
+        }),
+    ];
+    if let Some(&wid) = word_ids.first() {
+        items[0]
+            .as_object_mut()
+            .unwrap()
+            .insert("wordId".to_string(), json!(wid));
+    }
+    let max_v = max_items.min(items.len()).max(1);
+    let min_v = min_items.clamp(1, max_v);
+    Lesson {
+        id: lid,
+        name: custom_name.unwrap_or("动态单元复习").to_string(),
+        description: "包含 reviewPolicy 的动态复习课时。".to_string(),
+        lesson_type: Some("review".to_string()),
+        template: Some("review".to_string()),
+        prerequisite_lesson_ids: Vec::new(),
+        content: json_map(json!({
+            "stages": [{
+                "id": CourseBundle::next_short_id("st"),
+                "name": "回忆抽测",
+                "items": items
+            }],
+            "reviewPolicy": {
+                "minItems": min_v,
+                "maxItems": max_v
+            },
+            "linkedGrammarPointIds": []
+        })),
+        extra: BTreeMap::new(),
+    }
+}

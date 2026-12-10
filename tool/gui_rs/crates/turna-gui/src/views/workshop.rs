@@ -2661,6 +2661,11 @@ fn show_import_stage(
             );
             cols[1].radio_value(
                 &mut state.import_strategy,
+                ImportStrategy::SkipExisting,
+                "跳过已存在 Section（若同 ID 已存在则忽略）",
+            );
+            cols[1].radio_value(
+                &mut state.import_strategy,
                 ImportStrategy::MergeSkipExisting,
                 "并入同 ID Section（跳过已有 Unit/Lesson）",
             );
@@ -2760,7 +2765,7 @@ fn show_import_stage(
                     let merge_errs = validate_section_for_merge(
                         &store.bundle,
                         &sec,
-                        state.import_strategy == ImportStrategy::AppendAsNew,
+                        false,
                     );
                     cols[1].label(format!(
                         "合并预估：{} | Units +{} / 覆 {} / 跳 {} | Lessons +{} / 覆 {} / 跳 {}",

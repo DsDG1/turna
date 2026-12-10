@@ -16,12 +16,61 @@ pub enum ImportStrategy {
     /// Always append as a brand-new section, rewriting colliding section/unit/lesson IDs
     /// using deterministic `-2`, `-3`, ... suffixes and refreshing inner structural IDs.
     AppendAsNew,
+    /// Skip the entire incoming section if a section with the same ID already exists.
+    SkipExisting,
     /// Merge into target section (matching ID): add new units/lessons, skip existing IDs.
     MergeSkipExisting,
     /// Merge into target section (matching ID): add new units/lessons, overwrite matching IDs.
     MergeOverwriteExisting,
     /// Replace the entire colliding section wholesale.
     ForceReplace,
+}
+
+fn collect_other_unit_lesson_ids(bundle: &CourseBundle, exclude_section_id: &str) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for s in &bundle.sections {
+        if s.id == exclude_section_id {
+            continue;
+        }
+        for u in &s.units {
+            ids.insert(u.id.clone());
+            for l in &u.lessons {
+                ids.insert(l.id.clone());
+            }
+        }
+    }
+    ids
+}
+
+fn rewrite_colliding_lesson_ids(
+    lessons: &mut [Lesson],
+    used_lesson_ids: &mut HashSet<String>,
+) {
+    for l in lessons {
+        if l.id.trim().is_empty() || used_lesson_ids.contains(&l.id) {
+            let orig_name = l.name.clone();
+            let new_lid = unique_suffixed_id(&l.id, used_lesson_ids, "l");
+            let mut refreshed = l.clone_with_fresh_ids(Some(orig_name));
+            refreshed.id = new_lid;
+            refreshed.prerequisite_lesson_ids.clear();
+            *l = refreshed;
+        }
+        used_lesson_ids.insert(l.id.clone());
+    }
+}
+
+fn rewrite_colliding_unit_and_lesson_ids(
+    units: &mut [Unit],
+    used_ids: &mut HashSet<String>,
+) {
+    for u in units {
+        if u.id.trim().is_empty() || used_ids.contains(&u.id) {
+            u.id = unique_suffixed_id(&u.id, used_ids, "u");
+            u.prerequisite_unit_ids = Some(Vec::new());
+        }
+        used_ids.insert(u.id.clone());
+        rewrite_colliding_lesson_ids(&mut u.lessons, used_ids);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,25 +256,20 @@ pub fn validate_section_for_merge(
             incoming.units.len()
         ));
     }
-    if check_existing_ids && bundle.sections.iter().any(|s| s.id == incoming.id) {
+    if check_existing_ids
+        && (bundle.sections.iter().any(|s| s.id == incoming.id)
+            || bundle.index.sections.iter().any(|s| s.id == incoming.id))
+    {
         errs.push(format!("section id「{}」已存在", incoming.id));
     }
 
     let mut local_units = HashSet::new();
     let mut local_lessons = HashSet::new();
-    let mut other_units = HashSet::new();
-    let mut other_lessons = HashSet::new();
-    for s in &bundle.sections {
-        if !check_existing_ids && s.id == incoming.id {
-            continue;
-        }
-        for u in &s.units {
-            other_units.insert(u.id.as_str());
-            for l in &u.lessons {
-                other_lessons.insert(l.id.as_str());
-            }
-        }
-    }
+    let other_ids = if check_existing_ids {
+        collect_other_unit_lesson_ids(bundle, &incoming.id)
+    } else {
+        HashSet::new()
+    };
     for u in &incoming.units {
         if u.id.trim().is_empty() {
             errs.push("存在空 unit id".to_string());
@@ -233,7 +277,7 @@ pub fn validate_section_for_merge(
             if !local_units.insert(u.id.clone()) {
                 errs.push(format!("section 内重复 unit id「{}」", u.id));
             }
-            if other_units.contains(u.id.as_str()) {
+            if check_existing_ids && other_ids.contains(&u.id) {
                 errs.push(format!("unit id「{}」与其他章节冲突", u.id));
             }
         }
@@ -251,26 +295,34 @@ pub fn validate_section_for_merge(
                 if !local_lessons.insert(l.id.clone()) {
                     errs.push(format!("section 内重复 lesson id「{}」", l.id));
                 }
-                if other_lessons.contains(l.id.as_str()) {
+                if check_existing_ids && other_ids.contains(&l.id) {
                     errs.push(format!("lesson id「{}」与其他章节冲突", l.id));
                 }
             }
         }
     }
 
-    // Run NativeCourseValidator on a transient single-section bundle containing existing + embedded resources.
+    // Run NativeCourseValidator on a transient full-course bundle containing ALL existing sections
+    // plus embedded resources so prerequisiteSectionIds against existing sections validate accurately.
     if errs.is_empty() {
         let mut probe_sec = incoming.clone();
-        let mut probe_bundle = CourseBundle {
-            index: bundle.index.clone(),
-            sections: vec![],
-            vocab: bundle.vocab.clone(),
-            expressions: bundle.expressions.clone(),
-            grammar_points: bundle.grammar_points.clone(),
-            ..CourseBundle::default()
-        };
+        let mut probe_bundle = bundle.clone();
         let _ = merge_section_resources_into_bundle(&mut probe_bundle, &mut probe_sec);
-        probe_bundle.index.sections = vec![SectionShell {
+        if !check_existing_ids {
+            let mut probe_used = collect_other_unit_lesson_ids(&probe_bundle, &probe_sec.id);
+            rewrite_colliding_unit_and_lesson_ids(&mut probe_sec.units, &mut probe_used);
+            if probe_bundle.sections.iter().any(|s| s.id == probe_sec.id) {
+                probe_used.insert(probe_sec.id.clone());
+                let sec_ids: HashSet<String> = probe_bundle
+                    .sections
+                    .iter()
+                    .map(|s| s.id.clone())
+                    .collect();
+                // Keep matching section ID if we're replacing/merging in place.
+                let _ = sec_ids;
+            }
+        }
+        let new_shell = SectionShell {
             id: probe_sec.id.clone(),
             name: probe_sec.name.clone(),
             description: probe_sec.description.clone(),
@@ -278,8 +330,27 @@ pub fn validate_section_for_merge(
             prerequisite_section_ids: probe_sec.prerequisite_section_ids.clone(),
             file: format!("sections/{}.json", probe_sec.id),
             extra: BTreeMap::new(),
-        }];
-        probe_bundle.sections.push(probe_sec);
+        };
+        if let Some(pos) = probe_bundle.sections.iter().position(|s| s.id == probe_sec.id) {
+            probe_bundle.sections[pos] = probe_sec;
+            if let Some(sh) = probe_bundle
+                .index
+                .sections
+                .iter_mut()
+                .find(|sh| sh.id == new_shell.id)
+            {
+                let old_file = sh.file.clone();
+                *sh = new_shell;
+                if !old_file.is_empty() {
+                    sh.file = old_file;
+                }
+            } else {
+                probe_bundle.index.sections.push(new_shell);
+            }
+        } else {
+            probe_bundle.index.sections.push(new_shell);
+            probe_bundle.sections.push(probe_sec);
+        }
         let val = crate::native_validator::NativeCourseValidator.validate_bundle(&probe_bundle);
         if !val.ok {
             for p in val.problems.into_iter().filter(|p| p.level == crate::validator::ProblemLevel::Error) {
@@ -305,6 +376,45 @@ pub fn build_section_merge_plan(
     let grammar_to_add = gps.iter().filter(|g| !ex_g.contains(g.id.as_str())).count();
 
     let existing_sec = bundle.sections.iter().find(|s| s.id == incoming.id);
+    if strategy == ImportStrategy::SkipExisting && existing_sec.is_some() {
+        let unit_plans = incoming
+            .units
+            .iter()
+            .map(|inc_u| {
+                let ex_u = existing_sec.and_then(|s| s.units.iter().find(|u| u.id == inc_u.id));
+                let lesson_plans = inc_u
+                    .lessons
+                    .iter()
+                    .map(|l| LessonMergePlan {
+                        lesson_id: l.id.clone(),
+                        lesson_name: l.name.clone(),
+                        action: MergeItemAction::Skip,
+                        existing: ex_u
+                            .and_then(|u| u.lessons.iter().find(|el| el.id == l.id))
+                            .cloned(),
+                        incoming: l.clone(),
+                    })
+                    .collect();
+                UnitMergePlan {
+                    unit_id: inc_u.id.clone(),
+                    unit_name: inc_u.name.clone(),
+                    action: MergeItemAction::Skip,
+                    existing: ex_u.cloned(),
+                    incoming: inc_u.clone(),
+                    lesson_plans,
+                }
+            })
+            .collect();
+        return SectionMergePlan {
+            target_section_id: existing_sec.map(|s| s.id.clone()),
+            incoming_section: incoming.clone(),
+            unit_plans,
+            words_to_add: 0,
+            expressions_to_add: 0,
+            grammar_to_add: 0,
+        };
+    }
+
     let target_section_id = if strategy == ImportStrategy::AppendAsNew {
         None
     } else {
@@ -429,21 +539,26 @@ pub fn preview_section_merge(
     summary
 }
 
-/// Apply an idempotent section import onto `store` (recorded as a single Undo step).
+/// Apply an idempotent section import onto `store` (recorded as a single Undo step if changed).
 /// Also merges any embedded `words`/`expressions`/`grammarPoints` into the course resource pools.
 /// Returns `(applied_section_id, summary)`.
 pub fn apply_section_merge(
+    store: &mut CourseStore,
+    incoming: Section,
+    strategy: ImportStrategy,
+) -> (String, MergePreviewSummary) {
+    let before = store.bundle.clone();
+    let res = apply_section_merge_inner(store, incoming, strategy);
+    store.push_undo_if_changed(before);
+    res
+}
+
+fn apply_section_merge_inner(
     store: &mut CourseStore,
     mut incoming: Section,
     strategy: ImportStrategy,
 ) -> (String, MergePreviewSummary) {
     let mut summary = preview_section_merge(&store.bundle, &incoming, strategy);
-    store.push_undo();
-
-    let (mw, me, mg) = merge_section_resources_into_bundle(&mut store.bundle, &mut incoming);
-    summary.words_merged = mw;
-    summary.expressions_merged = me;
-    summary.grammar_merged = mg;
 
     let existing_sec_ids: HashSet<String> = store
         .bundle
@@ -453,41 +568,23 @@ pub fn apply_section_merge(
         .chain(store.bundle.index.sections.iter().map(|s| s.id.clone()))
         .collect();
 
+    if strategy == ImportStrategy::SkipExisting && existing_sec_ids.contains(&incoming.id) {
+        return (incoming.id, summary);
+    }
+
+    let (mw, me, mg) = merge_section_resources_into_bundle(&mut store.bundle, &mut incoming);
+    summary.words_merged = mw;
+    summary.expressions_merged = me;
+    summary.grammar_merged = mg;
+
     if strategy == ImportStrategy::AppendAsNew || !existing_sec_ids.contains(&incoming.id) {
         let colliding = incoming.id.trim().is_empty() || existing_sec_ids.contains(&incoming.id);
         if colliding {
             incoming.id = unique_suffixed_id(&incoming.id, &existing_sec_ids, "sec");
             incoming.prerequisite_section_ids = Some(Vec::new());
         }
-        // Ensure unique unit & lesson IDs across the whole course, refreshing nested structural IDs
-        // whenever a lesson ID collides.
-        let mut used_ids: HashSet<String> = HashSet::new();
-        for s in &store.bundle.sections {
-            for u in &s.units {
-                used_ids.insert(u.id.clone());
-                for l in &u.lessons {
-                    used_ids.insert(l.id.clone());
-                }
-            }
-        }
-        for u in &mut incoming.units {
-            if u.id.trim().is_empty() || used_ids.contains(&u.id) {
-                u.id = unique_suffixed_id(&u.id, &used_ids, "u");
-                u.prerequisite_unit_ids = Some(Vec::new());
-            }
-            used_ids.insert(u.id.clone());
-            for l in &mut u.lessons {
-                if l.id.trim().is_empty() || used_ids.contains(&l.id) {
-                    let orig_name = l.name.clone();
-                    let new_lid = unique_suffixed_id(&l.id, &used_ids, "l");
-                    let mut refreshed = l.clone_with_fresh_ids(Some(orig_name));
-                    refreshed.id = new_lid;
-                    refreshed.prerequisite_lesson_ids.clear();
-                    *l = refreshed;
-                }
-                used_ids.insert(l.id.clone());
-            }
-        }
+        let mut used_ids = collect_other_unit_lesson_ids(&store.bundle, "");
+        rewrite_colliding_unit_and_lesson_ids(&mut incoming.units, &mut used_ids);
 
         let sid = incoming.id.clone();
         summary.target_section_id = sid.clone();
@@ -505,27 +602,16 @@ pub fn apply_section_merge(
     }
 
     let sid = incoming.id.clone();
+    // Collect IDs used in OTHER sections to prevent cross-section ID collisions.
+    let mut other_ids = collect_other_unit_lesson_ids(&store.bundle, &sid);
 
     if strategy == ImportStrategy::ForceReplace {
+        rewrite_colliding_unit_and_lesson_ids(&mut incoming.units, &mut other_ids);
         if let Some(pos) = store.bundle.sections.iter().position(|s| s.id == sid) {
             store.bundle.sections[pos] = incoming;
         }
         crate::io::project_section_shells(&mut store.bundle.index, &store.bundle.sections);
         return (sid, summary);
-    }
-
-    // Collect IDs used in OTHER sections to prevent cross-section ID collisions on newly added units/lessons.
-    let mut other_ids: HashSet<String> = HashSet::new();
-    for s in &store.bundle.sections {
-        if s.id == sid {
-            continue;
-        }
-        for u in &s.units {
-            other_ids.insert(u.id.clone());
-            for l in &u.lessons {
-                other_ids.insert(l.id.clone());
-            }
-        }
     }
 
     // Merge into existing section, updating section & unit metadata when overwriting.
@@ -602,7 +688,7 @@ pub fn apply_lessons_into_unit(
     mut incoming: Section,
     overwrite: bool,
 ) -> (usize, usize) {
-    store.push_undo();
+    let before = store.bundle.clone();
     let _ = merge_section_resources_into_bundle(&mut store.bundle, &mut incoming);
 
     let mut used_lesson_ids: HashSet<String> = HashSet::new();
@@ -647,6 +733,7 @@ pub fn apply_lessons_into_unit(
             }
         }
     }
+    store.push_undo_if_changed(before);
     (added, replaced)
 }
 
@@ -658,7 +745,7 @@ pub fn apply_units_into_section(
     mut incoming: Section,
     overwrite: bool,
 ) -> (usize, usize) {
-    store.push_undo();
+    let before = store.bundle.clone();
     let _ = merge_section_resources_into_bundle(&mut store.bundle, &mut incoming);
 
     let mut used_unit_ids: HashSet<String> = HashSet::new();
@@ -683,6 +770,12 @@ pub fn apply_units_into_section(
         for mut inc_u in incoming.units {
             if let Some(pos) = sec.units.iter().position(|ex| ex.id == inc_u.id) {
                 if overwrite {
+                    let mut other_lessons = used_lesson_ids.clone();
+                    for ex_l in &sec.units[pos].lessons {
+                        other_lessons.remove(&ex_l.id);
+                    }
+                    rewrite_colliding_lesson_ids(&mut inc_u.lessons, &mut other_lessons);
+                    used_lesson_ids = other_lessons;
                     sec.units[pos] = inc_u;
                     replaced_units += 1;
                 }
@@ -692,20 +785,13 @@ pub fn apply_units_into_section(
                 inc_u.id = unique_suffixed_id(&inc_u.id, &used_unit_ids, "u");
             }
             used_unit_ids.insert(inc_u.id.clone());
-            for l in &mut inc_u.lessons {
-                if used_lesson_ids.contains(&l.id) {
-                    let new_id = unique_suffixed_id(&l.id, &used_lesson_ids, "l");
-                    let name = l.name.clone();
-                    *l = l.clone_with_fresh_ids(Some(name));
-                    l.id = new_id;
-                }
-                used_lesson_ids.insert(l.id.clone());
-            }
+            rewrite_colliding_lesson_ids(&mut inc_u.lessons, &mut used_lesson_ids);
             sec.units.push(inc_u);
             added_units += 1;
         }
     }
     crate::io::project_section_shells(&mut store.bundle.index, &store.bundle.sections);
+    store.push_undo_if_changed(before);
     (added_units, replaced_units)
 }
 
@@ -735,11 +821,12 @@ pub fn plan_bulk_import(
     sections: &[Section],
     strategy: ImportStrategy,
 ) -> BulkImportPlan {
+    let mut sim_store = CourseStore::new();
+    sim_store.bundle = bundle.clone();
     let mut items = Vec::with_capacity(sections.len());
     for sec in sections {
-        let preview = preview_section_merge(bundle, sec, strategy);
-        let check_existing = strategy == ImportStrategy::AppendAsNew;
-        let validation_errors = validate_section_for_merge(bundle, sec, check_existing);
+        let validation_errors = validate_section_for_merge(&sim_store.bundle, sec, false);
+        let (_applied_id, preview) = apply_section_merge_inner(&mut sim_store, sec.clone(), strategy);
         items.push(BulkImportItem {
             incoming_id: sec.id.clone(),
             incoming_name: sec.name.clone(),
@@ -760,20 +847,12 @@ pub fn apply_bulk_import(
     if sections.is_empty() {
         return Vec::new();
     }
-    let snapshot_before = store.bundle.clone();
+    let before = store.bundle.clone();
     let mut results = Vec::with_capacity(sections.len());
     for sec in sections {
-        let res = apply_section_merge(store, sec, strategy);
-        results.push(res);
+        results.push(apply_section_merge_inner(store, sec, strategy));
     }
-    // Collapse intermediate undo snapshots from individual merges into one atomic composite undo.
-    let after = store.bundle.clone();
-    for _ in 0..results.len() {
-        let _ = store.undo();
-    }
-    store.bundle = snapshot_before;
-    store.push_undo();
-    store.bundle = after;
+    store.push_undo_if_changed(before);
     results
 }
 

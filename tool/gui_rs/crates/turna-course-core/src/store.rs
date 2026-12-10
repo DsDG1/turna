@@ -212,6 +212,51 @@ impl CourseStore {
         true
     }
 
+    /// Deep-clone a section with a fresh section ID, unit IDs, and lesson IDs.
+    pub fn clone_section(&mut self, section_id: &str) -> Option<String> {
+        let sec_idx = self.bundle.sections.iter().position(|s| s.id == section_id)?;
+        self.push_undo();
+        let orig = self.bundle.sections[sec_idx].clone();
+        let new_id = CourseBundle::next_short_id("sec");
+        let new_name = format!("{} (副本)", orig.name);
+        let cloned_units = orig
+            .units
+            .iter()
+            .map(|u| u.clone_with_fresh_ids(None))
+            .collect();
+        let cloned = Section {
+            id: new_id.clone(),
+            name: new_name.clone(),
+            description: orig.description.clone(),
+            level: orig.level.clone(),
+            prerequisite_section_ids: Some(Vec::new()),
+            units: cloned_units,
+            extra: orig.extra.clone(),
+        };
+        self.bundle.sections.insert(sec_idx + 1, cloned);
+        let shell = SectionShell {
+            id: new_id.clone(),
+            name: new_name,
+            description: orig.description,
+            level: orig.level,
+            prerequisite_section_ids: Some(Vec::new()),
+            file: format!("sections/{new_id}.json"),
+            extra: Default::default(),
+        };
+        if let Some(sh_pos) = self
+            .bundle
+            .index
+            .sections
+            .iter()
+            .position(|s| s.id == section_id)
+        {
+            self.bundle.index.sections.insert(sh_pos + 1, shell);
+        } else {
+            self.bundle.index.sections.push(shell);
+        }
+        Some(new_id)
+    }
+
     pub fn add_unit(&mut self, section_id: &str, name: impl Into<String>) -> Option<String> {
         let sec_idx = self.bundle.sections.iter().position(|s| s.id == section_id)?;
         self.push_undo();
@@ -225,6 +270,21 @@ impl CourseStore {
             extra: Default::default(),
         });
         Some(id)
+    }
+
+    /// Deep-clone a unit with fresh unit and lesson structural IDs and cleared prerequisites.
+    pub fn clone_unit(&mut self, section_id: &str, unit_id: &str) -> Option<String> {
+        let sec_idx = self.bundle.sections.iter().position(|s| s.id == section_id)?;
+        let u_idx = self.bundle.sections[sec_idx]
+            .units
+            .iter()
+            .position(|u| u.id == unit_id)?;
+        self.push_undo();
+        let orig = &self.bundle.sections[sec_idx].units[u_idx];
+        let cloned = orig.clone_with_fresh_ids(Some(format!("{} (副本)", orig.name)));
+        let new_id = cloned.id.clone();
+        self.bundle.sections[sec_idx].units.insert(u_idx + 1, cloned);
+        Some(new_id)
     }
 
     pub fn delete_unit(&mut self, section_id: &str, unit_id: &str) -> bool {
@@ -411,6 +471,32 @@ impl CourseStore {
         Ok(true)
     }
 
+    /// Replace a unit while strictly enforcing ID immutability.
+    pub fn replace_unit_preserving_id(
+        &mut self,
+        section_id: &str,
+        unit_id: &str,
+        mut updated: Unit,
+    ) -> Result<bool, String> {
+        if !updated.id.is_empty() && updated.id != unit_id {
+            return Err(format!("禁止修改已有单元 ID（{} → {}）", unit_id, updated.id));
+        }
+        updated.id = unit_id.to_string();
+        let before = self.bundle.clone();
+        let Some(unit) = self
+            .bundle
+            .sections
+            .iter_mut()
+            .find(|s| s.id == section_id)
+            .and_then(|s| s.units.iter_mut().find(|u| u.id == unit_id))
+        else {
+            return Ok(false);
+        };
+        *unit = updated;
+        self.push_undo_if_changed(before);
+        Ok(true)
+    }
+
     /// Replace a lesson while strictly enforcing ID immutability.
     pub fn replace_lesson_preserving_id(
         &mut self,
@@ -445,11 +531,37 @@ impl CourseStore {
         &mut self,
         validator: &dyn CourseValidator,
     ) -> (Vec<Problem>, Vec<Problem>) {
+        if let (Some(v), Some(lints)) = (
+            validator.validate_bundle_in_memory(&self.bundle),
+            validator.lint_bundle_in_memory(&self.bundle, self.course_dir.as_deref()),
+        ) {
+            let mut all = v.problems;
+            all.extend(lints);
+            let errors: Vec<Problem> = all
+                .iter()
+                .filter(|p| p.level == ProblemLevel::Error)
+                .cloned()
+                .collect();
+            let warnings: Vec<Problem> = all
+                .iter()
+                .filter(|p| p.level == ProblemLevel::Warning)
+                .cloned()
+                .collect();
+            self.last_problems = all;
+            return (errors, warnings);
+        }
         let Some(dir) = &self.course_dir else {
             return (Vec::new(), Vec::new());
         };
-        let v = validator.validate(dir);
-        let lints = validator.lint(dir);
+        let (v, lints) = if let Ok(tmp) = tempfile::Builder::new().prefix(".turna-val-").tempdir() {
+            if write_files_to_dir(&self.bundle, tmp.path()).is_ok() {
+                (validator.validate(tmp.path()), validator.lint(tmp.path()))
+            } else {
+                (validator.validate(dir), validator.lint(dir))
+            }
+        } else {
+            (validator.validate(dir), validator.lint(dir))
+        };
         let mut all = v.problems;
         all.extend(lints);
         let errors: Vec<Problem> = all
@@ -498,8 +610,6 @@ impl CourseStore {
                 };
             }
         };
-
-        io::project_section_shells(&mut self.bundle.index, &self.bundle.sections);
 
         if let Err(e) = write_files_to_dir(&self.bundle, tmp_dir.path()) {
             return SaveResult {
@@ -551,9 +661,12 @@ impl CourseStore {
             };
         }
 
+        io::project_section_shells(&mut self.bundle.index, &self.bundle.sections);
         self.saved_snapshot = self.bundle.clone();
 
-        let lint_problems = validator.lint(&course_dir);
+        let lint_problems = validator
+            .lint_bundle_in_memory(&self.bundle, Some(&course_dir))
+            .unwrap_or_else(|| validator.lint(&course_dir));
         let warnings: Vec<Problem> = lint_problems
             .iter()
             .filter(|p| p.level == ProblemLevel::Warning)

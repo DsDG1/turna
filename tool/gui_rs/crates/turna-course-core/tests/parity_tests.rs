@@ -585,13 +585,13 @@ fn wave_b1_presets_pass_pedagogy_and_schema_helpers_work() {
         );
     }
 
-    // switch_template preserves reviewPolicy and unknown keys
+    // switch_template strips reviewPolicy when switching away from review, while keeping unknown keys
     let mut rev = build_preset_lesson("mastery-mix", None).unwrap();
     rev.template = Some("review".to_string());
     rev.content.insert("reviewPolicy".to_string(), json!({"minItems": 2, "maxItems": 4}));
     rev.content.insert("customNote".to_string(), json!("keep-me"));
     switch_template(&mut rev, TemplateType::Mastery);
-    assert!(rev.content.get("reviewPolicy").is_some());
+    assert!(rev.content.get("reviewPolicy").is_none());
     assert_eq!(rev.content.get("customNote"), Some(&json!("keep-me")));
 
     // normalize_item migrates legacy correctAnswer and clamps multiSelect
@@ -628,4 +628,338 @@ fn wave_b1_presets_pass_pedagogy_and_schema_helpers_work() {
     let summary = audit_course_summary(&store.bundle, 100, 20);
     assert!(!summary.scanned_at.is_empty());
     assert_eq!(summary.total_sections, store.bundle.sections.len());
+}
+
+#[test]
+fn roundtrip_preserves_shell_metadata_and_in_memory_validation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _ = init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
+    let mut store = CourseStore::new();
+    store.load(tmp.path()).unwrap();
+    let s0 = store.bundle.sections[0].id.clone();
+    let s1 = store.add_section("Second Section", Some("A2".to_string()));
+    let s1_idx = store.bundle.sections.iter().position(|s| s.id == s1).unwrap();
+    store.bundle.sections[s1_idx].prerequisite_section_ids = Some(vec![s0.clone()]);
+    assert!(store.save_with_validator(&NativeCourseValidator).ok);
+
+    // Strip optional fields from section JSON body while keeping them on index shell.
+    let sec_file = tmp.path().join(format!("sections/{s1}.json"));
+    let mut raw: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&sec_file).unwrap()).unwrap();
+    raw.as_object_mut().unwrap().remove("level");
+    raw.as_object_mut()
+        .unwrap()
+        .remove("prerequisiteSectionIds");
+    std::fs::write(&sec_file, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+    let mut reloaded = CourseStore::new();
+    reloaded.load(tmp.path()).unwrap();
+    let r_idx = reloaded.bundle.sections.iter().position(|s| s.id == s1).unwrap();
+    assert_eq!(reloaded.bundle.sections[r_idx].level.as_deref(), Some("A2"));
+    assert_eq!(
+        reloaded.bundle.sections[r_idx].prerequisite_section_ids,
+        Some(vec![s0.clone()])
+    );
+    assert!(reloaded.save_with_validator(&NativeCourseValidator).ok);
+
+    let disk_idx: CourseIndex =
+        serde_json::from_str(&std::fs::read_to_string(tmp.path().join("index.json")).unwrap())
+            .unwrap();
+    let d_shell = disk_idx.sections.iter().find(|s| s.id == s1).unwrap();
+    assert_eq!(d_shell.level.as_deref(), Some("A2"));
+    assert_eq!(d_shell.prerequisite_section_ids, Some(vec![s0]));
+
+    // Verify in-memory validation catches unsaved in-memory error without reading disk.
+    let orig_sid = reloaded.bundle.sections[0].id.clone();
+    reloaded.bundle.sections[0].id.clear();
+    let (errs, _) = reloaded.run_validation(&NativeCourseValidator);
+    assert!(!errs.is_empty());
+
+    // Also test cloning section & unit + Unit::clone_with_fresh_ids clearing prereqs.
+    reloaded.bundle.sections[0].id = orig_sid;
+    reloaded.bundle.sections[0].units[0].prerequisite_unit_ids = Some(vec!["u-dep".to_string()]);
+    reloaded.bundle.sections[0].units[0].lessons[0]
+        .prerequisite_lesson_ids
+        .push("l-dep".to_string());
+    let cloned_uid = reloaded
+        .clone_unit(&reloaded.bundle.sections[0].id.clone(), &reloaded.bundle.sections[0].units[0].id.clone())
+        .unwrap();
+    let cloned_u = reloaded.bundle.sections[0]
+        .units
+        .iter()
+        .find(|u| u.id == cloned_uid)
+        .unwrap();
+    assert_eq!(cloned_u.prerequisite_unit_ids, Some(Vec::new()));
+    assert!(cloned_u.lessons[0].prerequisite_lesson_ids.is_empty());
+}
+
+#[test]
+fn merge_validation_bulk_plan_skip_existing_and_undo_frames() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _ = init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
+    let mut store = CourseStore::new();
+    store.load(tmp.path()).unwrap();
+    let existing_sid = store.bundle.sections[0].id.clone();
+
+    // Multi-section validate_section_for_merge recognizes existing prerequisiteSectionIds.
+    let mut inc = store.bundle.sections[0].clone();
+    inc.id = "sec-next".to_string();
+    inc.name = "Next".to_string();
+    inc.prerequisite_section_ids = Some(vec![existing_sid.clone()]);
+    inc.units = vec![inc.units[0].clone_with_fresh_ids(Some("U Next".to_string()))];
+    let errs = validate_section_for_merge(&store.bundle, &inc, false);
+    assert!(errs.is_empty(), "expected no errors, got: {errs:?}");
+
+    // plan_bulk_import with AppendAsNew accumulates taken IDs deterministically (`-2`, `-3`).
+    let mut c1 = store.bundle.sections[0].clone();
+    c1.id = existing_sid.clone();
+    let c2 = c1.clone();
+    let plan = plan_bulk_import(&store.bundle, &[c1.clone(), c2], ImportStrategy::AppendAsNew);
+    assert_eq!(plan.items.len(), 2);
+    assert_eq!(plan.total_errors(), 0);
+    assert_eq!(plan.items[0].preview.target_section_id, format!("{existing_sid}-2"));
+    assert_eq!(plan.items[1].preview.target_section_id, format!("{existing_sid}-3"));
+
+    // SkipExisting performs 0 mutations and pushes 0 undo frames.
+    store.max_undo = 3;
+    let u0_id = store.bundle.sections[0].units[0].id.clone();
+    store.add_unit(&existing_sid, "U Extra 1");
+    store.add_unit(&existing_sid, "U Extra 2");
+    let before_skip = store.bundle.clone();
+    let skip_arg = store.bundle.sections[0].clone();
+    let (_, sum) = apply_section_merge(&mut store, skip_arg, ImportStrategy::SkipExisting);
+    assert_eq!(store.bundle, before_skip);
+    assert_eq!(sum.lessons_skipped, store.bundle.sections[0].units[0].lessons.len());
+
+    // apply_bulk_import records 1 undo without calling store.undo() or corrupting earlier state.
+    let imported = apply_bulk_import(&mut store, vec![inc.clone(), inc.clone()], ImportStrategy::AppendAsNew);
+    assert_eq!(imported.len(), 2);
+    assert!(store.undo());
+    assert_eq!(store.bundle, before_skip);
+    // Old undo entries (from add_unit) must still be intact on stack!
+    assert!(store.undo());
+    assert_ne!(store.bundle.sections[0].units.last().unwrap().id, u0_id);
+}
+
+#[test]
+fn health_guide_hygiene_spiral_boundary_and_listening_gaps() {
+    let guide = build_preset_lesson("guide-pages", Some("导览课")).unwrap();
+    let sec = Section {
+        id: "sec-g".to_string(),
+        name: "Guide Only".to_string(),
+        level: Some("A1".to_string()),
+        units: vec![Unit {
+            id: "u-g".to_string(),
+            name: "U1".to_string(),
+            lessons: vec![guide],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let score = compute_section_quality_mean(&sec, &[]);
+    assert!(score >= 0.75, "guide-only section scored too low: {score}");
+
+    // Word-boundary spiral check: short <=2 char word `ev` must NOT match `kahve` / `evet` falsely,
+    // and section-wide later unit DOES satisfy spiral for introduced word.
+    let mut bundle = CourseBundle {
+        vocab: vec![
+            VocabEntry {
+                id: "w-short".to_string(),
+                term: "ev".to_string(),
+                translation: "家".to_string(),
+                ..Default::default()
+            },
+            VocabEntry {
+                id: "w-long".to_string(),
+                term: "kahve".to_string(),
+                translation: "咖啡".to_string(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let mut intro = build_intro_lesson(&["w-short", "w-long"], Some("Intro"));
+    // Add listenAndPick item missing transcript (has audioAsset).
+    intro.content["subLessons"][0]["stages"][0]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "lp-1",
+            "runtimeType": "listenAndPick",
+            "prompt": "听音选词",
+            "audioAsset": "media/tr/a.mp3",
+            "options": ["ev", "kahve", "çay"],
+            "correctIndex": 0
+        }));
+    let mut unit2_prac = build_practice_lesson(&[], Some("Prac2"));
+    // Replace prac2 items so it contains `kahve` at word boundary AND `evet` (should NOT satisfy `ev`), without explicit wordId.
+    unit2_prac.content["subLessons"][0]["stages"][0]["items"] = json!([{
+        "id": "mc-p2",
+        "runtimeType": "multipleChoice",
+        "prompt": "Evet, bir kahve lütfen",
+        "options": ["A", "B", "C"],
+        "correctIndex": 0
+    }]);
+    bundle.sections.push(Section {
+        id: "sec-s".to_string(),
+        name: "Sec S".to_string(),
+        level: Some("A1".to_string()),
+        units: vec![
+            Unit {
+                id: "u1".to_string(),
+                name: "U1".to_string(),
+                lessons: vec![intro],
+                ..Default::default()
+            },
+            Unit {
+                id: "u2".to_string(),
+                name: "U2".to_string(),
+                lessons: vec![unit2_prac],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
+    let findings = audit_course(&bundle, 100);
+    // `w-long` ("kahve") reinforced in u2 -> no spiral gap for u2; `w-short` ("ev") NOT matched inside `evet`!
+    assert!(findings.iter().any(|f| f.kind == "spiral_gap" && f.detail.contains("ev")));
+    assert!(!findings.iter().any(|f| f.kind == "spiral_gap" && f.detail.contains("kahve")));
+    let tgap = findings
+        .iter()
+        .find(|f| f.kind == "listening_transcript_gap")
+        .expect("expected transcript gap for listenAndPick");
+    assert!(tgap.scope.contains_key("gaps"));
+}
+
+#[test]
+fn csv_validation_empty_clearing_anki_media_and_dynamic_builders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vcsv = tmp.path().join("vocab.csv");
+    std::fs::write(
+        &vcsv,
+        "id,term,translation,pronunciation,audioAsset,tags,pos,level\nw1,kahve,咖啡,,,,,\n",
+    )
+    .unwrap();
+    let rows = import_vocab_csv(&vcsv).unwrap();
+    let existing = vec![VocabEntry {
+        id: "w1".to_string(),
+        term: "kahve".to_string(),
+        translation: "咖啡".to_string(),
+        pronunciation: Some("old-pron".to_string()),
+        level: Some("A1".to_string()),
+        tags: vec!["food".to_string()],
+        extra: {
+            let mut m = std::collections::BTreeMap::new();
+            m.insert("pos".to_string(), json!("noun"));
+            m.insert("learningGoal".to_string(), json!("keep-goal"));
+            m
+        },
+    }];
+    let (merged, _) = merge_vocab_csv_rows(&existing, rows, false);
+    assert_eq!(merged[0].pronunciation, None);
+    assert_eq!(merged[0].level, None);
+    assert!(merged[0].tags.is_empty());
+    assert!(!merged[0].extra.contains_key("pos"));
+    assert_eq!(merged[0].extra.get("learningGoal"), Some(&json!("keep-goal")));
+
+    // Invalid CEFR level rejected on CSV import.
+    let bad_csv = tmp.path().join("bad.csv");
+    std::fs::write(&bad_csv, "id,term,translation,level\nw2,su,水,Z9\n").unwrap();
+    assert!(import_vocab_csv(&bad_csv).is_err());
+
+    // Anki conversion extracts [sound:...] and <img> media refs & skips empty cards.
+    let mut col = turna_course_core::anki_import::AnkiCollection::default();
+    col.decks.insert(
+        2,
+        turna_course_core::anki_import::AnkiDeck {
+            id: 2,
+            name: "Turkish".to_string(),
+            parent_id: 0,
+            card_count: 2,
+        },
+    );
+    col.media.insert("0".to_string(), "hi.mp3".to_string());
+    col.media.insert("1".to_string(), "cup.png".to_string());
+    col.notes.push(turna_course_core::anki_import::AnkiNote {
+        id: 10,
+        mid: 1,
+        fields: vec![
+            "Merhaba [sound:hi.mp3]".to_string(),
+            "<img src=\"cup.png\">你好".to_string(),
+        ],
+        tags: String::new(),
+    });
+    col.notes.push(turna_course_core::anki_import::AnkiNote {
+        id: 11,
+        mid: 1,
+        fields: vec!["EmptyBack".to_string(), "".to_string()],
+        tags: String::new(),
+    });
+    col.cards.push(turna_course_core::anki_import::AnkiCard {
+        id: 100,
+        nid: 10,
+        did: 2,
+        ord: 0,
+        queue: 0,
+        due: 0,
+        ivl: 0,
+        factor: 0,
+        reps: 0,
+        lapses: 0,
+    });
+    col.cards.push(turna_course_core::anki_import::AnkiCard {
+        id: 101,
+        nid: 11,
+        did: 2,
+        ord: 0,
+        queue: 0,
+        due: 0,
+        ivl: 0,
+        factor: 0,
+        reps: 0,
+        lapses: 0,
+    });
+    let anki_secs = convert_apkg_to_sections(&col, "imp", 10);
+    assert_eq!(anki_secs.len(), 1);
+    let cards = &anki_secs[0].units[0].lessons;
+    assert_eq!(cards.len(), 1);
+    let item = &cards[0].content["stages"][0]["items"][0];
+    assert_eq!(item["front"], "Merhaba");
+    assert_eq!(item["audioAssets"], json!(["hi.mp3"]));
+    assert_eq!(item["imageAssets"], json!(["cup.png"]));
+
+    // Dynamic builders produce validator-clean lessons.
+    let mut bundle = CourseBundle {
+        vocab: vec![VocabEntry {
+            id: "w-dyn".to_string(),
+            term: "Merhaba".to_string(),
+            translation: "你好".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let intro = build_intro_lesson(&["w-dyn"], None);
+    let prac = build_practice_lesson(&["w-dyn"], None);
+    let rev = build_review_lesson(&["w-dyn"], 2, 5, None);
+    let sec_id = "sec-dyn".to_string();
+    bundle.index.sections.push(SectionShell {
+        id: sec_id.clone(),
+        name: "Dyn".to_string(),
+        file: format!("sections/{sec_id}.json"),
+        ..Default::default()
+    });
+    bundle.sections.push(Section {
+        id: sec_id,
+        name: "Dyn".to_string(),
+        level: Some("A1".to_string()),
+        units: vec![Unit {
+            id: "u-dyn".to_string(),
+            name: "U1".to_string(),
+            lessons: vec![intro, prac, rev],
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let val = NativeCourseValidator.validate_bundle(&bundle);
+    assert!(val.ok, "dynamic lessons failed validator: {:?}", val.problems);
 }

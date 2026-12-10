@@ -364,6 +364,15 @@ fn show_section_editor(
         store.bundle.sections[idx].name = name;
         store.bundle.sections[idx].description = desc;
         store.bundle.sections[idx].level = if level.trim().is_empty() {
+            if let Some(shell) = store
+                .bundle
+                .index
+                .sections
+                .iter_mut()
+                .find(|s| s.id == sec_id)
+            {
+                shell.level = None;
+            }
             None
         } else {
             Some(level)

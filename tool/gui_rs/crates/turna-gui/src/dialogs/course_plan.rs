@@ -712,6 +712,7 @@ pub fn show_course_plan_window(
                     ComboBox::from_id_salt("plan_import_strategy")
                         .selected_text(match state.import_strategy {
                             ImportStrategy::AppendAsNew => "追加为新章节",
+                            ImportStrategy::SkipExisting => "跳过已有章节",
                             ImportStrategy::MergeSkipExisting => "合并（跳过已有）",
                             ImportStrategy::MergeOverwriteExisting => "合并（覆盖已有）",
                             ImportStrategy::ForceReplace => "整节替换",
@@ -722,6 +723,11 @@ pub fn show_course_plan_window(
                                 &mut state.import_strategy,
                                 ImportStrategy::AppendAsNew,
                                 "追加为新章节",
+                            );
+                            ui.selectable_value(
+                                &mut state.import_strategy,
+                                ImportStrategy::SkipExisting,
+                                "跳过已有章节",
                             );
                             ui.selectable_value(
                                 &mut state.import_strategy,
@@ -903,7 +909,7 @@ pub fn show_course_plan_window(
                                     let errs = validate_section_for_merge(
                                         &course_store.bundle,
                                         &section,
-                                        state.import_strategy == ImportStrategy::AppendAsNew,
+                                        false,
                                     );
                                     if !errs.is_empty() {
                                         state.notice = Some((

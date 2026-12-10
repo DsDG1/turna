@@ -147,18 +147,20 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), Cou
 }
 
 /// Mirror `project_section_shells` in `course_io.py`:
-/// copy section body fields onto `index.sections` shells. Clearing `level` to `Some("")` or
-/// `None` clears the shell's level when explicitly cleared; non-empty body values override shell.
+/// copy section body fields onto `index.sections` shells without wiping optional
+/// shell metadata (`level`, `prerequisiteSectionIds`) when omitted (`None`) on the body.
 pub fn project_section_shells(index: &mut CourseIndex, sections: &[Section]) {
     for shell in &mut index.sections {
         if let Some(body) = sections.iter().find(|s| s.id == shell.id) {
             shell.name = body.name.clone();
             shell.description = body.description.clone();
-            shell.prerequisite_section_ids = body.prerequisite_section_ids.clone();
+            if let Some(prereqs) = &body.prerequisite_section_ids {
+                shell.prerequisite_section_ids = Some(prereqs.clone());
+            }
             match &body.level {
                 Some(l) if !l.trim().is_empty() => shell.level = Some(l.clone()),
                 Some(_) => shell.level = None,
-                None => shell.level = None,
+                None => {}
             }
         }
     }
@@ -177,9 +179,12 @@ pub fn load_course(course_dir: &Path) -> Result<CourseBundle, CourseError> {
     for shell in &index.sections {
         let sec_path = course_dir.join(&shell.file);
         let mut section: Section = read_json(&sec_path)?;
-        // Preserve shell level if omitted in section body so projection doesn't strip it.
+        // Preserve shell level / prerequisites if omitted in section body so projection doesn't strip them.
         if section.level.is_none() && shell.level.is_some() {
             section.level = shell.level.clone();
+        }
+        if section.prerequisite_section_ids.is_none() && shell.prerequisite_section_ids.is_some() {
+            section.prerequisite_section_ids = shell.prerequisite_section_ids.clone();
         }
         sections.push(section);
     }
@@ -527,7 +532,7 @@ pub fn import_vocab_csv(path: &Path) -> Result<Vec<VocabEntry>, CourseError> {
     }
 
     let mut entries = Vec::new();
-    for rec in rdr.records() {
+    for (row_idx, rec) in rdr.records().enumerate() {
         let rec = rec.map_err(|e| CourseError::Csv(e.to_string()))?;
         let get = |idx: Option<usize>| -> String {
             idx.and_then(|i| rec.get(i))
@@ -541,11 +546,21 @@ pub fn import_vocab_csv(path: &Path) -> Result<Vec<VocabEntry>, CourseError> {
         if term.is_empty() && id.is_empty() {
             continue;
         }
+        if id.is_empty() && term.is_empty() {
+            return Err(CourseError::Csv(format!("第 {} 行词汇 term 不能为空", row_idx + 2)));
+        }
         let pron = get(i_pron);
         let audio = get(i_audio);
         let tags_raw = get(i_tags);
         let pos = get(i_pos);
         let level = get(i_level);
+        if !level.is_empty() && !crate::pedagogy::is_valid_cefr_level(&level) {
+            return Err(CourseError::Csv(format!(
+                "第 {} 行词汇 level「{level}」不是有效 CEFR 等级",
+                row_idx + 2
+            )));
+        }
+        let parsed_tags = parse_csv_tags(&tags_raw);
 
         let mut extra = BTreeMap::new();
         if !audio.is_empty() {
@@ -565,7 +580,7 @@ pub fn import_vocab_csv(path: &Path) -> Result<Vec<VocabEntry>, CourseError> {
             translation,
             pronunciation: if pron.is_empty() { None } else { Some(pron) },
             level: if level.is_empty() { None } else { Some(level) },
-            tags: parse_csv_tags(&tags_raw),
+            tags: parsed_tags,
             extra,
         });
     }
@@ -573,7 +588,8 @@ pub fn import_vocab_csv(path: &Path) -> Result<Vec<VocabEntry>, CourseError> {
 }
 
 /// Merge imported vocab rows into `existing` while preserving untouched `extra` keys
-/// (such as `introducedInLessonId`, `learningGoal`).
+/// (such as `introducedInLessonId`, `learningGoal`). Empty optional fields in imported CSV rows
+/// clear those optional fields on matching entries.
 pub fn merge_vocab_csv_rows(
     existing: &[VocabEntry],
     incoming: Vec<VocabEntry>,
@@ -599,14 +615,15 @@ pub fn merge_vocab_csv_rows(
             if !row.translation.is_empty() {
                 ex.translation = row.translation;
             }
-            if row.pronunciation.is_some() {
-                ex.pronunciation = row.pronunciation;
-            }
-            if row.level.is_some() {
-                ex.level = row.level;
-            }
-            if !row.tags.is_empty() {
-                ex.tags = row.tags;
+            ex.pronunciation = row.pronunciation;
+            ex.level = row.level;
+            ex.tags = row.tags;
+            for key in ["audioAsset", "pos"] {
+                if let Some(val) = row.extra.get(key) {
+                    ex.extra.insert(key.to_string(), val.clone());
+                } else {
+                    ex.extra.remove(key);
+                }
             }
             for (k, v) in row.extra {
                 ex.extra.insert(k, v);

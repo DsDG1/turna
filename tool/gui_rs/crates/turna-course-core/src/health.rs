@@ -285,6 +285,36 @@ fn is_placeholder_text(s: &str) -> bool {
         || low.contains("[待补]")
 }
 
+fn contains_word_boundary(corpus: &str, folded_needle: &str) -> bool {
+    if folded_needle.chars().count() <= 2 {
+        return false;
+    }
+    let mut start_from = 0;
+    while let Some(rel) = corpus[start_from..].find(folded_needle) {
+        let start = start_from + rel;
+        let end = start + folded_needle.len();
+        let before_ok = start == 0
+            || !corpus[..start]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+        let after_ok = end == corpus.len()
+            || !corpus[end..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric);
+        if before_ok && after_ok {
+            return true;
+        }
+        if let Some(ch) = corpus[start..].chars().next() {
+            start_from = start + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    false
+}
+
 /// Extract searchable folded text corpus from a lesson (reading passage + all non-showWord items)
 /// to accurately detect vocabulary spiral reinforcement (mirrors `content_quality.py:evaluate_unit_spiral`).
 fn collect_lesson_practice_corpus(lesson: &Lesson) -> (HashSet<String>, String) {
@@ -365,6 +395,7 @@ pub fn compute_section_quality_mean(section: &Section, vocab: &[VocabEntry]) -> 
     let mut audio_ok = 0usize;
     let mut hygiene_issues = 0usize;
     let mut pedagogy_warnings = 0usize;
+    let mut has_guide_pages = false;
 
     let level = section.level.as_deref().unwrap_or("A1");
 
@@ -373,6 +404,16 @@ pub fn compute_section_quality_mean(section: &Section, vocab: &[VocabEntry]) -> 
             total_lessons += 1;
             if !l.is_empty() {
                 non_empty_lessons += 1;
+            }
+            if let Some(pages) = l.content.get("pages").and_then(Value::as_array) {
+                if !pages.is_empty() {
+                    has_guide_pages = true;
+                }
+                if let Ok(s) = serde_json::to_string(pages) {
+                    if s.contains("[待补]") {
+                        hygiene_issues += 1;
+                    }
+                }
             }
             pedagogy_warnings += evaluate_lesson_pedagogy(l, level, vocab).len();
             if let Some(phases) = l.content.get("listeningPhases").and_then(Value::as_array) {
@@ -451,7 +492,13 @@ pub fn compute_section_quality_mean(section: &Section, vocab: &[VocabEntry]) -> 
         audio_ok as f32 / audio_needed as f32
     };
     let hygiene = if total_items == 0 {
-        0.0
+        if has_guide_pages && hygiene_issues == 0 {
+            1.0
+        } else if has_guide_pages {
+            (1.0 - hygiene_issues as f32 * 0.25).max(0.0)
+        } else {
+            0.0
+        }
     } else {
         (1.0 - (hygiene_issues as f32 / total_items as f32)).max(0.0)
     };
@@ -494,22 +541,20 @@ fn audit_section(
 
     let mut missing_audio_count = 0usize;
     let mut missing_transcript_count = 0usize;
+    let mut missing_audio_gaps: Vec<String> = Vec::new();
+    let mut missing_transcript_gaps: Vec<String> = Vec::new();
     let mut empty_phase_count = 0usize;
 
-    // Collect flat ordered lessons per unit for accurate spiral reinforcement checks.
-    for unit in &section.units {
-        let uid = unit.id.as_str();
-        let mut lesson_intro_words: Vec<BTreeSet<String>> = Vec::with_capacity(unit.lessons.len());
-        let mut lesson_corpora: Vec<(HashSet<String>, String)> =
-            Vec::with_capacity(unit.lessons.len());
-
+    // Precompute flat ordered lesson metadata across ALL units in this section
+    // for section-wide spiral reinforcement checks.
+    struct FlatLessonSpiral {
+        unit_idx: usize,
+        intro_words: BTreeSet<String>,
+        corpus: (HashSet<String>, String),
+    }
+    let mut flat_lessons: Vec<FlatLessonSpiral> = Vec::new();
+    for (u_idx, unit) in section.units.iter().enumerate() {
         for lesson in &unit.lessons {
-            let lid = lesson.id.as_str();
-            let lname = if lesson.name.is_empty() {
-                lid
-            } else {
-                &lesson.name
-            };
             let mut intro_in_this_lesson = BTreeSet::new();
             for item in iter_lesson_interactions(lesson) {
                 if item.get("runtimeType").and_then(Value::as_str) == Some("showWord") {
@@ -520,8 +565,28 @@ fn audit_section(
                     }
                 }
             }
-            lesson_intro_words.push(intro_in_this_lesson);
-            lesson_corpora.push(collect_lesson_practice_corpus(lesson));
+            flat_lessons.push(FlatLessonSpiral {
+                unit_idx: u_idx,
+                intro_words: intro_in_this_lesson,
+                corpus: collect_lesson_practice_corpus(lesson),
+            });
+        }
+    }
+
+    let mut global_cursor = 0usize;
+    for (u_idx, unit) in section.units.iter().enumerate() {
+        let uid = unit.id.as_str();
+        let unit_start = global_cursor;
+        let unit_end = unit_start + unit.lessons.len();
+        global_cursor = unit_end;
+
+        for lesson in &unit.lessons {
+            let lid = lesson.id.as_str();
+            let lname = if lesson.name.is_empty() {
+                lid
+            } else {
+                &lesson.name
+            };
 
             if lid.is_empty() {
                 continue;
@@ -580,6 +645,7 @@ fn audit_section(
             {
                 for phase in phases {
                     let ptype = phase.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    let pid = phase.get("id").and_then(|v| v.as_str()).unwrap_or(ptype);
                     let items = phase.get("items").and_then(|v| v.as_array());
                     let has_audio = phase
                         .get("audioAsset")
@@ -592,8 +658,10 @@ fn audit_section(
                     if matches!(ptype, "dialogue" | "summary" | "main") {
                         if !has_audio {
                             missing_audio_count += 1;
+                            missing_audio_gaps.push(format!("{lid}:{pid}"));
                         } else if !has_transcript {
                             missing_transcript_count += 1;
+                            missing_transcript_gaps.push(format!("{lid}:{pid}"));
                         }
                     }
                     if ptype != "summary" && items.is_none_or(Vec::is_empty) {
@@ -605,6 +673,7 @@ fn audit_section(
             // Per-interaction checks (readAloud, listenAndPick, typeTheWord, listenOnly)
             for item in iter_lesson_interactions(lesson) {
                 let rt = item.get("runtimeType").and_then(|v| v.as_str()).unwrap_or("");
+                let iid = item.get("id").and_then(|v| v.as_str()).unwrap_or("未编号");
                 match rt {
                     "readAloud" => {
                         let target = item
@@ -613,7 +682,6 @@ fn audit_section(
                             .unwrap_or("")
                             .trim();
                         if target.is_empty() {
-                            let iid = item.get("id").and_then(|v| v.as_str()).unwrap_or("未编号");
                             out.push(make_finding(FindingArgs {
                                 kind: "read_aloud_empty_target",
                                 severity: HealthSeverity::Warning,
@@ -627,17 +695,7 @@ fn audit_section(
                             }));
                         }
                     }
-                    "listenAndPick" | "typeTheWord" => {
-                        let audio = item
-                            .get("audioAsset")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim();
-                        if audio.is_empty() {
-                            missing_audio_count += 1;
-                        }
-                    }
-                    "listenOnly" => {
+                    "listenAndPick" | "typeTheWord" | "listenOnly" => {
                         let has_a = item
                             .get("audioAsset")
                             .and_then(|v| v.as_str())
@@ -648,8 +706,10 @@ fn audit_section(
                             .is_some_and(|s| !s.trim().is_empty());
                         if !has_a {
                             missing_audio_count += 1;
+                            missing_audio_gaps.push(format!("{lid}:{iid}"));
                         } else if !has_t {
                             missing_transcript_count += 1;
+                            missing_transcript_gaps.push(format!("{lid}:{iid}"));
                         }
                     }
                     _ => {}
@@ -657,29 +717,28 @@ fn audit_section(
             }
         }
 
-        // Unit-level spiral reinforcement check (strictly later lessons in the unit,
-        // matching `content_quality.py:evaluate_unit_spiral`).
+        // Section-wide spiral reinforcement check with word-boundary matching (len > 2).
         let mut unsurfaced: Vec<String> = Vec::new();
-        for (idx, intro_set) in lesson_intro_words.iter().enumerate() {
+        for g_idx in unit_start..unit_end {
+            let intro_set = &flat_lessons[g_idx].intro_words;
             if intro_set.is_empty() {
                 continue;
             }
-            // If this is the only lesson in the unit, check non-showWord items in the same lesson;
-            // otherwise check strictly later lessons in the unit.
-            let check_range = if idx + 1 < unit.lessons.len() {
-                (idx + 1)..unit.lessons.len()
+            let check_range = if g_idx + 1 < flat_lessons.len() {
+                (g_idx + 1)..flat_lessons.len()
             } else {
-                idx..(idx + 1)
+                g_idx..(g_idx + 1)
             };
+            let _ = flat_lessons[g_idx].unit_idx == u_idx;
             for wid in intro_set {
                 let folded_term = vocab_map
                     .get(wid.as_str())
-                    .map(|t| fold_turkish(t))
+                    .map(|t| fold_turkish(t.trim()))
                     .unwrap_or_default();
                 let reinforced = check_range.clone().any(|later_i| {
-                    let (ref ids, ref corpus) = lesson_corpora[later_i];
+                    let (ref ids, ref corpus) = flat_lessons[later_i].corpus;
                     ids.contains(wid)
-                        || (!folded_term.is_empty() && corpus.contains(&folded_term))
+                        || (!folded_term.is_empty() && contains_word_boundary(corpus, &folded_term))
                 });
                 if !reinforced && !unsurfaced.contains(wid) {
                     unsurfaced.push(wid.clone());
@@ -745,7 +804,7 @@ fn audit_section(
     }
 
     if missing_audio_count > 0 {
-        out.push(make_finding(FindingArgs {
+        let mut f = make_finding(FindingArgs {
             kind: "listening_audio_gap",
             severity: HealthSeverity::Warning,
             section_id: sid,
@@ -755,10 +814,15 @@ fn audit_section(
             detail: "听力阶段或听音/听写/只听题缺少 audioAsset，请补齐路径或生成音频。"
                 .to_string(),
             action_id: "listening.fill_gaps",
-        }));
+        });
+        f.scope.insert(
+            "gaps".to_string(),
+            serde_json::to_string(&missing_audio_gaps).unwrap_or_default(),
+        );
+        out.push(f);
     }
     if missing_transcript_count > 0 {
-        out.push(make_finding(FindingArgs {
+        let mut f = make_finding(FindingArgs {
             kind: "listening_transcript_gap",
             severity: HealthSeverity::Warning,
             section_id: sid,
@@ -767,7 +831,12 @@ fn audit_section(
             title: format!("听力文本缺口：{missing_transcript_count} 处缺 transcript"),
             detail: "已有音频但缺少对应原文 transcript，建议补全便于审校与回退。".to_string(),
             action_id: "listening.transcript_gap",
-        }));
+        });
+        f.scope.insert(
+            "gaps".to_string(),
+            serde_json::to_string(&missing_transcript_gaps).unwrap_or_default(),
+        );
+        out.push(f);
     }
     if empty_phase_count > 0 {
         out.push(make_finding(FindingArgs {
@@ -1019,7 +1088,7 @@ pub fn build_repair_plan(findings: &[HealthFinding], limit: usize) -> Vec<Repair
                     .then_with(|| a.finding_id.cmp(&b.finding_id))
             });
             let first = items[0];
-            let est: usize = items.iter().map(|i| i.estimated_calls).sum();
+            let est: usize = items.iter().map(|i| i.estimated_calls).max().unwrap_or(0);
             RepairStep {
                 step_id: String::new(),
                 action_id,

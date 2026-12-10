@@ -88,6 +88,18 @@ impl CourseValidator for NativeCourseValidator {
             Err(_) => Vec::new(),
         }
     }
+
+    fn validate_bundle_in_memory(&self, bundle: &CourseBundle) -> Option<ValidationResult> {
+        Some(self.validate_bundle(bundle))
+    }
+
+    fn lint_bundle_in_memory(
+        &self,
+        bundle: &CourseBundle,
+        course_dir: Option<&Path>,
+    ) -> Option<Vec<Problem>> {
+        Some(self.lint_bundle_with_dir(bundle, course_dir))
+    }
 }
 
 fn err(problems: &mut Vec<Problem>, msg: impl Into<String>, path: impl Into<String>) {
@@ -253,6 +265,17 @@ fn validate_bundle_impl(bundle: &CourseBundle, problems: &mut Vec<Problem>) {
     }
 
     // 2. Sections, Units, Lessons structure & ID uniqueness
+    if bundle.index.sections.len() != bundle.sections.len() {
+        err(
+            problems,
+            format!(
+                "Index sections count ({}) does not match sections count ({})",
+                bundle.index.sections.len(),
+                bundle.sections.len()
+            ),
+            "index.json",
+        );
+    }
     let mut section_ids = HashSet::new();
     let mut unit_ids = HashSet::new();
     let mut lesson_ids = HashSet::new();
@@ -267,7 +290,7 @@ fn validate_bundle_impl(bundle: &CourseBundle, problems: &mut Vec<Problem>) {
         }
 
         if let Some(shell) = bundle.index.sections.get(idx_pos) {
-            if !shell.id.is_empty() && shell.id != sid {
+            if shell.id != sid {
                 err(
                     problems,
                     format!(
@@ -815,18 +838,27 @@ fn validate_guide_pages(
                         };
                         let cid = c_obj.get("id").and_then(Value::as_str).unwrap_or("");
                         let label = c_obj.get("label").and_then(Value::as_str).unwrap_or("").trim();
-                        if cid.is_empty() || label.is_empty() {
+                        if cid.is_empty() {
                             err(
                                 problems,
                                 format!("Guide classification {block_id} has an invalid category"),
                                 sec_path,
                             );
-                        } else if !cat_ids.insert(cid) {
-                            err(
-                                problems,
-                                format!("Duplicate category id {cid} in {block_id}"),
-                                sec_path,
-                            );
+                        } else {
+                            if label.is_empty() {
+                                err(
+                                    problems,
+                                    format!("Guide classification {block_id} has an invalid category"),
+                                    sec_path,
+                                );
+                            }
+                            if !cat_ids.insert(cid) {
+                                err(
+                                    problems,
+                                    format!("Duplicate category id {cid} in {block_id}"),
+                                    sec_path,
+                                );
+                            }
                         }
                     }
                     let mut card_ids = HashSet::new();
@@ -1701,7 +1733,10 @@ fn validate_interaction(
                         sec_path,
                     );
                 }
-                let uniq: HashSet<String> = strs.iter().map(|s| s.trim().to_lowercase()).collect();
+                let uniq: HashSet<String> = strs
+                    .iter()
+                    .map(|s| crate::grading::fold_turkish(s.trim()))
+                    .collect();
                 if uniq.len() != strs.len() {
                     err(problems, format!("{loc} has duplicate options"), sec_path);
                 }
@@ -1734,7 +1769,10 @@ fn validate_interaction(
                         sec_path,
                     );
                 }
-                let uniq: HashSet<String> = strs.iter().map(|s| s.trim().to_lowercase()).collect();
+                let uniq: HashSet<String> = strs
+                    .iter()
+                    .map(|s| crate::grading::fold_turkish(s.trim()))
+                    .collect();
                 if uniq.len() != strs.len() {
                     err(problems, format!("{loc} has duplicate options"), sec_path);
                 }

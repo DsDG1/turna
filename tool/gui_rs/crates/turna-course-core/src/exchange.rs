@@ -198,6 +198,9 @@ pub fn import_expressions_csv(
     let i_audio = col(&["audioAsset", "audio_asset", "audio"]);
     let i_tags = col(&["tags"]);
     let i_level = col(&["level"]);
+    if i_term.is_none() && i_id.is_none() {
+        return Err(CourseError::Csv("CSV 缺少必需列 `id` 或 `term`".to_string()));
+    }
 
     let mut merged = existing.to_vec();
     let mut idx_by_id: HashMap<String, usize> = merged
@@ -207,7 +210,7 @@ pub fn import_expressions_csv(
         .collect();
     let mut touched = 0usize;
 
-    for rec in rdr.records() {
+    for (row_idx, rec) in rdr.records().enumerate() {
         let rec = rec.map_err(|e| CourseError::Csv(e.to_string()))?;
         let get = |idx: Option<usize>| -> String {
             idx.and_then(|i| rec.get(i))
@@ -215,17 +218,21 @@ pub fn import_expressions_csv(
                 .trim()
                 .to_string()
         };
+        let raw_id = get(i_id);
         let term = get(i_term);
-        if term.is_empty() {
+        if term.is_empty() && raw_id.is_empty() {
             continue;
         }
-        let id = {
-            let raw_id = get(i_id);
-            if raw_id.is_empty() {
-                CourseBundle::next_short_id("e")
-            } else {
-                raw_id
-            }
+        if term.is_empty() && !idx_by_id.contains_key(&raw_id) {
+            return Err(CourseError::Csv(format!(
+                "第 {} 行表达 term 不能为空",
+                row_idx + 2
+            )));
+        }
+        let id = if raw_id.is_empty() {
+            CourseBundle::next_short_id("e")
+        } else {
+            raw_id
         };
         let translation = get(i_trans);
         let pronunciation = {
@@ -243,12 +250,22 @@ pub fn import_expressions_csv(
             if s.is_empty() {
                 None
             } else {
+                if !crate::pedagogy::is_valid_cefr_level(&s) {
+                    return Err(CourseError::Csv(format!(
+                        "第 {} 行表达 level「{s}」不是有效 CEFR 等级",
+                        row_idx + 2
+                    )));
+                }
                 Some(s)
             }
         };
         if let Some(&pos) = idx_by_id.get(&id) {
-            merged[pos].term = term;
-            merged[pos].translation = translation;
+            if !term.is_empty() {
+                merged[pos].term = term;
+            }
+            if i_trans.is_some() {
+                merged[pos].translation = translation;
+            }
             if i_pron.is_some() {
                 merged[pos].pronunciation = pronunciation;
             }
@@ -349,6 +366,9 @@ pub fn import_grammar_csv(
     let i_ex_expr = col(&["exampleExpressionIds", "example_expression_ids"]);
     let i_ex_sent = col(&["exampleSentenceIds", "example_sentence_ids"]);
     let i_level = col(&["level"]);
+    if i_title.is_none() && i_id.is_none() {
+        return Err(CourseError::Csv("CSV 缺少必需列 `id` 或 `title`".to_string()));
+    }
 
     let mut merged = existing.to_vec();
     let mut idx_by_id: HashMap<String, usize> = merged
@@ -358,7 +378,7 @@ pub fn import_grammar_csv(
         .collect();
     let mut touched = 0usize;
 
-    for rec in rdr.records() {
+    for (row_idx, rec) in rdr.records().enumerate() {
         let rec = rec.map_err(|e| CourseError::Csv(e.to_string()))?;
         let get = |idx: Option<usize>| -> String {
             idx.and_then(|i| rec.get(i))
@@ -366,17 +386,21 @@ pub fn import_grammar_csv(
                 .trim()
                 .to_string()
         };
+        let raw_id = get(i_id);
         let title = get(i_title);
-        if title.is_empty() {
+        if title.is_empty() && raw_id.is_empty() {
             continue;
         }
-        let id = {
-            let raw_id = get(i_id);
-            if raw_id.is_empty() {
-                CourseBundle::next_short_id("g")
-            } else {
-                raw_id
-            }
+        if title.is_empty() && !idx_by_id.contains_key(&raw_id) {
+            return Err(CourseError::Csv(format!(
+                "第 {} 行语法 title 不能为空",
+                row_idx + 2
+            )));
+        }
+        let id = if raw_id.is_empty() {
+            CourseBundle::next_short_id("g")
+        } else {
+            raw_id
         };
         let explanation = get(i_explanation);
         let example_expression_ids = parse_csv_tags(&get(i_ex_expr));
@@ -386,21 +410,29 @@ pub fn import_grammar_csv(
             if s.is_empty() {
                 None
             } else {
+                if !crate::pedagogy::is_valid_cefr_level(&s) {
+                    return Err(CourseError::Csv(format!(
+                        "第 {} 行语法 level「{s}」不是有效 CEFR 等级",
+                        row_idx + 2
+                    )));
+                }
                 Some(s)
             }
         };
         if let Some(&pos) = idx_by_id.get(&id) {
-            merged[pos].title = title;
-            if !explanation.is_empty() {
+            if !title.is_empty() {
+                merged[pos].title = title;
+            }
+            if i_explanation.is_some() {
                 merged[pos].explanation = explanation;
             }
-            if !example_expression_ids.is_empty() {
+            if i_ex_expr.is_some() {
                 merged[pos].example_expression_ids = example_expression_ids;
             }
-            if !example_sentence_ids.is_empty() {
+            if i_ex_sent.is_some() {
                 merged[pos].example_sentence_ids = example_sentence_ids;
             }
-            if level.is_some() {
+            if i_level.is_some() {
                 merged[pos].level = level;
             }
         } else {
@@ -421,7 +453,7 @@ pub fn import_grammar_csv(
     Ok((merged, touched))
 }
 
-/// Export all 3 resource tables as a unified JSON Resource Pack.
+/// Export all 3 resource tables as a unified JSON Resource Pack atomically.
 pub fn export_resource_pack(
     bundle: &CourseBundle,
     path: impl AsRef<Path>,
@@ -431,12 +463,7 @@ pub fn export_resource_pack(
         expressions: bundle.expressions.clone(),
         grammar_points: bundle.grammar_points.clone(),
     };
-    let json = serde_json::to_string_pretty(&pack)?;
-    fs::write(path.as_ref(), format!("{json}\n")).map_err(|e| CourseError::Io {
-        path: path.as_ref().to_path_buf(),
-        source: e,
-    })?;
-    Ok(())
+    crate::io::write_json_atomic(path.as_ref(), &pack)
 }
 
 /// Import a unified JSON Resource Pack into `bundle` (merge by ID or full replace).
