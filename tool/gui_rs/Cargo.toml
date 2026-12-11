@@ -47,3 +47,7 @@ quick-xml = "0.37"
 pdf-extract = "0.7"
 rusqlite = { version = "0.36", features = ["bundled"] }
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

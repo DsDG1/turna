@@ -8,6 +8,8 @@ on:
     paths:
       - 'tool/gui_rs/**'
       - '.github/workflows/gui_rs_ci.yml'
+      - 'assets/courses/nouveau-turkish/**'
+      - 'tool/course_cli.py'
   pull_request:
     branches:
       - master
@@ -15,13 +17,30 @@ on:
     paths:
       - 'tool/gui_rs/**'
       - '.github/workflows/gui_rs_ci.yml'
+      - 'assets/courses/nouveau-turkish/**'
+      - 'tool/course_cli.py'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
 jobs:
-  check-windows:
-    runs-on: windows-latest
+  check:
+    name: Check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: tool/gui_rs
@@ -29,13 +48,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: tool/gui_rs
+          cache-on-failure: true
 
       - name: Configure git identity for workspace tests
         run: |
@@ -49,4 +75,5 @@ jobs:
         run: cargo test --locked --workspace
 
       - name: Build single-file release executable
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
         run: cargo build --locked --release -p turna-gui

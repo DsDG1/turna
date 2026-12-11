@@ -8,6 +8,7 @@ on:
       - "lib/**"
       - "test/**"
       - "tool/**"
+      - "!tool/gui_rs/**"
       - "assets/**"
       - "pubspec.yaml"
       - "pubspec.lock"
@@ -22,6 +23,7 @@ on:
       - "lib/**"
       - "test/**"
       - "tool/**"
+      - "!tool/gui_rs/**"
       - "assets/**"
       - "pubspec.yaml"
       - "pubspec.lock"
@@ -33,9 +35,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
+    name: Flutter & Release Smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -45,8 +53,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: tool/gui/pyproject.toml
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -119,16 +125,54 @@ jobs:
         with:
           name: lcov-info
           path: coverage/lcov.info
+          retention-days: 14
+
+      - name: Set up JDK 17
+        # Match firebase_app_distribution.yml: ubuntu-latest defaults to JDK 25
+        # (class file major version 69), which Gradle 8.14 rejects.
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build release smoke test
+        # Web is skipped because CI does not need the web artifact; content
+        # validation is skipped here because course_validation.yml already
+        # validates course assets on content changes. --allow-version-mismatch
+        # because the smoke label is off-version on purpose (pubspec stays
+        # the single source of release versioning). --skip-native because
+        # the arm64 .so build (build.sh + NDK r28c + pinned protoc) is
+        # verified end-to-end by the official_anki workflow; this job has
+        # no rust/NDK toolchain on purpose.
+        run: python3 tool/build_release.py --version ci-smoke --skip-web --skip-content-validation --allow-version-mismatch --skip-native
+
+  python-gui-tools:
+    name: Python GUI & Tool Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tool/gui/pyproject.toml
 
       - name: Install Qt system libraries for headless GUI tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgl1 libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0
 
       - name: Install GUI editor dependencies
         # [ocr] pulls Pillow/pytesseract/PyMuPDF: test_experience_ocr runs in
         # the full tier and imports PIL directly.
-        run: python3 -m pip install "./tool/gui[dev,ocr]"
+        # tool/librelingo_import.py (covered by test/librelingo_import_test.py)
+        # is the only root-python tool with a third-party dependency (pyyaml).
+        run: python3 -m pip install "./tool/gui[dev,ocr]" pyyaml
 
       - name: Configure git identity for GUI library tests
         # Runner images ship no global git identity; test_git_library's
@@ -165,27 +209,4 @@ jobs:
         run: python3 run_gui_tests.py full -j 4
 
       - name: Run Python tool tests
-        # tool/librelingo_import.py (covered by test/librelingo_import_test.py)
-        # is the only root-python tool with a third-party dependency.
-        run: |
-          python3 -m pip install pyyaml
-          python3 -m unittest discover -s test -p "*_test.py"
-
-      - name: Set up JDK 17
-        # Match firebase_app_distribution.yml: ubuntu-latest defaults to JDK 25
-        # (class file major version 69), which Gradle 8.14 rejects.
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Build release smoke test
-        # Web is skipped because CI does not need the web artifact; content
-        # validation is skipped here because course_validation.yml already
-        # validates course assets on content changes. --allow-version-mismatch
-        # because the smoke label is off-version on purpose (pubspec stays
-        # the single source of release versioning). --skip-native because
-        # the arm64 .so build (build.sh + NDK r28c + pinned protoc) is
-        # verified end-to-end by the official_anki workflow; this job has
-        # no rust/NDK toolchain on purpose.
-        run: python3 tool/build_release.py --version ci-smoke --skip-web --skip-content-validation --allow-version-mismatch --skip-native
+        run: python3 -m unittest discover -s test -p "*_test.py"

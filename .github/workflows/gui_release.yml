@@ -19,9 +19,14 @@ on:
 permissions:
   contents: write # required to create the GitHub Release (tag builds only)
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -102,6 +107,7 @@ jobs:
         with:
           name: turna-gui-exe
           path: dist/turna-gui.exe
+          retention-days: 14
 
       - name: Attach exe to GitHub Release
         if: github.event_name == 'push'

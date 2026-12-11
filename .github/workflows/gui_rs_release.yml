@@ -7,11 +7,37 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 
 jobs:
-  build-windows:
-    runs-on: windows-latest
+  build:
+    name: Build (${{ matrix.target_name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target_name: windows-x86_64
+            bin_name: turna-gui.exe
+            asset_name: turna-gui-windows-x86_64.exe
+          - os: ubuntu-latest
+            target_name: linux-x86_64
+            bin_name: turna-gui
+            asset_name: turna-gui-linux-x86_64
+          - os: macos-latest
+            target_name: macos-arm64
+            bin_name: turna-gui
+            asset_name: turna-gui-macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: tool/gui_rs
@@ -19,13 +45,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: tool/gui_rs
+          cache-on-failure: true
 
       - name: Configure git identity for workspace tests
         run: |
@@ -41,15 +74,60 @@ jobs:
       - name: Build single-file release executable
         run: cargo build --locked --release -p turna-gui
 
+      - name: Stage release binary and SHA-256 checksum (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $asset = "${{ matrix.asset_name }}"
+          Copy-Item "target/release/${{ matrix.bin_name }}" "dist/$asset" -Force
+          $hash = (Get-FileHash "dist/$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path dist) "$asset.sha256"), "$hash  $asset`n")
+
+      - name: Stage release binary and SHA-256 checksum (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          cp "target/release/${{ matrix.bin_name }}" "dist/${{ matrix.asset_name }}"
+          (cd dist && sha256sum "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256")
+
+      - name: Stage release binary and SHA-256 checksum (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist
+          cp "target/release/${{ matrix.bin_name }}" "dist/${{ matrix.asset_name }}"
+          (cd dist && shasum -a 256 "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256")
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: turna-gui-windows-x86_64
-          path: tool/gui_rs/target/release/turna-gui.exe
+          name: turna-gui-${{ matrix.target_name }}
+          path: tool/gui_rs/dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/gui-rs-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Merge SHA-256 checksums
+        run: |
+          cat release-assets/*.sha256 > release-assets/SHA256SUMS.txt
+          rm -f release-assets/*.sha256
+          ls -lh release-assets
 
       - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/gui-rs-v')
         uses: softprops/action-gh-release@v2
         with:
-          files: tool/gui_rs/target/release/turna-gui.exe
+          files: release-assets/*
           generate_release_notes: true
