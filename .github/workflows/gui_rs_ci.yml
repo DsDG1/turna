@@ -1,0 +1,52 @@
+name: Turna GUI (Rust) CI
+
+on:
+  push:
+    branches:
+      - master
+      - Notwish
+    paths:
+      - 'tool/gui_rs/**'
+      - '.github/workflows/gui_rs_ci.yml'
+  pull_request:
+    branches:
+      - master
+      - Notwish
+    paths:
+      - 'tool/gui_rs/**'
+      - '.github/workflows/gui_rs_ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  check-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: tool/gui_rs
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tool/gui_rs
+
+      - name: Configure git identity for workspace tests
+        run: |
+          git config --global user.name "turna-ci"
+          git config --global user.email "ci@turna.invalid"
+
+      - name: Run Clippy lint gate
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Run full workspace tests
+        run: cargo test --locked --workspace
+
+      - name: Build single-file release executable
+        run: cargo build --locked --release -p turna-gui

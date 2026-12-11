@@ -108,6 +108,10 @@ pub struct AppSettings {
 
     // Web Preview SSH alias
     pub preview_ssh_target: String,
+
+    /// Optional test/sandbox config path override — NEVER persisted to disk.
+    #[serde(skip)]
+    pub config_path_override: Option<PathBuf>,
 }
 
 impl Default for AppSettings {
@@ -172,6 +176,7 @@ impl Default for AppSettings {
             tts_group_id: String::new(),
             tts_only_missing: true,
             preview_ssh_target: "turna".to_string(),
+            config_path_override: None,
         }
     }
 }
@@ -267,7 +272,7 @@ impl AppSettings {
     }
 
     pub fn save(&self) {
-        let Some(path) = Self::config_path() else {
+        let Some(path) = self.config_path_override.clone().or_else(Self::config_path) else {
             return;
         };
         if let Some(parent) = path.parent() {
@@ -389,7 +394,12 @@ pub struct OperationLog {
 
 impl Default for OperationLog {
     fn default() -> Self {
-        let dir = AppSettings::log_dir();
+        Self::with_dir(AppSettings::log_dir())
+    }
+}
+
+impl OperationLog {
+    pub fn with_dir(dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&dir);
         purge_expired_logs(&dir);
         let log_path = dir.join("operations.jsonl");
@@ -402,9 +412,7 @@ impl Default for OperationLog {
         log.reload();
         log
     }
-}
 
-impl OperationLog {
     pub fn reload(&mut self) {
         self.entries.clear();
         if let Ok(raw) = fs::read_to_string(&self.log_path) {

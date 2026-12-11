@@ -1,7 +1,7 @@
 # Turna build automation.
 # Run `make help` to list targets.
 
-.PHONY: help gen format-check analyze test test-python lint-gui guard-gui test-gui docs-install docs-serve docs-build build-release build-release-smoke build-ohos ci clean
+.PHONY: help gen format-check analyze test test-python lint-gui guard-gui test-gui lint-gui-rs test-gui-rs build-gui-rs docs-install docs-serve docs-build build-release build-release-smoke build-ohos ci clean
 
 # Pick the available Python executable instead of encoding one spelling.
 PYTHON ?= $(shell if command -v python3 >/dev/null 2>&1; then echo python3; else echo python; fi)
@@ -44,6 +44,15 @@ guard-gui: ## Enforce tool/gui layering + ratchet contract
 test-gui: ## Run GUI editor tests (full tier, one subprocess per module)
 	cd tool/gui && $(PYTHON) run_gui_tests.py full -j 4
 
+lint-gui-rs: ## Run Clippy lint gate on Rust GUI workspace
+	cargo clippy --manifest-path tool/gui_rs/Cargo.toml --locked --workspace --all-targets -- -D warnings
+
+test-gui-rs: ## Run Rust GUI workspace tests
+	cargo test --manifest-path tool/gui_rs/Cargo.toml --locked --workspace
+
+build-gui-rs: ## Build single-file release executable for Rust GUI
+	cargo build --manifest-path tool/gui_rs/Cargo.toml --locked --release -p turna-gui
+
 docs-install: ## Install OpenWiki site dependencies
 	$(PYTHON) -m pip install -r requirements-docs.txt
 
@@ -67,7 +76,7 @@ build-release-smoke: ## Quick build smoke test (skips web, content validation, a
 build-ohos: ## Build signed OHOS debug hap with fork SDK and generated-cache cleanup
 	$(PYTHON) tool/build_ohos.py hap --debug
 
-ci: format-check analyze test test-python lint-gui guard-gui test-gui build-release-smoke ## Run the full local CI equivalent
+ci: format-check analyze test test-python lint-gui guard-gui test-gui lint-gui-rs test-gui-rs build-release-smoke ## Run the full local CI equivalent
 
 clean: ## Clean build artifacts
 	flutter clean && flutter pub get

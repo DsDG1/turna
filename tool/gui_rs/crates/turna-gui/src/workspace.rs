@@ -250,6 +250,7 @@ pub struct WorkspaceState {
     pub dock_state: DockState<Pane>,
     pub active_preset: WorkspacePreset,
     float_cascade: usize,
+    layout_path_override: Option<PathBuf>,
 }
 
 impl Default for WorkspaceState {
@@ -258,11 +259,20 @@ impl Default for WorkspaceState {
             dock_state: WorkspacePreset::Authoring.build_dock_state(),
             active_preset: WorkspacePreset::Authoring,
             float_cascade: 0,
+            layout_path_override: None,
         }
     }
 }
 
 impl WorkspaceState {
+    #[cfg(test)]
+    pub(crate) fn with_layout_path(path: PathBuf) -> Self {
+        Self {
+            layout_path_override: Some(path),
+            ..Self::default()
+        }
+    }
+
     pub fn layout_path() -> Option<PathBuf> {
         directories::ProjectDirs::from("com", "turna", "TurnaCourseEditor")
             .map(|d| d.config_dir().join("workspace_layout.json"))
@@ -280,13 +290,18 @@ impl WorkspaceState {
                 dock_state: persisted.dock_state,
                 active_preset: persisted.active_preset,
                 float_cascade: 0,
+                layout_path_override: None,
             },
             _ => Self::default(),
         }
     }
 
     pub fn save(&self) {
-        let Some(path) = Self::layout_path() else {
+        let Some(path) = self
+            .layout_path_override
+            .clone()
+            .or_else(Self::layout_path)
+        else {
             return;
         };
         if let Some(parent) = path.parent() {

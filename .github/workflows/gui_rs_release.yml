@@ -2,11 +2,6 @@ name: Turna GUI (Rust) Release
 
 on:
   push:
-    branches:
-      - master
-    paths:
-      - 'tool/gui_rs/**'
-      - '.github/workflows/gui_rs_release.yml'
     tags:
       - 'gui-rs-v*'
   workflow_dispatch:
@@ -32,14 +27,19 @@ jobs:
         with:
           workspaces: tool/gui_rs
 
+      - name: Configure git identity for workspace tests
+        run: |
+          git config --global user.name "turna-ci"
+          git config --global user.email "ci@turna.invalid"
+
       - name: Run Clippy lint gate
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run full workspace tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Build single-file release executable
-        run: cargo build --release -p turna-gui
+        run: cargo build --locked --release -p turna-gui
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
