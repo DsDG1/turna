@@ -4,8 +4,15 @@
 //! `[listening]`, `[dialogue]`, `[guide]`, `[reading]`, `[mastery]`, `[mixed]` directives
 //! from prompts to Turna lesson templates and plans multi-template generation batches.
 
+use std::sync::OnceLock;
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+
+fn genre_tag_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\[([a-zA-Z]+)\]").expect("valid genre tag regex"))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GenreTemplateMeta {
@@ -141,7 +148,7 @@ pub fn template_label(template: &str) -> &'static str {
 
 /// Return the first recognized genre tag (e.g. `"[intro]"`) found in `text`.
 pub fn parse_genre_tag(text: &str) -> Option<String> {
-    let re = Regex::new(r"\[([a-zA-Z]+)\]").ok()?;
+    let re = genre_tag_re();
     for cap in re.captures_iter(text) {
         let tag = format!("[{}]", cap[1].to_ascii_lowercase());
         if find_genre_meta(&tag).is_some() {
@@ -153,9 +160,7 @@ pub fn parse_genre_tag(text: &str) -> Option<String> {
 
 /// Return all unique recognized genre tags found in `text`, preserving first-seen order.
 pub fn genre_tags_in_text(text: &str) -> Vec<String> {
-    let Ok(re) = Regex::new(r"\[([a-zA-Z]+)\]") else {
-        return Vec::new();
-    };
+    let re = genre_tag_re();
     let mut found = Vec::new();
     for cap in re.captures_iter(text) {
         let tag = format!("[{}]", cap[1].to_ascii_lowercase());
@@ -221,9 +226,7 @@ impl GenreBatchPlan {
 
 /// Parse ordered `[genre]` directives and their associated topic segments from a prompt string.
 pub fn parse_genre_directives(text: &str) -> Vec<GenreBatchDirective> {
-    let Ok(re) = Regex::new(r"\[([a-zA-Z]+)\]") else {
-        return Vec::new();
-    };
+    let re = genre_tag_re();
     let matches: Vec<(usize, usize, &'static GenreTemplateMeta)> = re
         .captures_iter(text)
         .filter_map(|cap| {

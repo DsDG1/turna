@@ -13,7 +13,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use futures_util::future::join_all;
 use quick_xml::events::Event;
@@ -556,12 +556,22 @@ pub fn slugify(text: &str) -> String {
 
 /// Promote plain-text unit lines (`Ünite 1`, `Bölüm 2`, `1. Title`, `**Bold**`) to `##` headings.
 pub fn promote_plain_headings(text: &str) -> String {
-    let unit_re = Regex::new(
-        r"(?i)^\s*(Ünite|Unite|Bölüm|Bolum|Ders|Unit|Lesson|Chapter|Module|单元|模块|第\s*\d+\s*[章节课])\b(.*)$",
-    )
-    .unwrap();
-    let num_re = Regex::new(r"^\s*(\d{1,2}(?:\.\d{1,2})?)\s*[\.\)、:：]\s+(\S.*)$").unwrap();
-    let bold_re = Regex::new(r"^\s*(?:\*\*|__)(.+?)(?:\*\*|__)\s*$").unwrap();
+    static UNIT_RE: OnceLock<Regex> = OnceLock::new();
+    static NUM_RE: OnceLock<Regex> = OnceLock::new();
+    static BOLD_RE: OnceLock<Regex> = OnceLock::new();
+    let unit_re = UNIT_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^\s*(Ünite|Unite|Bölüm|Bolum|Ders|Unit|Lesson|Chapter|Module|单元|模块|第\s*\d+\s*[章节课])\b(.*)$",
+        )
+        .expect("valid unit heading regex")
+    });
+    let num_re = NUM_RE.get_or_init(|| {
+        Regex::new(r"^\s*(\d{1,2}(?:\.\d{1,2})?)\s*[\.\)、:：]\s+(\S.*)$")
+            .expect("valid numbered heading regex")
+    });
+    let bold_re = BOLD_RE.get_or_init(|| {
+        Regex::new(r"^\s*(?:\*\*|__)(.+?)(?:\*\*|__)\s*$").expect("valid bold heading regex")
+    });
 
     let mut out = Vec::new();
     for line in text.lines() {
@@ -593,7 +603,9 @@ pub fn promote_plain_headings(text: &str) -> String {
 /// Automatically split a textbook/syllabus document into chapters (ATX headings take priority
 /// before promoting plain-text unit headings, avoiding false splits inside rich Markdown).
 pub fn split_chapters_auto(raw: &str) -> Vec<Chapter> {
-    let heading_re = Regex::new(r"^(#{1,3})\s+(.+?)\s*#*\s*$").unwrap();
+    static HEADING_RE: OnceLock<Regex> = OnceLock::new();
+    let heading_re = HEADING_RE
+        .get_or_init(|| Regex::new(r"^(#{1,3})\s+(.+?)\s*#*\s*$").expect("valid heading regex"));
     let raw_h2 = raw
         .lines()
         .filter(|l| {
@@ -2165,12 +2177,6 @@ impl TextbookProject {
             .filter(|k| k.selected && k.kind == "grammar")
             .take(40)
             .map(|k| json!({"id": k.id, "title": k.term, "explanation": k.translation}))
-            .collect();
-        let _used_ids: BTreeSet<&str> = self
-            .knowledge
-            .iter()
-            .filter(|k| k.selected)
-            .map(|k| k.id.as_str())
             .collect();
         json!({
             "vocab": vocab,

@@ -17,12 +17,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::Semaphore;
 use turna_course_core::{
-    evaluate_lesson_pedagogy, extract_section_resources, fold_turkish, iter_lesson_interactions,
-    level_rule, pedagogy_prompt_block, write_files_to_dir, CourseBundle, CourseIndex,
-    CourseValidator, Lesson, NativeCourseValidator, ProblemLevel, Section, SectionShell, Unit,
+    build_vocab_role_map, evaluate_lesson_pedagogy_with_roles, extract_section_resources,
+    fold_turkish, iter_lesson_interactions, level_rule, pedagogy_prompt_block, CourseBundle,
+    CourseIndex, Lesson, NativeCourseValidator, ProblemLevel, Section, SectionShell, Unit,
 };
 
-use crate::ai_bench::{count_mcq_duplicate_options, probe_section_hygiene_with_errors};
+use crate::ai_bench::probe_section_hygiene_with_errors;
 use crate::client::AiClient;
 use crate::config::{AiConfig, AiError, ChatMessage};
 
@@ -285,6 +285,14 @@ fn template_hint_types(template: &str) -> Option<&'static [&'static str]> {
 /// Evaluate per-lesson interaction diversity, template hint match, and dominant-type share
 /// (mirrors `content_quality.py:evaluate_lesson_balance`).
 pub fn evaluate_lesson_balance(lesson: &Lesson) -> LessonBalanceReport {
+    if lesson.template.as_deref().unwrap_or("mixed").trim() == "guide" {
+        return evaluate_lesson_balance_with_items(lesson, &[]);
+    }
+    let items = iter_lesson_interactions(lesson);
+    evaluate_lesson_balance_with_items(lesson, &items)
+}
+
+fn evaluate_lesson_balance_with_items(lesson: &Lesson, items: &[&Value]) -> LessonBalanceReport {
     let tpl = lesson.template.as_deref().unwrap_or("mixed").trim();
     if tpl == "guide" {
         let pages = lesson
@@ -322,9 +330,8 @@ pub fn evaluate_lesson_balance(lesson: &Lesson) -> LessonBalanceReport {
         };
     }
 
-    let items = iter_lesson_interactions(lesson);
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for it in &items {
+    for it in items {
         if let Some(rt) = it
             .get("runtimeType")
             .and_then(Value::as_str)
@@ -445,84 +452,85 @@ pub fn evaluate_unit_spiral(section: &Section) -> UnitSpiralReport {
         .iter()
         .flat_map(|u| u.lessons.iter())
         .collect();
-    let lesson_items: Vec<Vec<&Value>> = ordered_lessons
-        .iter()
-        .map(|l| iter_lesson_interactions(l))
-        .collect();
 
-    // Preserve first-seen insertion order via Vec + HashMap
+    // Precompute per-lesson `(word_ids, folded_texts)` once in O(L * I) instead of
+    // re-folding per `(word, lesson, item)`.
     let mut intro_order: Vec<String> = Vec::new();
     let mut intro_lesson: HashMap<String, (usize, String)> = HashMap::new();
-    for (idx, (lesson, items)) in ordered_lessons.iter().zip(&lesson_items).enumerate() {
-        for it in items {
+    let mut lesson_indices: Vec<(HashSet<String>, Vec<String>)> =
+        Vec::with_capacity(ordered_lessons.len());
+
+    for (idx, lesson) in ordered_lessons.iter().enumerate() {
+        let items = iter_lesson_interactions(lesson);
+        let mut word_ids: HashSet<String> = HashSet::new();
+        let mut folded_texts: Vec<String> = Vec::new();
+
+        if let Some(wfm) = lesson
+            .content
+            .get("readingPassage")
+            .and_then(|rp| rp.get("wordFormMap"))
+            .and_then(Value::as_object)
+        {
+            for v in wfm.values() {
+                if let Some(s) = v.as_str() {
+                    word_ids.insert(s.to_string());
+                }
+            }
+        }
+
+        for it in &items {
             if let Some(wid) = it
                 .get("wordId")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
+                word_ids.insert(wid.to_string());
                 if word_map.contains_key(wid) && !intro_lesson.contains_key(wid) {
                     intro_order.push(wid.to_string());
                     intro_lesson.insert(wid.to_string(), (idx, lesson.id.clone()));
                 }
             }
+            for arr_field in ["options", "choices", "scrambled", "correct"] {
+                if let Some(arr) = it.get(arr_field).and_then(Value::as_array) {
+                    for v in arr {
+                        if let Some(s) = v.as_str() {
+                            folded_texts.push(fold_turkish(s));
+                        }
+                    }
+                }
+            }
+            for str_field in [
+                "expected",
+                "expectedAnswer",
+                "answer",
+                "targetText",
+                "prompt",
+                "sentence",
+            ] {
+                if let Some(s) = it.get(str_field).and_then(Value::as_str) {
+                    folded_texts.push(fold_turkish(s));
+                }
+            }
         }
+        lesson_indices.push((word_ids, folded_texts));
     }
 
     let mut surfaced: HashSet<String> = HashSet::new();
     for (wid, (intro_idx, _)) in &intro_lesson {
         let term = word_map.get(wid).map(String::as_str).unwrap_or("");
         let folded_term = fold_turkish(term);
-        for (lesson, items) in ordered_lessons.iter().zip(&lesson_items).skip(intro_idx + 1) {
-            let in_word_form_map = lesson
-                .content
-                .get("readingPassage")
-                .and_then(|rp| rp.get("wordFormMap"))
-                .and_then(Value::as_object)
-                .is_some_and(|m| m.values().any(|v| v.as_str() == Some(wid.as_str())));
-            if in_word_form_map {
+        let allow_substr = folded_term.chars().count() > 2;
+        for (l_word_ids, l_folded_texts) in lesson_indices.iter().skip(intro_idx + 1) {
+            if l_word_ids.contains(wid.as_str()) {
                 surfaced.insert(wid.clone());
                 break;
             }
-            let mut found = false;
-            for it in items {
-                if it.get("wordId").and_then(Value::as_str).map(str::trim) == Some(wid.as_str()) {
-                    found = true;
-                    break;
-                }
-                if !folded_term.is_empty() {
-                    let mut values: Vec<String> = Vec::new();
-                    for arr_field in ["options", "choices", "scrambled", "correct"] {
-                        if let Some(arr) = it.get(arr_field).and_then(Value::as_array) {
-                            for v in arr {
-                                if let Some(s) = v.as_str() {
-                                    values.push(fold_turkish(s));
-                                }
-                            }
-                        }
-                    }
-                    for str_field in [
-                        "expected",
-                        "expectedAnswer",
-                        "answer",
-                        "targetText",
-                        "prompt",
-                        "sentence",
-                    ] {
-                        if let Some(s) = it.get(str_field).and_then(Value::as_str) {
-                            values.push(fold_turkish(s));
-                        }
-                    }
-                    if values.iter().any(|v| {
-                        v == &folded_term
-                            || (folded_term.chars().count() > 2 && v.contains(&folded_term))
-                    }) {
-                        found = true;
-                        break;
-                    }
-                }
-            }
-            if found {
+            if !folded_term.is_empty()
+                && l_folded_texts
+                    .iter()
+                    .any(|v| v == &folded_term || (allow_substr && v.contains(&folded_term)))
+            {
                 surfaced.insert(wid.clone());
                 break;
             }
@@ -629,17 +637,18 @@ pub fn score_section_quality_with_errors(
 ) -> QualityReport {
     let mut lesson_count = 0usize;
     let mut empty_lessons = 0usize;
-    let mut rts = HashSet::new();
+    let mut rts: HashSet<&str> = HashSet::new();
     let mut notes = Vec::new();
     let mut issues = Vec::new();
 
     let sec_level = section.level.as_deref().unwrap_or("A1");
     let rule = level_rule(sec_level);
     let (embedded_words, _embedded_exprs, _embedded_grammar) = extract_section_resources(section);
+    let vocab_roles = build_vocab_role_map(&embedded_words);
 
-    // 1. Collect section defined words for coverage check
+    // 1. Collect section defined words for coverage check (pre-folding terms once)
     let mut word_hits: HashMap<String, usize> = HashMap::new();
-    let mut word_terms: Vec<(String, String)> = Vec::new();
+    let mut word_terms: Vec<(String, String, String)> = Vec::new();
     if let Some(words) = section.extra.get("words").and_then(Value::as_array) {
         for w in words {
             if let Some(wid) = w
@@ -654,8 +663,9 @@ pub fn score_section_quality_with_errors(
                     .unwrap_or("")
                     .trim()
                     .to_string();
+                let folded = fold_turkish(&term);
                 word_hits.insert(wid.to_string(), 0);
-                word_terms.push((wid.to_string(), term));
+                word_terms.push((wid.to_string(), term, folded));
             }
         }
     }
@@ -663,6 +673,7 @@ pub fn score_section_quality_with_errors(
     let mut balance_scores: Vec<f32> = Vec::new();
     let mut mcq_total = 0usize;
     let mut mcq_penalties = 0.0f32;
+    let mut dup_count = 0usize;
     let mut sentence_checked = 0usize;
     let mut sentence_long_hits = 0usize;
     let mut pedagogy_level_penalties = 0usize;
@@ -674,6 +685,7 @@ pub fn score_section_quality_with_errors(
     let mut listening_item_count = 0usize;
     let mut listening_item_missing = 0usize;
     let mut missing_rt_items = 0usize;
+    let mut blob_buf = String::new();
 
     for u in &section.units {
         for l in &u.lessons {
@@ -689,12 +701,14 @@ pub fn score_section_quality_with_errors(
             }
 
             let items = iter_lesson_interactions(l);
-            for rt in l.collect_interaction_types() {
-                rts.insert(rt);
+            for it in &items {
+                if let Some(rt) = it.get("runtimeType").and_then(Value::as_str) {
+                    rts.insert(rt);
+                }
             }
 
-            // Per-lesson balance evaluation
-            let bal = evaluate_lesson_balance(l);
+            // Per-lesson balance evaluation reusing already-collected items
+            let bal = evaluate_lesson_balance_with_items(l, &items);
             balance_scores.push(bal.score);
             for msg in bal.issues {
                 issues.push(ContentQualityIssue {
@@ -705,8 +719,8 @@ pub fn score_section_quality_with_errors(
                 });
             }
 
-            // Canonical pedagogy evaluation passing ACTUAL embedded vocab!
-            let ped_findings = evaluate_lesson_pedagogy(l, sec_level, &embedded_words);
+            // Canonical pedagogy evaluation reusing prebuilt `VocabRoleMap`
+            let ped_findings = evaluate_lesson_pedagogy_with_roles(l, sec_level, &vocab_roles);
             for pf in ped_findings {
                 let dim = if pf.code.starts_with("level_") {
                     pedagogy_level_penalties += 1;
@@ -724,13 +738,13 @@ pub fn score_section_quality_with_errors(
                 });
             }
 
-            // Listening phases check (empty phases + missing audioAsset/transcript)
-            let phases = l
+            // Listening phases check (borrowed `&[Value]`, zero cloning)
+            let phases: &[Value] = l
                 .content
                 .get("listeningPhases")
                 .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let tpl = l.template.as_deref().unwrap_or("");
             let has_listen_items = items.iter().any(|it| {
                 is_listening_runtime_type(it.get("runtimeType").and_then(Value::as_str).unwrap_or(""))
@@ -738,7 +752,7 @@ pub fn score_section_quality_with_errors(
             if tpl == "listening" || !phases.is_empty() || has_listen_items {
                 listening_lessons += 1;
                 phase_count += phases.len();
-                for ph in &phases {
+                for ph in phases {
                     let pid = ph.get("id").and_then(Value::as_str).unwrap_or("?");
                     let ph_type = ph.get("type").and_then(Value::as_str).unwrap_or("");
                     let ph_items = ph.get("items").and_then(Value::as_array);
@@ -797,20 +811,26 @@ pub fn score_section_quality_with_errors(
                             }
                         }
                     }
-                    let mut blob_parts: Vec<String> = Vec::new();
+                    blob_buf.clear();
                     for f in ["expected", "source", "prompt", "sentence", "answer"] {
                         if let Some(s) = it.get(f).and_then(Value::as_str) {
-                            blob_parts.push(s.to_string());
+                            if !blob_buf.is_empty() {
+                                blob_buf.push(' ');
+                            }
+                            blob_buf.push_str(s);
                         }
                     }
                     if let Some(opts) = it.get("options").and_then(Value::as_array) {
                         for o in opts.iter().filter_map(Value::as_str) {
-                            blob_parts.push(o.to_string());
+                            if !blob_buf.is_empty() {
+                                blob_buf.push(' ');
+                            }
+                            blob_buf.push_str(o);
                         }
                     }
-                    let folded_blob = fold_turkish(&blob_parts.join(" "));
-                    for (wid, term) in &word_terms {
-                        if !term.is_empty() && folded_blob.contains(&fold_turkish(term)) {
+                    let folded_blob = fold_turkish(&blob_buf);
+                    for (wid, _term, folded_term) in &word_terms {
+                        if !folded_term.is_empty() && folded_blob.contains(folded_term.as_str()) {
                             if let Some(h) = word_hits.get_mut(wid) {
                                 *h += 1;
                             }
@@ -836,6 +856,9 @@ pub fn score_section_quality_with_errors(
                     let uniq: HashSet<&String> = opts.iter().collect();
                     if opts.len() != uniq.len() {
                         mcq_penalties += 1.0;
+                        if opts.len() >= 2 {
+                            dup_count += 1;
+                        }
                         issues.push(ContentQualityIssue {
                             dimension: "distractor".to_string(),
                             severity: "error".to_string(),
@@ -1013,7 +1036,7 @@ pub fn score_section_quality_with_errors(
         non_empty_ratio
     } else {
         let covered_words = word_hits.values().filter(|&&n| n > 0).count();
-        for (wid, term) in &word_terms {
+        for (wid, term, _folded) in &word_terms {
             if word_hits.get(wid).copied().unwrap_or(0) == 0 {
                 let display = if term.is_empty() { wid.as_str() } else { term.as_str() };
                 issues.push(ContentQualityIssue {
@@ -1042,7 +1065,6 @@ pub fn score_section_quality_with_errors(
     }
 
     // Dimension 3: distractor (penalties + duplicate options cap at 0.5)
-    let dup_count = count_mcq_duplicate_options(section);
     let mut distractor = if mcq_total == 0 {
         1.0
     } else {
@@ -2388,12 +2410,10 @@ pub fn llm_edit_deleted_nodes(before: &Section, after: &Section) -> bool {
     !find_deleted_node_ids(before, after).is_empty()
 }
 
-/// Validate a standalone Section JSON using `NativeCourseValidator` in a temp directory.
+/// Validate a standalone Section JSON using `NativeCourseValidator` purely in memory.
 pub fn validate_section_with_native(section: &Section, language: &str) -> Vec<String> {
-    let Ok(tmp) = tempfile::tempdir() else {
-        return Vec::new();
-    };
-    let mut bundle = CourseBundle {
+    let (vocab, expressions, grammar_points) = extract_section_resources(section);
+    let bundle = CourseBundle {
         index: CourseIndex {
             version: 1,
             language: language.to_string(),
@@ -2409,20 +2429,13 @@ pub fn validate_section_with_native(section: &Section, language: &str) -> Vec<St
             extra: Default::default(),
         },
         sections: vec![section.clone()],
-        vocab: Vec::new(),
-        expressions: Vec::new(),
-        grammar_points: Vec::new(),
+        vocab,
+        expressions,
+        grammar_points,
         ..Default::default()
     };
-    let embedded = extract_section_resources(section);
-    bundle.vocab = embedded.0;
-    bundle.expressions = embedded.1;
-    bundle.grammar_points = embedded.2;
 
-    if write_files_to_dir(&bundle, tmp.path()).is_err() {
-        return Vec::new();
-    }
-    let res = NativeCourseValidator.validate(tmp.path());
+    let res = NativeCourseValidator.validate_bundle(&bundle);
     res.problems
         .into_iter()
         .filter(|p| p.level == ProblemLevel::Error)
@@ -2618,7 +2631,7 @@ pub async fn run_generation_pipeline_resumable(
         }
     }
 
-    let pool_str = serde_json::to_string(&req.grounded_pool).unwrap_or_default();
+    let pool_str: Arc<str> = Arc::from(serde_json::to_string(&req.grounded_pool).unwrap_or_default());
     let existing_resources_block =
         summarize_existing_course_resources(req.existing_course_resources.as_ref());
     let section_pedagogy = pedagogy_prompt_block(&req.level, &req.target_lang, &req.template);
@@ -2883,7 +2896,7 @@ pub async fn run_generation_pipeline_resumable(
                 .into_iter()
                 .map(|(ui, li, lspec, uname, lesson_tpl)| {
                     let sem = Arc::clone(&sem);
-                    let pool_ref = pool_str.clone();
+                    let pool_ref = Arc::clone(&pool_str);
                     let target_lang = req.target_lang.clone();
                     let level = req.level.clone();
                     let extra_prompt = req.extra_prompt.clone();

@@ -148,11 +148,19 @@ impl AiClient {
         let cache_key = ResponseCache::cache_key(model, messages, preferred_rf.as_ref());
 
         if cfg.cache_enabled {
-            if let Some(hit) = self
+            let mut parsed_hit: Option<Value> = None;
+            if self
                 .cache
-                .get_validated(&cache_key, |raw| parse_json_obj(raw).is_ok())
+                .get_validated(&cache_key, |raw| match parse_json_obj(raw) {
+                    Ok(v) => {
+                        parsed_hit = Some(v);
+                        true
+                    }
+                    Err(_) => false,
+                })
+                .is_some()
             {
-                if let Ok(parsed) = parse_json_obj(&hit) {
+                if let Some(parsed) = parsed_hit {
                     return Ok(parsed);
                 }
             }
@@ -357,7 +365,8 @@ impl AiClient {
         }
 
         let mut stream = resp.bytes_stream();
-        let mut buf = String::new();
+        let mut buf: Vec<u8> = Vec::new();
+        let mut cursor: usize = 0;
         let mut full = String::new();
         let mut recorded_usage = false;
         let mut mode = StreamMode::Undecided;
@@ -367,13 +376,15 @@ impl AiClient {
                 return Err(AiError::Cancelled);
             }
             let bytes = chunk_res?;
-            buf.push_str(&String::from_utf8_lossy(&bytes));
+            buf.extend_from_slice(&bytes);
 
             if mode == StreamMode::Undecided {
-                while let Some(pos) = buf.find('\n') {
-                    let first_line = buf[..pos].trim();
+                while let Some(rel) = buf[cursor..].iter().position(|&b| b == b'\n') {
+                    let line_end = cursor + rel;
+                    let line_str = String::from_utf8_lossy(&buf[cursor..line_end]);
+                    let first_line = line_str.trim();
                     if first_line.is_empty() {
-                        buf.drain(..=pos);
+                        cursor = line_end + 1;
                         continue;
                     }
                     mode = if looks_like_sse(first_line) {
@@ -386,23 +397,33 @@ impl AiClient {
             }
 
             if mode == StreamMode::Sse {
-                while let Some(pos) = buf.find('\n') {
-                    let line = buf[..pos].trim().to_string();
-                    buf.drain(..=pos);
+                while let Some(rel) = buf[cursor..].iter().position(|&b| b == b'\n') {
+                    let line_end = cursor + rel;
+                    let line_str = String::from_utf8_lossy(&buf[cursor..line_end]);
+                    let line = line_str.trim();
                     process_sse_line(
-                        &line,
+                        line,
                         &mut full,
                         &mut on_chunk,
                         &self.usage,
                         model,
                         &mut recorded_usage,
                     );
+                    cursor = line_end + 1;
+                }
+                if cursor == buf.len() {
+                    buf.clear();
+                    cursor = 0;
+                } else if cursor >= 4096 && cursor * 2 >= buf.len() {
+                    buf.drain(..cursor);
+                    cursor = 0;
                 }
             }
         }
 
+        let remaining = String::from_utf8_lossy(&buf[cursor..]);
         if mode == StreamMode::Undecided {
-            let trimmed = buf.trim();
+            let trimmed = remaining.trim();
             mode = if trimmed.is_empty() || looks_like_sse(trimmed) {
                 StreamMode::Sse
             } else {
@@ -411,8 +432,8 @@ impl AiClient {
         }
 
         if mode == StreamMode::PlainJson {
-            let val: Value =
-                serde_json::from_str(buf.trim()).map_err(|e| AiError::Json(e.to_string()))?;
+            let val: Value = serde_json::from_str(remaining.trim())
+                .map_err(|e| AiError::Json(e.to_string()))?;
             let content = extract_message_content(&val).unwrap_or_default();
             if !content.is_empty() {
                 on_chunk(&content);
@@ -430,10 +451,10 @@ impl AiClient {
         }
 
         // Flush any trailing SSE line without a final newline.
-        let tail = buf.trim().to_string();
+        let tail = remaining.trim();
         if !tail.is_empty() {
             process_sse_line(
-                &tail,
+                tail,
                 &mut full,
                 &mut on_chunk,
                 &self.usage,

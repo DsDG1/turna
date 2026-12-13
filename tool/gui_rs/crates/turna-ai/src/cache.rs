@@ -90,19 +90,28 @@ impl ResponseCache {
         messages: &[ChatMessage],
         response_format: Option<&Value>,
     ) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(model.as_bytes());
-        hasher.update(b"|");
-        if let Ok(s) = serde_json::to_string(messages) {
-            hasher.update(s.as_bytes());
-        }
-        hasher.update(b"|");
-        if let Some(rf) = response_format {
-            if let Ok(s) = serde_json::to_string(rf) {
-                hasher.update(s.as_bytes());
+        struct Sha256Writer(Sha256);
+        impl std::io::Write for Sha256Writer {
+            #[inline]
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.update(buf);
+                Ok(buf.len())
+            }
+            #[inline]
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
             }
         }
-        let digest = hasher.finalize();
+
+        let mut writer = Sha256Writer(Sha256::new());
+        writer.0.update(model.as_bytes());
+        writer.0.update(b"|");
+        let _ = serde_json::to_writer(&mut writer, messages);
+        writer.0.update(b"|");
+        if let Some(rf) = response_format {
+            let _ = serde_json::to_writer(&mut writer, rf);
+        }
+        let digest = writer.0.finalize();
         let mut hex = String::with_capacity(64);
         for b in digest {
             use std::fmt::Write;

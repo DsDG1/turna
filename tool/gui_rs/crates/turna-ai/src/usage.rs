@@ -3,15 +3,18 @@
 //! Mirrors `tool/gui/src/backend/ai_usage.py`:
 //! tracks Today vs Total, success vs fail counts, CNY & USD pricing, and JSONL persistence.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 pub const USD_TO_CNY: f64 = 7.25;
+const CHECKPOINT_VERSION: u32 = 1;
+const CHECKPOINT_FILE_NAME: &str = "ai_usage_summary.json";
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct UsageSnapshot {
@@ -51,15 +54,35 @@ struct UsageRecord {
     ok: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UsageCheckpoint {
+    version: u32,
+    log_file_name: String,
+    today_date: String,
+    today: UsageSnapshot,
+    total: UsageSnapshot,
+    log_byte_offset: u64,
+}
+
 struct UsageInner {
+    today_naive: NaiveDate,
     today_date: String,
     today: UsageSnapshot,
     total: UsageSnapshot,
     log_path: Option<PathBuf>,
 }
 
+struct UsageIoState {
+    today_date: String,
+    today: UsageSnapshot,
+    total: UsageSnapshot,
+}
+
 pub struct UsageTracker {
     inner: Mutex<UsageInner>,
+    io_state: Mutex<UsageIoState>,
+    today_spend_usd_bits: AtomicU64,
+    total_spend_usd_bits: AtomicU64,
 }
 
 impl Default for UsageTracker {
@@ -68,42 +91,162 @@ impl Default for UsageTracker {
     }
 }
 
+fn checkpoint_path_for(log_path: &Path) -> PathBuf {
+    match log_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(CHECKPOINT_FILE_NAME),
+        _ => PathBuf::from(CHECKPOINT_FILE_NAME),
+    }
+}
+
+fn log_file_name_for(log_path: &Path) -> String {
+    log_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn write_checkpoint_fast(log_path: &Path, cp: &UsageCheckpoint) {
+    let cp_path = checkpoint_path_for(log_path);
+    if let Some(parent) = cp_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp_path = cp_path.with_extension("json.tmp");
+    if let Ok(bytes) = serde_json::to_vec(cp) {
+        if fs::write(&tmp_path, &bytes).is_ok() {
+            let _ = fs::rename(&tmp_path, &cp_path);
+        }
+    }
+}
+
+fn parse_jsonl_from_offset(
+    log_path: &Path,
+    offset: u64,
+    today_date: &str,
+    today: &mut UsageSnapshot,
+    total: &mut UsageSnapshot,
+) -> std::io::Result<u64> {
+    let mut file = File::open(log_path)?;
+    if offset > 0 {
+        file.seek(SeekFrom::Start(offset))?;
+    }
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    let mut pos = offset;
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 {
+            break;
+        }
+        pos += n as u64;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(rec) = serde_json::from_str::<UsageRecord>(trimmed) {
+            apply_record(total, &rec);
+            if rec.date == today_date {
+                apply_record(today, &rec);
+            }
+        }
+    }
+    Ok(pos)
+}
+
 impl UsageTracker {
     pub fn new_in_memory() -> Self {
+        let today_naive = Local::now().date_naive();
+        let today_date = today_naive.format("%Y-%m-%d").to_string();
         Self {
             inner: Mutex::new(UsageInner {
-                today_date: current_date_str(),
+                today_naive,
+                today_date: today_date.clone(),
                 today: UsageSnapshot::default(),
                 total: UsageSnapshot::default(),
                 log_path: None,
             }),
+            io_state: Mutex::new(UsageIoState {
+                today_date,
+                today: UsageSnapshot::default(),
+                total: UsageSnapshot::default(),
+            }),
+            today_spend_usd_bits: AtomicU64::new(0.0f64.to_bits()),
+            total_spend_usd_bits: AtomicU64::new(0.0f64.to_bits()),
         }
     }
 
-    /// Create a persistent usage tracker backed by a JSONL file (loads existing records on init).
+    /// Create a persistent usage tracker backed by a JSONL file (loads existing records on init,
+    /// using a lightweight `ai_usage_summary.json` checkpoint to parse only newly appended bytes).
     pub fn with_log_path(log_path: PathBuf) -> Self {
-        let today_date = current_date_str();
+        let today_naive = Local::now().date_naive();
+        let today_date = today_naive.format("%Y-%m-%d").to_string();
         let mut today = UsageSnapshot::default();
         let mut total = UsageSnapshot::default();
 
-        if let Ok(raw) = fs::read_to_string(&log_path) {
-            for line in raw.lines() {
-                if let Ok(rec) = serde_json::from_str::<UsageRecord>(line) {
-                    apply_record(&mut total, &rec);
-                    if rec.date == today_date {
-                        apply_record(&mut today, &rec);
+        if let Ok(meta) = fs::metadata(&log_path) {
+            let file_len = meta.len();
+            let expected_name = log_file_name_for(&log_path);
+            let cp_path = checkpoint_path_for(&log_path);
+            let mut start_offset = 0u64;
+            let mut checkpoint_valid = false;
+
+            if let Ok(cp_raw) = fs::read_to_string(&cp_path) {
+                if let Ok(cp) = serde_json::from_str::<UsageCheckpoint>(&cp_raw) {
+                    if cp.version == CHECKPOINT_VERSION
+                        && cp.log_file_name == expected_name
+                        && cp.today_date == today_date
+                        && cp.log_byte_offset <= file_len
+                    {
+                        today = cp.today;
+                        total = cp.total;
+                        start_offset = cp.log_byte_offset;
+                        checkpoint_valid = true;
                     }
+                }
+            }
+
+            if !checkpoint_valid || start_offset < file_len {
+                if let Ok(end_offset) = parse_jsonl_from_offset(
+                    &log_path,
+                    start_offset,
+                    &today_date,
+                    &mut today,
+                    &mut total,
+                ) {
+                    write_checkpoint_fast(
+                        &log_path,
+                        &UsageCheckpoint {
+                            version: CHECKPOINT_VERSION,
+                            log_file_name: expected_name,
+                            today_date: today_date.clone(),
+                            today,
+                            total,
+                            log_byte_offset: end_offset,
+                        },
+                    );
                 }
             }
         }
 
+        let today_bits = today.estimated_cost_usd.to_bits();
+        let total_bits = total.estimated_cost_usd.to_bits();
+
         Self {
             inner: Mutex::new(UsageInner {
-                today_date,
+                today_naive,
+                today_date: today_date.clone(),
                 today,
                 total,
                 log_path: Some(log_path),
             }),
+            io_state: Mutex::new(UsageIoState {
+                today_date,
+                today,
+                total,
+            }),
+            today_spend_usd_bits: AtomicU64::new(today_bits),
+            total_spend_usd_bits: AtomicU64::new(total_bits),
         }
     }
 
@@ -116,6 +259,18 @@ impl UsageTracker {
             .and_then(|p| p.parent().map(Path::to_path_buf))
     }
 
+    /// Lock-free fast-path read of today's estimated USD spend for GUI rendering.
+    #[inline]
+    pub fn today_spend_usd_fast(&self) -> f64 {
+        f64::from_bits(self.today_spend_usd_bits.load(Ordering::Relaxed))
+    }
+
+    /// Lock-free fast-path read of total estimated USD spend for GUI rendering.
+    #[inline]
+    pub fn total_spend_usd_fast(&self) -> f64 {
+        f64::from_bits(self.total_spend_usd_bits.load(Ordering::Relaxed))
+    }
+
     pub fn record(&self, model: &str, prompt_tokens: u64, completion_tokens: u64) {
         let (cost_usd, cost_cny) = if let Some((cny, usd)) =
             estimate_cost_cny_usd(model, prompt_tokens, completion_tokens)
@@ -125,9 +280,11 @@ impl UsageTracker {
             (0.0, None)
         };
         let now = Local::now();
+        let today_naive = now.date_naive();
+        let date = today_naive.format("%Y-%m-%d").to_string();
         let rec = UsageRecord {
             ts: now.format("%Y-%m-%d %H:%M:%S").to_string(),
-            date: now.format("%Y-%m-%d").to_string(),
+            date,
             model: model.to_string(),
             prompt_tokens,
             completion_tokens,
@@ -135,14 +292,16 @@ impl UsageTracker {
             cost_cny,
             ok: true,
         };
-        self.commit_record(rec);
+        self.commit_record(rec, today_naive);
     }
 
     pub fn record_failure(&self, model: &str) {
         let now = Local::now();
+        let today_naive = now.date_naive();
+        let date = today_naive.format("%Y-%m-%d").to_string();
         let rec = UsageRecord {
             ts: now.format("%Y-%m-%d %H:%M:%S").to_string(),
-            date: now.format("%Y-%m-%d").to_string(),
+            date,
             model: model.to_string(),
             prompt_tokens: 0,
             completion_tokens: 0,
@@ -150,27 +309,61 @@ impl UsageTracker {
             cost_cny: Some(0.0),
             ok: false,
         };
-        self.commit_record(rec);
+        self.commit_record(rec, today_naive);
     }
 
-    fn commit_record(&self, rec: UsageRecord) {
-        if let Ok(mut g) = self.inner.lock() {
-            let today_now = current_date_str();
-            if g.today_date != today_now {
-                g.today_date = today_now;
+    fn commit_record(&self, rec: UsageRecord, today_naive: NaiveDate) {
+        let log_path = {
+            let Ok(mut g) = self.inner.lock() else {
+                return;
+            };
+            if g.today_naive != today_naive {
+                g.today_naive = today_naive;
+                g.today_date = rec.date.clone();
                 g.today = UsageSnapshot::default();
             }
             apply_record(&mut g.total, &rec);
             if rec.date == g.today_date {
                 apply_record(&mut g.today, &rec);
             }
-            if let Some(ref path) = g.log_path {
+            self.today_spend_usd_bits
+                .store(g.today.estimated_cost_usd.to_bits(), Ordering::Relaxed);
+            self.total_spend_usd_bits
+                .store(g.total.estimated_cost_usd.to_bits(), Ordering::Relaxed);
+            g.log_path.clone()
+        };
+
+        // Perform all disk I/O outside `self.inner` so readers (`summary`/`snapshot`) never block.
+        if let Some(path) = log_path {
+            if let Ok(mut io_g) = self.io_state.lock() {
                 if let Some(parent) = path.parent() {
                     let _ = fs::create_dir_all(parent);
                 }
                 if let Ok(line) = serde_json::to_string(&rec) {
-                    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-                        let _ = writeln!(f, "{line}");
+                    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+                        if writeln!(f, "{line}").is_ok() {
+                            if io_g.today_date != rec.date {
+                                io_g.today_date = rec.date.clone();
+                                io_g.today = UsageSnapshot::default();
+                            }
+                            apply_record(&mut io_g.total, &rec);
+                            if rec.date == io_g.today_date {
+                                apply_record(&mut io_g.today, &rec);
+                            }
+                            if let Ok(meta) = f.metadata() {
+                                write_checkpoint_fast(
+                                    &path,
+                                    &UsageCheckpoint {
+                                        version: CHECKPOINT_VERSION,
+                                        log_file_name: log_file_name_for(&path),
+                                        today_date: io_g.today_date.clone(),
+                                        today: io_g.today,
+                                        total: io_g.total,
+                                        log_byte_offset: meta.len(),
+                                    },
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -182,11 +375,14 @@ impl UsageTracker {
     }
 
     pub fn summary(&self) -> UsageSummary {
-        let today_now = current_date_str();
+        let today_naive = Local::now().date_naive();
         if let Ok(mut g) = self.inner.lock() {
-            if g.today_date != today_now {
-                g.today_date = today_now;
+            if g.today_naive != today_naive {
+                g.today_naive = today_naive;
+                g.today_date = today_naive.format("%Y-%m-%d").to_string();
                 g.today = UsageSnapshot::default();
+                self.today_spend_usd_bits
+                    .store(0.0f64.to_bits(), Ordering::Relaxed);
             }
             UsageSummary {
                 today: g.today,
@@ -198,18 +394,34 @@ impl UsageTracker {
     }
 
     pub fn reset(&self) {
-        if let Ok(mut g) = self.inner.lock() {
+        let today_naive = Local::now().date_naive();
+        let (log_path, today_date) = {
+            let Ok(mut g) = self.inner.lock() else {
+                return;
+            };
+            if g.today_naive != today_naive {
+                g.today_naive = today_naive;
+                g.today_date = today_naive.format("%Y-%m-%d").to_string();
+            }
             g.today = UsageSnapshot::default();
             g.total = UsageSnapshot::default();
-            if let Some(ref path) = g.log_path {
-                let _ = fs::write(path, "");
+            self.today_spend_usd_bits
+                .store(0.0f64.to_bits(), Ordering::Relaxed);
+            self.total_spend_usd_bits
+                .store(0.0f64.to_bits(), Ordering::Relaxed);
+            (g.log_path.clone(), g.today_date.clone())
+        };
+
+        if let Some(path) = log_path {
+            if let Ok(mut io_g) = self.io_state.lock() {
+                io_g.today_date = today_date;
+                io_g.today = UsageSnapshot::default();
+                io_g.total = UsageSnapshot::default();
+                let _ = fs::write(&path, "");
+                let _ = fs::remove_file(checkpoint_path_for(&path));
             }
         }
     }
-}
-
-fn current_date_str() -> String {
-    Local::now().format("%Y-%m-%d").to_string()
 }
 
 fn apply_record(snap: &mut UsageSnapshot, rec: &UsageRecord) {

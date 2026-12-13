@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -502,7 +503,11 @@ pub fn parse_syllabus_heuristic(text: &str, base: &CoursePlanParams) -> CoursePl
     let mut params = base.clone();
 
     // 1. CEFR level_from / level_to extraction
-    if let Ok(lvl_re) = Regex::new(r"\b(A1|A2|B1|B2|C1|C2)\b") {
+    static LVL_RE: OnceLock<Regex> = OnceLock::new();
+    let lvl_re = LVL_RE.get_or_init(|| {
+        Regex::new(r"\b(A1|A2|B1|B2|C1|C2)\b").expect("valid CEFR level regex")
+    });
+    {
         let mut found_levels: Vec<String> = lvl_re
             .captures_iter(text)
             .map(|c| c[1].to_uppercase())
@@ -517,9 +522,14 @@ pub fn parse_syllabus_heuristic(text: &str, base: &CoursePlanParams) -> CoursePl
     }
 
     // 2. Can-do objectives extraction
-    if let Ok(can_do_re) = Regex::new(
-        r"(?i)^\s*(?:[-*•·]|\d+[\.\)])?\s*(?:能|可以|能够|会|掌握|学会|can\b|be able to|öğrenci|öğrenebilir|yapabilir)",
-    ) {
+    static CAN_DO_RE: OnceLock<Regex> = OnceLock::new();
+    let can_do_re = CAN_DO_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^\s*(?:[-*•·]|\d+[\.\)])?\s*(?:能|可以|能够|会|掌握|学会|can\b|be able to|öğrenci|öğrenebilir|yapabilir)",
+        )
+        .expect("valid can-do regex")
+    });
+    {
         let mut can_do_lines: Vec<String> = Vec::new();
         let mut seen = HashSet::new();
         for line in text.lines() {
@@ -550,27 +560,31 @@ pub fn parse_syllabus_heuristic(text: &str, base: &CoursePlanParams) -> CoursePl
     }
 
     // 3. Lessons per section / unit extraction
-    if let Ok(lpu_re) = Regex::new(
-        r"(?i)(?:每\s*(?:单元|章|节|課|课)\s*(\d{1,2})\s*(?:课|课时|学时))|(?:(\d{1,2})\s*lessons?\s*per\s*(?:unit|section))",
-    ) {
-        if let Some(cap) = lpu_re.captures(text) {
-            if let Some(m) = cap.get(1).or_else(|| cap.get(2)) {
-                if let Ok(n) = m.as_str().parse::<usize>() {
-                    params.lessons_per_section = n.clamp(1, 60);
-                }
+    static LPU_RE: OnceLock<Regex> = OnceLock::new();
+    let lpu_re = LPU_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:每\s*(?:单元|章|节|課|课)\s*(\d{1,2})\s*(?:课|课时|学时))|(?:(\d{1,2})\s*lessons?\s*per\s*(?:unit|section))",
+        )
+        .expect("valid lessons-per-unit regex")
+    });
+    if let Some(cap) = lpu_re.captures(text) {
+        if let Some(m) = cap.get(1).or_else(|| cap.get(2)) {
+            if let Ok(n) = m.as_str().parse::<usize>() {
+                params.lessons_per_section = n.clamp(1, 60);
             }
         }
     }
 
     // 4. Word budget extraction (`词汇量 800`, `800 words`, `800 kelime`)
-    if let Ok(wb_re) = Regex::new(
-        r"(?i)(?:词汇量\s*[:：]?\s*(\d{2,4}))|(?:(\d{2,4})\s*(?:words|kelime|词))",
-    ) {
-        if let Some(cap) = wb_re.captures(text) {
-            if let Some(m) = cap.get(1).or_else(|| cap.get(2)) {
-                if let Ok(n) = m.as_str().parse::<usize>() {
-                    params.new_word_budget = n.clamp(20, 5000);
-                }
+    static WB_RE: OnceLock<Regex> = OnceLock::new();
+    let wb_re = WB_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:词汇量\s*[:：]?\s*(\d{2,4}))|(?:(\d{2,4})\s*(?:words|kelime|词))")
+            .expect("valid word-budget regex")
+    });
+    if let Some(cap) = wb_re.captures(text) {
+        if let Some(m) = cap.get(1).or_else(|| cap.get(2)) {
+            if let Ok(n) = m.as_str().parse::<usize>() {
+                params.new_word_budget = n.clamp(20, 5000);
             }
         }
     }

@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -235,51 +236,50 @@ pub async fn regenerate_unit_in_section(
     language: &str,
     cancel: Option<&AtomicBool>,
 ) -> Result<Section, AiError> {
-    let target_unit = section
+    let unit_idx = section
         .units
         .iter()
-        .find(|u| u.id == unit_id)
+        .position(|u| u.id == unit_id)
         .ok_or_else(|| AiError::Json(format!("未找到目标单元 {unit_id}")))?;
 
-    if target_unit.lessons.is_empty() {
-        let new_unit = ai_edit_unit(client, cfg, target_unit, instruction, language, cancel).await?;
+    if section.units[unit_idx].lessons.is_empty() {
+        let new_unit = ai_edit_unit(
+            client,
+            cfg,
+            &section.units[unit_idx],
+            instruction,
+            language,
+            cancel,
+        )
+        .await?;
         let mut updated = section.clone();
-        if let Some(u) = updated.units.iter_mut().find(|u| u.id == unit_id) {
-            *u = new_unit;
-        }
+        updated.units[unit_idx] = new_unit;
         return Ok(updated);
     }
 
     let mut updated = section.clone();
-    let lesson_ids: Vec<String> = target_unit.lessons.iter().map(|l| l.id.clone()).collect();
+    let lesson_count = updated.units[unit_idx].lessons.len();
 
-    for lid in lesson_ids {
+    for li in 0..lesson_count {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Err(AiError::Cancelled);
         }
-        let orig_lesson = updated
-            .units
-            .iter()
-            .find(|u| u.id == unit_id)
-            .and_then(|u| u.lessons.iter().find(|l| l.id == lid))
-            .cloned()
-            .ok_or_else(|| AiError::Json(format!("未找到目标课时 {unit_id}/{lid}")))?;
+        let lid = updated.units[unit_idx].lessons[li].id.clone();
 
-        let mut candidate =
-            ai_edit_lesson(client, cfg, &orig_lesson, instruction, language, cancel).await?;
-        candidate.id = orig_lesson.id.clone();
+        let mut candidate = ai_edit_lesson(
+            client,
+            cfg,
+            &updated.units[unit_idx].lessons[li],
+            instruction,
+            language,
+            cancel,
+        )
+        .await?;
+        candidate.id = lid.clone();
 
-        // Validate regenerated lesson inside a probe copy of the section; retry once on error.
-        let mut probe_sec = updated.clone();
-        if let Some(l) = probe_sec
-            .units
-            .iter_mut()
-            .find(|u| u.id == unit_id)
-            .and_then(|u| u.lessons.iter_mut().find(|l| l.id == lid))
-        {
-            *l = candidate.clone();
-        }
-        let lesson_errs: Vec<String> = validate_section_with_native(&probe_sec, language)
+        // Swap candidate into `updated` in-place for validation (no full Section clone per lesson).
+        std::mem::swap(&mut updated.units[unit_idx].lessons[li], &mut candidate);
+        let lesson_errs: Vec<String> = validate_section_with_native(&updated, language)
             .into_iter()
             .filter(|e| e.contains(&lid))
             .collect();
@@ -288,21 +288,29 @@ pub async fn regenerate_unit_in_section(
                 "{instruction}\n\n上次生成的课时未通过结构校验，请逐项修复并严格保留 id=\"{lid}\"：\n- {}",
                 lesson_errs.join("\n- ")
             );
-            if let Ok(mut fixed) =
-                ai_edit_lesson(client, cfg, &candidate, &retry_instr, language, cancel).await
+            match ai_edit_lesson(
+                client,
+                cfg,
+                &updated.units[unit_idx].lessons[li],
+                &retry_instr,
+                language,
+                cancel,
+            )
+            .await
             {
-                fixed.id = orig_lesson.id.clone();
-                candidate = fixed;
+                Ok(mut fixed) => {
+                    fixed.id = lid;
+                    updated.units[unit_idx].lessons[li] = fixed;
+                }
+                Err(AiError::Cancelled) => {
+                    // Restore original lesson on cancellation rollback
+                    std::mem::swap(&mut updated.units[unit_idx].lessons[li], &mut candidate);
+                    return Err(AiError::Cancelled);
+                }
+                Err(_) => {
+                    // Keep first regenerated candidate in place (matches previous behavior)
+                }
             }
-        }
-
-        if let Some(l) = updated
-            .units
-            .iter_mut()
-            .find(|u| u.id == unit_id)
-            .and_then(|u| u.lessons.iter_mut().find(|l| l.id == lid))
-        {
-            *l = candidate;
         }
     }
 
@@ -381,16 +389,19 @@ pub fn group_problems_by_node(
     bundle: &CourseBundle,
     problems: &[Problem],
 ) -> Vec<NodeProblemGroup> {
-    let path_re = Regex::new(
-        r"section:(?P<section>[^\s/]+)(?:/unit:(?P<unit>[^\s/]+))?(?:/lesson:(?P<lesson>[^\s/]+))?",
-    )
-    .ok();
+    static PATH_RE: OnceLock<Regex> = OnceLock::new();
+    let path_re = PATH_RE.get_or_init(|| {
+        Regex::new(
+            r"section:(?P<section>[^\s/]+)(?:/unit:(?P<unit>[^\s/]+))?(?:/lesson:(?P<lesson>[^\s/]+))?",
+        )
+        .expect("valid problem path regex")
+    });
 
     let mut order: Vec<(String, String, String, String)> = Vec::new();
     let mut buckets: HashMap<(String, String, String, String), Vec<Problem>> = HashMap::new();
 
     for p in problems {
-        let key = resolve_problem_node_key(bundle, p, path_re.as_ref());
+        let key = resolve_problem_node_key(bundle, p, Some(path_re));
         if !buckets.contains_key(&key) {
             order.push(key.clone());
         }
@@ -582,18 +593,18 @@ pub async fn ai_fix_node_problems_with_hint(
 /// Redact local filesystem paths (both backslash and forward-slash Windows/Unix paths)
 /// plus Bearer/API key tokens before sending logs to AI.
 pub fn redact_local_paths(raw: &str) -> String {
-    let mut out = raw.to_string();
-    if let Ok(re_path) =
-        regex::Regex::new(r#"(?i)[a-z]:[\\/][^\s"'<>|]+|/(?:Users|home|var|opt)/[^\s"'<>|]+"#)
-    {
-        out = re_path.replace_all(&out, "<LOCAL_PATH>").to_string();
-    }
-    if let Ok(re_secret) =
-        regex::Regex::new(r#"(?i)(?:sk-[a-z0-9_-]{12,}|Bearer\s+[a-z0-9._-]{8,})"#)
-    {
-        out = re_secret.replace_all(&out, "<REDACTED_SECRET>").to_string();
-    }
-    out
+    static RE_PATH: OnceLock<Regex> = OnceLock::new();
+    static RE_SECRET: OnceLock<Regex> = OnceLock::new();
+    let re_path = RE_PATH.get_or_init(|| {
+        Regex::new(r#"(?i)[a-z]:[\\/][^\s"'<>|]+|/(?:Users|home|var|opt)/[^\s"'<>|]+"#)
+            .expect("valid local path regex")
+    });
+    let re_secret = RE_SECRET.get_or_init(|| {
+        Regex::new(r#"(?i)(?:sk-[a-z0-9_-]{12,}|Bearer\s+[a-z0-9._-]{8,})"#)
+            .expect("valid secret regex")
+    });
+    let step1 = re_path.replace_all(raw, "<LOCAL_PATH>");
+    re_secret.replace_all(&step1, "<REDACTED_SECRET>").into_owned()
 }
 
 /// Streamed error diagnosis with automatic path/secret redaction + last 80 op-log lines.

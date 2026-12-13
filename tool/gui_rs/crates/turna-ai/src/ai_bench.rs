@@ -4,6 +4,7 @@
 //! `needs-review` / `auto-fix` tags, empty translations, duplicate MCQ options,
 //! and dangling resource references on a `Section`.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
@@ -32,28 +33,81 @@ pub struct SectionHygieneReport {
     pub grammar_count: usize,
 }
 
-fn iter_resource_entries(section: &Section) -> Vec<(&'static str, &Value)> {
-    let mut out = Vec::new();
-    for key in ["words", "expressions", "grammarPoints"] {
-        if let Some(arr) = section.extra.get(key).and_then(Value::as_array) {
-            for entry in arr {
-                if entry.is_object() {
-                    out.push((key, entry));
-                }
+#[inline]
+fn entry_placeholder_count(entry: &Value) -> usize {
+    let mut n = 0usize;
+    for field in ["term", "translation", "title", "explanation"] {
+        if let Some(s) = entry.get(field).and_then(Value::as_str) {
+            if s.trim() == PLACEHOLDER || s.contains(PLACEHOLDER) {
+                n += 1;
             }
         }
     }
-    out
+    n
+}
+
+#[inline]
+fn entry_needs_review(entry: &Value) -> bool {
+    entry
+        .get("tags")
+        .and_then(Value::as_array)
+        .is_some_and(|tags| {
+            tags.iter().filter_map(Value::as_str).any(|t| {
+                let tr = t.trim();
+                tr.eq_ignore_ascii_case(NEEDS_REVIEW_TAG) || tr.eq_ignore_ascii_case(AUTO_FIX_TAG)
+            })
+        })
+}
+
+#[inline]
+fn entry_empty_translation(key: &str, entry: &Value) -> bool {
+    if key == "grammarPoints" {
+        entry
+            .get("explanation")
+            .or_else(|| entry.get("summary"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+    } else {
+        entry
+            .get("translation")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+    }
+}
+
+#[inline]
+fn item_has_dup_options(item: &Value) -> bool {
+    let Some(options) = item.get("options").and_then(Value::as_array) else {
+        return false;
+    };
+    if options.len() < 2 {
+        return false;
+    }
+    let mut seen: HashSet<Cow<'_, str>> = HashSet::with_capacity(options.len());
+    for v in options {
+        let key: Cow<'_, str> = match v {
+            Value::String(s) => Cow::Borrowed(s.trim()),
+            other => Cow::Owned(other.to_string()),
+        };
+        if !seen.insert(key) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Count embedded resource fields equal to (or containing) the `[待补]` placeholder.
 pub fn count_placeholders(section: &Section) -> usize {
     let mut n = 0usize;
-    for (_key, entry) in iter_resource_entries(section) {
-        for field in ["term", "translation", "title", "explanation"] {
-            if let Some(s) = entry.get(field).and_then(Value::as_str) {
-                if s.trim() == PLACEHOLDER || s.contains(PLACEHOLDER) {
-                    n += 1;
+    for key in ["words", "expressions", "grammarPoints"] {
+        if let Some(arr) = section.extra.get(key).and_then(Value::as_array) {
+            for entry in arr {
+                if entry.is_object() {
+                    n += entry_placeholder_count(entry);
                 }
             }
         }
@@ -64,14 +118,12 @@ pub fn count_placeholders(section: &Section) -> usize {
 /// Count embedded resource entries carrying `needs-review` or `auto-fix` tags.
 pub fn count_needs_review(section: &Section) -> usize {
     let mut n = 0usize;
-    for (_key, entry) in iter_resource_entries(section) {
-        if let Some(tags) = entry.get("tags").and_then(Value::as_array) {
-            let flagged = tags.iter().filter_map(Value::as_str).any(|t| {
-                let low = t.trim().to_ascii_lowercase();
-                low == NEEDS_REVIEW_TAG || low == AUTO_FIX_TAG
-            });
-            if flagged {
-                n += 1;
+    for key in ["words", "expressions", "grammarPoints"] {
+        if let Some(arr) = section.extra.get(key).and_then(Value::as_array) {
+            for entry in arr {
+                if entry.is_object() && entry_needs_review(entry) {
+                    n += 1;
+                }
             }
         }
     }
@@ -82,25 +134,12 @@ pub fn count_needs_review(section: &Section) -> usize {
 /// or empty `explanation` (grammarPoints).
 pub fn count_empty_translations(section: &Section) -> usize {
     let mut n = 0usize;
-    for (key, entry) in iter_resource_entries(section) {
-        if key == "grammarPoints" {
-            let expl = entry
-                .get("explanation")
-                .or_else(|| entry.get("summary"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if expl.is_empty() {
-                n += 1;
-            }
-        } else {
-            let trans = entry
-                .get("translation")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if trans.is_empty() {
-                n += 1;
+    for key in ["words", "expressions", "grammarPoints"] {
+        if let Some(arr) = section.extra.get(key).and_then(Value::as_array) {
+            for entry in arr {
+                if entry.is_object() && entry_empty_translation(key, entry) {
+                    n += 1;
+                }
             }
         }
     }
@@ -110,7 +149,7 @@ pub fn count_empty_translations(section: &Section) -> usize {
 /// Return human-readable dangling `wordId` / `expressionId` / `grammarPointId` references
 /// that are referenced by lesson items but absent from the section's embedded resource arrays.
 pub fn find_dangling_refs(section: &Section) -> Vec<String> {
-    let collect_ids = |key: &str| -> HashSet<String> {
+    let collect_ids = |key: &str| -> HashSet<&str> {
         section
             .extra
             .get(key)
@@ -120,7 +159,6 @@ pub fn find_dangling_refs(section: &Section) -> Vec<String> {
                     .filter_map(|v| v.get("id").and_then(Value::as_str))
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
                     .collect()
             })
             .unwrap_or_default()
@@ -188,21 +226,7 @@ pub fn count_mcq_duplicate_options(section: &Section) -> usize {
     for unit in &section.units {
         for lesson in &unit.lessons {
             for item in iter_lesson_interactions(lesson) {
-                let Some(options) = item.get("options").and_then(Value::as_array) else {
-                    continue;
-                };
-                if options.len() < 2 {
-                    continue;
-                }
-                let normalized: Vec<String> = options
-                    .iter()
-                    .map(|v| match v {
-                        Value::String(s) => s.trim().to_string(),
-                        other => other.to_string(),
-                    })
-                    .collect();
-                let uniq: HashSet<&String> = normalized.iter().collect();
-                if uniq.len() != normalized.len() {
+                if item_has_dup_options(item) {
                     n += 1;
                 }
             }
@@ -221,33 +245,131 @@ pub fn probe_section_hygiene_with_errors(
     section: &Section,
     structural_errors: &[String],
 ) -> SectionHygieneReport {
-    let dangling = find_dangling_refs(section);
-    let dangling_ref_count = dangling.len();
-    let placeholder_count = count_placeholders(section);
-    let needs_review_count = count_needs_review(section);
-    let empty_translation_count = count_empty_translations(section);
-    let mcq_dup_options = count_mcq_duplicate_options(section);
+    // Fused pass 1: scan embedded resource arrays once for counts, IDs, placeholders, flags & empty glosses.
+    let mut word_ids: HashSet<&str> = HashSet::new();
+    let mut expr_ids: HashSet<&str> = HashSet::new();
+    let mut grammar_ids: HashSet<&str> = HashSet::new();
+    let mut word_count = 0usize;
+    let mut expression_count = 0usize;
+    let mut grammar_count = 0usize;
+    let mut placeholder_count = 0usize;
+    let mut needs_review_count = 0usize;
+    let mut empty_translation_count = 0usize;
 
+    for (bucket_idx, key) in ["words", "expressions", "grammarPoints"]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(arr) = section.extra.get(key).and_then(Value::as_array) {
+            for entry in arr {
+                if !entry.is_object() {
+                    continue;
+                }
+                match bucket_idx {
+                    0 => word_count += 1,
+                    1 => expression_count += 1,
+                    _ => grammar_count += 1,
+                }
+                if let Some(id) = entry
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    match bucket_idx {
+                        0 => {
+                            word_ids.insert(id);
+                        }
+                        1 => {
+                            expr_ids.insert(id);
+                        }
+                        _ => {
+                            grammar_ids.insert(id);
+                        }
+                    }
+                }
+                placeholder_count += entry_placeholder_count(entry);
+                if entry_needs_review(entry) {
+                    needs_review_count += 1;
+                }
+                if entry_empty_translation(key, entry) {
+                    empty_translation_count += 1;
+                }
+            }
+        }
+    }
+
+    // Fused pass 2: scan lessons and interaction items once for dangling refs & duplicate MCQ options.
     let unit_count = section.units.len();
-    let lesson_count = section.units.iter().map(|u| u.lessons.len()).sum();
-    let word_count = section
-        .extra
-        .get("words")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter(|v| v.is_object()).count())
-        .unwrap_or(0);
-    let expression_count = section
-        .extra
-        .get("expressions")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter(|v| v.is_object()).count())
-        .unwrap_or(0);
-    let grammar_count = section
-        .extra
-        .get("grammarPoints")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter(|v| v.is_object()).count())
-        .unwrap_or(0);
+    let mut lesson_count = 0usize;
+    let mut dangling_ref_count = 0usize;
+    let mut dangling_refs: Vec<String> = Vec::new();
+    let mut mcq_dup_options = 0usize;
+
+    for unit in &section.units {
+        for lesson in &unit.lessons {
+            lesson_count += 1;
+            let lid = if lesson.id.is_empty() {
+                "?"
+            } else {
+                lesson.id.as_str()
+            };
+            for item in iter_lesson_interactions(lesson) {
+                if let Some(wid) = item
+                    .get("wordId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !word_ids.contains(wid) {
+                        dangling_ref_count += 1;
+                        if dangling_refs.len() < 20 {
+                            dangling_refs.push(format!("lesson {lid}: wordId「{wid}」"));
+                        }
+                    }
+                }
+                if let Some(wids) = item.get("wordIds").and_then(Value::as_array) {
+                    for w in wids.iter().filter_map(Value::as_str).map(str::trim) {
+                        if !w.is_empty() && !word_ids.contains(w) {
+                            dangling_ref_count += 1;
+                            if dangling_refs.len() < 20 {
+                                dangling_refs.push(format!("lesson {lid}: wordId「{w}」"));
+                            }
+                        }
+                    }
+                }
+                if let Some(eid) = item
+                    .get("expressionId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !expr_ids.contains(eid) {
+                        dangling_ref_count += 1;
+                        if dangling_refs.len() < 20 {
+                            dangling_refs.push(format!("lesson {lid}: expressionId「{eid}」"));
+                        }
+                    }
+                }
+                if let Some(gid) = item
+                    .get("grammarPointId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !grammar_ids.contains(gid) {
+                        dangling_ref_count += 1;
+                        if dangling_refs.len() < 20 {
+                            dangling_refs.push(format!("lesson {lid}: grammarPointId「{gid}」"));
+                        }
+                    }
+                }
+                if item_has_dup_options(item) {
+                    mcq_dup_options += 1;
+                }
+            }
+        }
+    }
 
     let error_count = structural_errors
         .iter()
@@ -264,7 +386,7 @@ pub fn probe_section_hygiene_with_errors(
         needs_review_count,
         empty_translation_count,
         dangling_ref_count,
-        dangling_refs: dangling.into_iter().take(20).collect(),
+        dangling_refs,
         mcq_dup_options,
         unit_count,
         lesson_count,

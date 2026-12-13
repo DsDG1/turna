@@ -5,6 +5,7 @@
 //! or `Section` into structured `ResolvedScope` targets with confidence & confirmation flags.
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -70,29 +71,86 @@ fn parse_ordinal(token: &str) -> Option<usize> {
     }
 }
 
+fn lesson_ord_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:第\s*([0-9一二两三四五六七八九十]+)\s*课)|(?:lesson\s*([0-9]+))")
+            .expect("valid lesson_ord regex")
+    })
+}
+
+fn unit_ord_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:第\s*([0-9一二两三四五六七八九十]+)\s*单元)|(?:unit\s*([0-9]+))")
+            .expect("valid unit_ord regex")
+    })
+}
+
+fn section_ord_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:第\s*([0-9一二两三四五六七八九十]+)\s*(?:章节|章|节))|(?:section\s*([0-9]+))",
+        )
+        .expect("valid section_ord regex")
+    })
+}
+
+fn id_token_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\b([a-zA-Z][\w-]{2,})\b").expect("valid id_token regex"))
+}
+
 fn detect_runtime_filter(text: &str) -> Option<&'static str> {
-    let all_mcq =
-        Regex::new(r"(?i)(全部|所有|every|all).{0,8}(选择题|MCQ|multiple\s*choice|单选)").ok()?;
-    if all_mcq.is_match(text) {
+    static ALL_MCQ: OnceLock<Regex> = OnceLock::new();
+    static ALL_FILL: OnceLock<Regex> = OnceLock::new();
+    static ALL_LISTEN: OnceLock<Regex> = OnceLock::new();
+    static ALL_TRANS: OnceLock<Regex> = OnceLock::new();
+    static ALL_REORDER: OnceLock<Regex> = OnceLock::new();
+    if ALL_MCQ
+        .get_or_init(|| {
+            Regex::new(r"(?i)(全部|所有|every|all).{0,8}(选择题|MCQ|multiple\s*choice|单选)")
+                .expect("valid mcq regex")
+        })
+        .is_match(text)
+    {
         return Some("multipleChoice");
     }
-    let all_fill = Regex::new(r"(?i)(全部|所有|every|all).{0,8}(填空|fill\s*blank)").ok()?;
-    if all_fill.is_match(text) {
+    if ALL_FILL
+        .get_or_init(|| {
+            Regex::new(r"(?i)(全部|所有|every|all).{0,8}(填空|fill\s*blank)")
+                .expect("valid fill regex")
+        })
+        .is_match(text)
+    {
         return Some("fillBlank");
     }
-    let all_listen =
-        Regex::new(r"(?i)(全部|所有|every|all).{0,8}(听力题|听音选词|listen\s*and\s*pick)").ok()?;
-    if all_listen.is_match(text) {
+    if ALL_LISTEN
+        .get_or_init(|| {
+            Regex::new(r"(?i)(全部|所有|every|all).{0,8}(听力题|听音选词|listen\s*and\s*pick)")
+                .expect("valid listen regex")
+        })
+        .is_match(text)
+    {
         return Some("listenAndPick");
     }
-    let all_trans =
-        Regex::new(r"(?i)(全部|所有|every|all).{0,8}(翻译题|translate\s*sentence)").ok()?;
-    if all_trans.is_match(text) {
+    if ALL_TRANS
+        .get_or_init(|| {
+            Regex::new(r"(?i)(全部|所有|every|all).{0,8}(翻译题|translate\s*sentence)")
+                .expect("valid trans regex")
+        })
+        .is_match(text)
+    {
         return Some("translateSentence");
     }
-    let all_reorder =
-        Regex::new(r"(?i)(全部|所有|every|all).{0,8}(拼句|排序题|reorder\s*sentence)").ok()?;
-    if all_reorder.is_match(text) {
+    if ALL_REORDER
+        .get_or_init(|| {
+            Regex::new(r"(?i)(全部|所有|every|all).{0,8}(拼句|排序题|reorder\s*sentence)")
+                .expect("valid reorder regex")
+        })
+        .is_match(text)
+    {
         return Some("reorderSentence");
     }
     None
@@ -144,7 +202,8 @@ fn resolve_against_sections(instruction: &str, sections: &[&Section]) -> Resolve
     let mut note_parts: Vec<String> = Vec::new();
 
     // 1. Explicit node IDs (item > lesson > unit > section)
-    if let Ok(id_re) = Regex::new(r"\b([a-zA-Z][\w-]{2,})\b") {
+    {
+        let id_re = id_token_re();
         let mut explicit_section_ids: Vec<String> = Vec::new();
         for cap in id_re.captures_iter(text) {
             let token = &cap[1];
@@ -276,9 +335,7 @@ fn resolve_against_sections(instruction: &str, sections: &[&Section]) -> Resolve
 
     // 2. Lesson ordinal (`第2课` / `lesson 2`) when no explicit target matched yet
     if targets.is_empty() {
-        if let Ok(re) = Regex::new(r"(?i)(?:第\s*([0-9一二两三四五六七八九十]+)\s*课)|(?:lesson\s*([0-9]+))")
-        {
-            if let Some(cap) = re.captures(text) {
+        if let Some(cap) = lesson_ord_re().captures(text) {
                 let raw_ord = cap
                     .get(1)
                     .or_else(|| cap.get(2))
@@ -303,16 +360,12 @@ fn resolve_against_sections(instruction: &str, sections: &[&Section]) -> Resolve
                         note_parts.push(format!("按序第 {n} 课"));
                     }
                 }
-            }
         }
     }
 
     // 3. Unit ordinal (`第1单元` / `unit 1`) before runtime filter so `"第1单元所有选择题"` narrows cleanly
     if targets.is_empty() {
-        if let Ok(re) =
-            Regex::new(r"(?i)(?:第\s*([0-9一二两三四五六七八九十]+)\s*单元)|(?:unit\s*([0-9]+))")
-        {
-            if let Some(cap) = re.captures(text) {
+        if let Some(cap) = unit_ord_re().captures(text) {
                 let raw_ord = cap
                     .get(1)
                     .or_else(|| cap.get(2))
@@ -342,7 +395,6 @@ fn resolve_against_sections(instruction: &str, sections: &[&Section]) -> Resolve
                         note_parts.push(format!("第 {n} 单元"));
                     }
                 }
-            }
         }
     }
 
@@ -412,10 +464,7 @@ fn resolve_against_sections(instruction: &str, sections: &[&Section]) -> Resolve
 
     // 5. Section ordinal (`第1章` / `section 2`)
     if targets.is_empty() {
-        if let Ok(re) = Regex::new(
-            r"(?i)(?:第\s*([0-9一二两三四五六七八九十]+)\s*(?:章节|章|节))|(?:section\s*([0-9]+))",
-        ) {
-            if let Some(cap) = re.captures(text) {
+        if let Some(cap) = section_ord_re().captures(text) {
                 let raw_ord = cap
                     .get(1)
                     .or_else(|| cap.get(2))
@@ -440,7 +489,6 @@ fn resolve_against_sections(instruction: &str, sections: &[&Section]) -> Resolve
                         note_parts.push(format!("第 {n} 章"));
                     }
                 }
-            }
         }
     }
 
@@ -478,16 +526,8 @@ fn try_resolve_ordinals_and_filters(
     sections: &[&Section],
     lessons: &[FlatLesson<'_>],
 ) -> Option<ResolvedScope> {
-    let has_lesson_ord = Regex::new(
-        r"(?i)(?:第\s*([0-9一二两三四五六七八九十]+)\s*课)|(?:lesson\s*([0-9]+))",
-    )
-    .ok()
-    .is_some_and(|re| re.is_match(text));
-    let has_unit_ord = Regex::new(
-        r"(?i)(?:第\s*([0-9一二两三四五六七八九十]+)\s*单元)|(?:unit\s*([0-9]+))",
-    )
-    .ok()
-    .is_some_and(|re| re.is_match(text));
+    let has_lesson_ord = lesson_ord_re().is_match(text);
+    let has_unit_ord = unit_ord_re().is_match(text);
     let has_rt = detect_runtime_filter(text).is_some();
     if !has_lesson_ord && !has_unit_ord && !has_rt {
         return None;
@@ -498,57 +538,49 @@ fn try_resolve_ordinals_and_filters(
     let mut note_parts = Vec::new();
 
     if has_lesson_ord {
-        if let Ok(re) =
-            Regex::new(r"(?i)(?:第\s*([0-9一二两三四五六七八九十]+)\s*课)|(?:lesson\s*([0-9]+))")
-        {
-            if let Some(cap) = re.captures(text) {
-                let raw = cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str()).unwrap_or("");
-                if let Some(n) = parse_ordinal(raw) {
-                    if (1..=lessons.len()).contains(&n) {
-                        let fl = &lessons[n - 1];
-                        targets.push(ScopeTarget {
-                            kind: "lesson".to_string(),
-                            id: fl.lesson.id.clone(),
-                            label: if fl.lesson.name.is_empty() {
-                                fl.lesson.id.clone()
-                            } else {
-                                fl.lesson.name.clone()
-                            },
-                            section_id: Some(fl.section_id.to_string()),
-                            unit_id: Some(fl.unit_id.to_string()),
-                            lesson_id: Some(fl.lesson.id.clone()),
-                        });
-                        confidence = 0.85;
-                        note_parts.push(format!("按序第 {n} 课"));
-                    }
+        if let Some(cap) = lesson_ord_re().captures(text) {
+            let raw = cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str()).unwrap_or("");
+            if let Some(n) = parse_ordinal(raw) {
+                if (1..=lessons.len()).contains(&n) {
+                    let fl = &lessons[n - 1];
+                    targets.push(ScopeTarget {
+                        kind: "lesson".to_string(),
+                        id: fl.lesson.id.clone(),
+                        label: if fl.lesson.name.is_empty() {
+                            fl.lesson.id.clone()
+                        } else {
+                            fl.lesson.name.clone()
+                        },
+                        section_id: Some(fl.section_id.to_string()),
+                        unit_id: Some(fl.unit_id.to_string()),
+                        lesson_id: Some(fl.lesson.id.clone()),
+                    });
+                    confidence = 0.85;
+                    note_parts.push(format!("按序第 {n} 课"));
                 }
             }
         }
     } else if has_unit_ord {
-        if let Ok(re) =
-            Regex::new(r"(?i)(?:第\s*([0-9一二两三四五六七八九十]+)\s*单元)|(?:unit\s*([0-9]+))")
-        {
-            if let Some(cap) = re.captures(text) {
-                let raw = cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str()).unwrap_or("");
-                let flat_units: Vec<(&str, &turna_course_core::Unit)> = sections
-                    .iter()
-                    .copied()
-                    .flat_map(|s| s.units.iter().map(move |u| (s.id.as_str(), u)))
-                    .collect();
-                if let Some(n) = parse_ordinal(raw) {
-                    if (1..=flat_units.len()).contains(&n) {
-                        let (sid, u) = flat_units[n - 1];
-                        targets.push(ScopeTarget {
-                            kind: "unit".to_string(),
-                            id: u.id.clone(),
-                            label: if u.name.is_empty() { u.id.clone() } else { u.name.clone() },
-                            section_id: Some(sid.to_string()),
-                            unit_id: Some(u.id.clone()),
-                            lesson_id: None,
-                        });
-                        confidence = 0.80;
-                        note_parts.push(format!("第 {n} 单元"));
-                    }
+        if let Some(cap) = unit_ord_re().captures(text) {
+            let raw = cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str()).unwrap_or("");
+            let flat_units: Vec<(&str, &turna_course_core::Unit)> = sections
+                .iter()
+                .copied()
+                .flat_map(|s| s.units.iter().map(move |u| (s.id.as_str(), u)))
+                .collect();
+            if let Some(n) = parse_ordinal(raw) {
+                if (1..=flat_units.len()).contains(&n) {
+                    let (sid, u) = flat_units[n - 1];
+                    targets.push(ScopeTarget {
+                        kind: "unit".to_string(),
+                        id: u.id.clone(),
+                        label: if u.name.is_empty() { u.id.clone() } else { u.name.clone() },
+                        section_id: Some(sid.to_string()),
+                        unit_id: Some(u.id.clone()),
+                        lesson_id: None,
+                    });
+                    confidence = 0.80;
+                    note_parts.push(format!("第 {n} 单元"));
                 }
             }
         }

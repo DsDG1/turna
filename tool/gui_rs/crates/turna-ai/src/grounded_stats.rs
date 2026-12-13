@@ -115,15 +115,114 @@ fn entry_has_new_tag(entry: &Value) -> bool {
         })
 }
 
+fn collect_str<'a>(s: &'a str, exact: &mut HashSet<&'a str>, raw_text: &mut String) {
+    if !s.is_empty() {
+        exact.insert(s);
+        let trimmed = s.trim();
+        if !trimmed.is_empty() && trimmed.len() != s.len() {
+            exact.insert(trimmed);
+        }
+        raw_text.push_str(s);
+        raw_text.push('\n');
+    }
+}
+
+fn walk_value<'a>(val: &'a Value, exact: &mut HashSet<&'a str>, raw_text: &mut String) {
+    match val {
+        Value::String(s) => collect_str(s.as_str(), exact, raw_text),
+        Value::Array(arr) => {
+            for item in arr {
+                walk_value(item, exact, raw_text);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                if k == "wordFormMap" {
+                    if let Some(wfm) = v.as_object() {
+                        for (form, wid) in wfm {
+                            collect_str(form.as_str(), exact, raw_text);
+                            walk_value(wid, exact, raw_text);
+                        }
+                        continue;
+                    }
+                }
+                walk_value(v, exact, raw_text);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn walk_section<'a>(section: &'a Section, exact: &mut HashSet<&'a str>, raw_text: &mut String) {
+    collect_str(&section.id, exact, raw_text);
+    collect_str(&section.name, exact, raw_text);
+    collect_str(&section.description, exact, raw_text);
+    if let Some(ref lvl) = section.level {
+        collect_str(lvl, exact, raw_text);
+    }
+    if let Some(ref prereqs) = section.prerequisite_section_ids {
+        for p in prereqs {
+            collect_str(p, exact, raw_text);
+        }
+    }
+    for u in &section.units {
+        collect_str(&u.id, exact, raw_text);
+        collect_str(&u.name, exact, raw_text);
+        collect_str(&u.description, exact, raw_text);
+        if let Some(ref prereqs) = u.prerequisite_unit_ids {
+            for p in prereqs {
+                collect_str(p, exact, raw_text);
+            }
+        }
+        for l in &u.lessons {
+            collect_str(&l.id, exact, raw_text);
+            collect_str(&l.name, exact, raw_text);
+            collect_str(&l.description, exact, raw_text);
+            if let Some(ref lt) = l.lesson_type {
+                collect_str(lt, exact, raw_text);
+            }
+            if let Some(ref tpl) = l.template {
+                collect_str(tpl, exact, raw_text);
+            }
+            for p in &l.prerequisite_lesson_ids {
+                collect_str(p, exact, raw_text);
+            }
+            for (k, v) in &l.content {
+                if k == "wordFormMap" {
+                    if let Some(wfm) = v.as_object() {
+                        for (form, wid) in wfm {
+                            collect_str(form.as_str(), exact, raw_text);
+                            walk_value(wid, exact, raw_text);
+                        }
+                        continue;
+                    }
+                }
+                walk_value(v, exact, raw_text);
+            }
+            for v in l.extra.values() {
+                walk_value(v, exact, raw_text);
+            }
+        }
+        for v in u.extra.values() {
+            walk_value(v, exact, raw_text);
+        }
+    }
+    for v in section.extra.values() {
+        walk_value(v, exact, raw_text);
+    }
+}
+
 /// Compute how well a generated `Section` covers the selected grounded knowledge pool:
 /// - Pool recall (`covered_count / pool_total`, matching IDs and Turkish-folded terms)
 /// - Draft precision (`in_pool / draft_total`, `outside_pool`, and `new_tagged` strictly
 ///   among `outside_pool` draft entries without double-counting pool items).
 pub fn compute_draft_coverage(section: &Section, pool: &Value) -> DraftCoverageReport {
-    let raw_sec = serde_json::to_string(section).unwrap_or_default();
-    let folded_sec = fold_turkish(&raw_sec);
+    let mut exact_strings: HashSet<&str> = HashSet::new();
+    let mut raw_text = String::new();
+    walk_section(section, &mut exact_strings, &mut raw_text);
+    let folded_sec = fold_turkish(&raw_text);
 
-    let mut targets: Vec<(String, String)> = Vec::new(); // (id, display_term)
+    let mut targets: Vec<(String, String, String)> = Vec::new(); // (id, display_term, folded_term)
     let mut pool_ids: HashSet<String> = HashSet::new();
     let mut seen_pool_targets: HashSet<(String, String)> = HashSet::new();
     let mut new_tag_count = 0usize;
@@ -147,7 +246,8 @@ pub fn compute_draft_coverage(section: &Section, pool: &Value) -> DraftCoverageR
         if !id.is_empty() {
             pool_ids.insert(id.clone());
         }
-        let dedup_key = (id.clone(), fold_turkish(&term));
+        let folded_term = fold_turkish(&term);
+        let dedup_key = (id.clone(), folded_term.clone());
         if (!id.is_empty() || !term.is_empty()) && seen_pool_targets.insert(dedup_key) {
             if let Some(tag) = item.get("tag").and_then(Value::as_str) {
                 if tag.eq_ignore_ascii_case("new") {
@@ -156,7 +256,7 @@ pub fn compute_draft_coverage(section: &Section, pool: &Value) -> DraftCoverageR
                     review_tag_count += 1;
                 }
             }
-            targets.push((id, term));
+            targets.push((id, term, folded_term));
         }
     };
 
@@ -239,9 +339,12 @@ pub fn compute_draft_coverage(section: &Section, pool: &Value) -> DraftCoverageR
     let mut missing = Vec::new();
     let mut seen_missing = BTreeSet::new();
 
-    for (id, term) in &targets {
-        let hit_id = !id.is_empty() && raw_sec.contains(id.as_str());
-        let hit_term = !term.is_empty() && folded_sec.contains(&fold_turkish(term));
+    for (id, term, folded_term) in &targets {
+        let hit_id = !id.is_empty()
+            && (exact_strings.contains(id.as_str()) || raw_text.contains(id.as_str()));
+        let hit_term = !hit_id
+            && !folded_term.is_empty()
+            && folded_sec.contains(folded_term.as_str());
         if hit_id || hit_term {
             covered += 1;
         } else {
