@@ -10,19 +10,31 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use turna_course_core::{CourseBundle, CourseStore, Lesson, Section};
 
-/// Compute a deterministic SHA-256 fingerprint of a `CourseBundle`.
+/// Zero-allocation `std::io::Write` adapter streaming serialized bytes directly into SHA-256.
+struct Sha256Writer(Sha256);
+
+impl std::io::Write for Sha256Writer {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Compute a deterministic SHA-256 fingerprint of a `CourseBundle` without allocating a JSON buffer.
 pub fn compute_bundle_fingerprint(bundle: &CourseBundle) -> String {
-    let raw = serde_json::to_vec(&(
+    hash_serializable(&(
         &bundle.index,
         &bundle.sections,
         &bundle.vocab,
         &bundle.expressions,
         &bundle.grammar_points,
     ))
-    .unwrap_or_default();
-    let mut hasher = Sha256::new();
-    hasher.update(&raw);
-    format!("{:x}", hasher.finalize())
 }
 
 /// Compute a deterministic SHA-256 fingerprint of a specific Section, Unit, or Lesson node.
@@ -46,10 +58,11 @@ pub fn compute_node_fingerprint(bundle: &CourseBundle, node_id: &str) -> Option<
 }
 
 fn hash_serializable<T: Serialize>(v: &T) -> String {
-    let raw = serde_json::to_vec(v).unwrap_or_default();
-    let mut hasher = Sha256::new();
-    hasher.update(&raw);
-    format!("{:x}", hasher.finalize())
+    let mut writer = Sha256Writer(Sha256::new());
+    if serde_json::to_writer(&mut writer, v).is_err() {
+        return format!("{:x}", Sha256::digest([]));
+    }
+    format!("{:x}", writer.0.finalize())
 }
 
 /// Reversible patch units for Experience OS mutations.
@@ -100,6 +113,35 @@ pub enum CoursePatch {
 
 impl CoursePatch {
     pub fn apply(&self, bundle: &mut CourseBundle) -> Result<usize, String> {
+        match self {
+            CoursePatch::BatchPatch { patches, .. } => {
+                if patches.is_empty() {
+                    return Ok(0);
+                }
+                if patches.len() == 1 {
+                    return patches[0]
+                        .apply(bundle)
+                        .map_err(|e| format!("批补丁应用失败并已整体回滚: {e}"));
+                }
+                let snapshot = bundle.clone();
+                match self.apply_without_rollback_clone(bundle) {
+                    Ok(total) => Ok(total),
+                    Err(e) => {
+                        *bundle = snapshot;
+                        Err(e)
+                    }
+                }
+            }
+            _ => self.apply_without_rollback_clone(bundle),
+        }
+    }
+
+    /// Apply patch directly onto a staging bundle without taking an internal rollback clone
+    /// (used when the caller already operates on a disposable `candidate` clone).
+    pub(crate) fn apply_without_rollback_clone(
+        &self,
+        bundle: &mut CourseBundle,
+    ) -> Result<usize, String> {
         match self {
             CoursePatch::FieldPatch {
                 target_kind,
@@ -155,15 +197,11 @@ impl CoursePatch {
                 Ok(1)
             }
             CoursePatch::BatchPatch { patches, .. } => {
-                let snapshot = bundle.clone();
                 let mut total = 0usize;
                 for p in patches {
-                    match p.apply(bundle) {
+                    match p.apply_without_rollback_clone(bundle) {
                         Ok(n) => total += n,
-                        Err(e) => {
-                            *bundle = snapshot;
-                            return Err(format!("批补丁应用失败并已整体回滚: {e}"));
-                        }
+                        Err(e) => return Err(format!("批补丁应用失败并已整体回滚: {e}")),
                     }
                 }
                 Ok(total)
@@ -869,7 +907,7 @@ impl TransactionSnapshot {
     ) -> Result<usize, String> {
         self.verify_precondition(&store.bundle)?;
         let mut candidate = store.bundle.clone();
-        let changed = patch.apply(&mut candidate)?;
+        let changed = patch.apply_without_rollback_clone(&mut candidate)?;
         if changed > 0 {
             store.push_undo();
             store.bundle = candidate;

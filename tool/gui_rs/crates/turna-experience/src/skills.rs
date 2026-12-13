@@ -16,7 +16,7 @@
 //!   `ai_spiral_vocab_unit_skill`, `ai_generate_reading_passage_skill`, `batch_set_lesson_template`
 //! - Item skills: `convert_item_to_listening`, `ai_generate_similar_item`, `ai_boost_distractors`
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
 use std::path::Path;
 use std::process::Command;
@@ -694,9 +694,50 @@ pub struct PosSuggestion {
     pub conflicting_tags: Vec<String>,
 }
 
+#[inline]
 fn canonical_pos(raw: &str) -> Option<&'static str> {
-    let low = raw.trim().to_ascii_lowercase();
-    POS_TAGS.iter().copied().find(|&p| p == low)
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    POS_TAGS
+        .iter()
+        .copied()
+        .find(|&p| p.eq_ignore_ascii_case(trimmed))
+}
+
+/// Allocation-free check matching whether `run_pos_skill` would emit a `PosSuggestion` for `v`.
+#[inline]
+pub(crate) fn vocab_has_pos_issue(v: &VocabEntry) -> bool {
+    let cur_raw = v
+        .extra
+        .get("pos")
+        .and_then(|val| val.as_str())
+        .unwrap_or("");
+    let cur_trimmed = cur_raw.trim();
+    let cur_valid = canonical_pos(cur_trimmed);
+
+    let Some(valid_p) = cur_valid else {
+        // Either Invalid (non-empty non-canonical) or Missing/TagConflict (empty/missing)
+        return true;
+    };
+
+    let mut first_tag_pos: Option<&'static str> = None;
+    for t in &v.tags {
+        if let Some(p) = canonical_pos(t) {
+            match first_tag_pos {
+                None => {
+                    if p != valid_p {
+                        return true;
+                    }
+                    first_tag_pos = Some(p);
+                }
+                Some(prev) if prev != p => return true,
+                Some(_) => {}
+            }
+        }
+    }
+    false
 }
 
 fn heuristic_pos(term: &str, translation: &str, cur_lower: &str) -> (&'static str, &'static str) {
@@ -1198,6 +1239,54 @@ fn outline_template_type(tag: &str) -> TemplateType {
     }
 }
 
+/// Deterministically append parsed outline Units/Lessons directly onto `sec`.
+pub(crate) fn apply_outline_to_section_in_place(
+    sec: &mut Section,
+    outline_text: &str,
+) -> Result<(usize, usize), String> {
+    let parsed = parse_outline_text(outline_text);
+    if parsed.is_empty() {
+        return Err(
+            "未能从大纲文本中解析出单元或课时，请使用缩进列表、数字序号或 Markdown 标题"
+                .to_string(),
+        );
+    }
+    let mut added_units = 0usize;
+    let mut added_lessons = 0usize;
+
+    for du in parsed {
+        let uid = CourseBundle::next_short_id("u");
+        let mut lessons = Vec::with_capacity(du.lessons.len());
+        for (idx, lname) in du.lessons.into_iter().enumerate() {
+            let lid = CourseBundle::next_short_id("l");
+            let tmpl_str = du
+                .lesson_templates
+                .get(idx)
+                .map(String::as_str)
+                .unwrap_or("intro");
+            let tmpl = outline_template_type(tmpl_str);
+            lessons.push(Lesson {
+                id: lid,
+                name: lname,
+                lesson_type: Some(tmpl.default_lesson_type().to_string()),
+                template: Some(tmpl.as_str().to_string()),
+                content: tmpl.default_content(),
+                ..Lesson::default()
+            });
+            added_lessons += 1;
+        }
+        sec.units.push(Unit {
+            id: uid,
+            name: du.name,
+            lessons,
+            ..Unit::default()
+        });
+        added_units += 1;
+    }
+
+    Ok((added_units, added_lessons))
+}
+
 /// Deterministically create valid Unit/Lesson shells in `section_id` from outline text (Undo-able).
 /// Never assigns invalid `"standard"` template; always initializes canonical `TemplateType` +
 /// `default_lesson_type()` + `default_content()`.
@@ -1227,7 +1316,7 @@ pub fn apply_outline_to_section(
 
     for du in parsed {
         let uid = CourseBundle::next_short_id("u");
-        let mut lessons = Vec::new();
+        let mut lessons = Vec::with_capacity(du.lessons.len());
         for (idx, lname) in du.lessons.into_iter().enumerate() {
             let lid = CourseBundle::next_short_id("l");
             let tmpl_str = du
@@ -1406,36 +1495,21 @@ pub async fn ai_explain_git_diff(
 
 // ── 8. SaveBrief & PublishBrief ────────────────────────────────────────────
 
-pub fn build_save_brief(store: &CourseStore, auto_changes: usize) -> String {
-    let err_cnt = store
-        .last_problems
-        .iter()
-        .filter(|p| p.level == ProblemLevel::Error)
-        .count();
-    let warn_cnt = store
-        .last_problems
-        .iter()
-        .filter(|p| p.level == ProblemLevel::Warning)
-        .count();
-    let lesson_count: usize = store
-        .bundle
-        .sections
-        .iter()
-        .flat_map(|s| s.units.iter())
-        .map(|u| u.lessons.len())
-        .sum();
-    let empty_lessons = audit_course(&store.bundle, 100)
-        .into_iter()
-        .filter(|f| f.kind == "empty_lesson")
-        .count();
-    let (placeholder_count, _) = count_bundle_hygiene_signals(&store.bundle);
-
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_save_brief_from_counts(
+    section_count: usize,
+    lesson_count: usize,
+    vocab_count: usize,
+    grammar_count: usize,
+    auto_changes: usize,
+    err_cnt: usize,
+    warn_cnt: usize,
+    empty_lessons: usize,
+    placeholder_count: usize,
+) -> String {
     let mut parts = vec![format!(
         "💾 SaveBrief：{} 章 / {} 课 / {} 词 / {} 语法",
-        store.bundle.sections.len(),
-        lesson_count,
-        store.bundle.vocab.len(),
-        store.bundle.grammar_points.len()
+        section_count, lesson_count, vocab_count, grammar_count
     )];
     if auto_changes > 0 {
         parts.push(format!("自动卫生规范 {auto_changes} 处"));
@@ -1452,6 +1526,42 @@ pub fn build_save_brief(store: &CourseStore, auto_changes: usize) -> String {
         parts.push(format!("待补 {placeholder_count} 处"));
     }
     parts.join(" · ")
+}
+
+pub fn build_save_brief(store: &CourseStore, auto_changes: usize) -> String {
+    let mut err_cnt = 0usize;
+    let mut warn_cnt = 0usize;
+    for p in &store.last_problems {
+        match p.level {
+            ProblemLevel::Error => err_cnt += 1,
+            ProblemLevel::Warning => warn_cnt += 1,
+        }
+    }
+    let mut lesson_count = 0usize;
+    let mut empty_lessons = 0usize;
+    for s in &store.bundle.sections {
+        for u in &s.units {
+            lesson_count += u.lessons.len();
+            for l in &u.lessons {
+                if l.is_empty() {
+                    empty_lessons += 1;
+                }
+            }
+        }
+    }
+    let (placeholder_count, _) = count_bundle_hygiene_signals(&store.bundle);
+
+    build_save_brief_from_counts(
+        store.bundle.sections.len(),
+        lesson_count,
+        store.bundle.vocab.len(),
+        store.bundle.grammar_points.len(),
+        auto_changes,
+        err_cnt,
+        warn_cnt,
+        empty_lessons,
+        placeholder_count,
+    )
 }
 
 pub fn build_publish_brief(store: &CourseStore) -> String {
@@ -1615,6 +1725,28 @@ fn build_resource_patches_internal(
         _ => "vocab",
     });
 
+    let mut vocab_idx: HashMap<&str, usize> = HashMap::new();
+    if table_norm.is_none() || table_norm == Some("vocab") {
+        vocab_idx.reserve(bundle.vocab.len());
+        for (i, v) in bundle.vocab.iter().enumerate() {
+            vocab_idx.entry(v.id.as_str()).or_insert(i);
+        }
+    }
+    let mut expr_idx: HashMap<&str, usize> = HashMap::new();
+    if table_norm.is_none() || table_norm == Some("expression") {
+        expr_idx.reserve(bundle.expressions.len());
+        for (i, ex) in bundle.expressions.iter().enumerate() {
+            expr_idx.entry(ex.id.as_str()).or_insert(i);
+        }
+    }
+    let mut grammar_idx: HashMap<&str, usize> = HashMap::new();
+    if table_norm.is_none() || table_norm == Some("grammar") {
+        grammar_idx.reserve(bundle.grammar_points.len());
+        for (i, gp) in bundle.grammar_points.iter().enumerate() {
+            grammar_idx.entry(gp.id.as_str()).or_insert(i);
+        }
+    }
+
     let mut patches = Vec::new();
     let mut touched_vocab: HashSet<String> = HashSet::new();
     let mut touched_expr: HashSet<String> = HashSet::new();
@@ -1641,7 +1773,8 @@ fn build_resource_patches_internal(
         let clipped: String = raw_val.chars().take(500).collect();
 
         if table_norm.is_none() || table_norm == Some("vocab") {
-            if let Some(v) = bundle.vocab.iter().find(|v| v.id == rid) {
+            if let Some(&idx) = vocab_idx.get(rid) {
+                let v = &bundle.vocab[idx];
                 if !matches!(field, "translation" | "pronunciation" | "pos") {
                     continue;
                 }
@@ -1679,7 +1812,8 @@ fn build_resource_patches_internal(
         }
 
         if table_norm.is_none() || table_norm == Some("expression") {
-            if let Some(ex) = bundle.expressions.iter().find(|ex| ex.id == rid) {
+            if let Some(&idx) = expr_idx.get(rid) {
+                let ex = &bundle.expressions[idx];
                 if !matches!(field, "translation" | "pronunciation") {
                     continue;
                 }
@@ -1708,7 +1842,8 @@ fn build_resource_patches_internal(
         }
 
         if table_norm.is_none() || table_norm == Some("grammar") {
-            if let Some(gp) = bundle.grammar_points.iter().find(|g| g.id == rid) {
+            if let Some(&idx) = grammar_idx.get(rid) {
+                let gp = &bundle.grammar_points[idx];
                 if !matches!(field, "explanation" | "title") {
                     continue;
                 }
@@ -1734,7 +1869,8 @@ fn build_resource_patches_internal(
 
     if strip_stub_tags {
         for vid in touched_vocab {
-            if let Some(v) = bundle.vocab.iter().find(|v| v.id == vid) {
+            if let Some(&idx) = vocab_idx.get(vid.as_str()) {
+                let v = &bundle.vocab[idx];
                 let kept: Vec<String> = v
                     .tags
                     .iter()
@@ -1753,7 +1889,8 @@ fn build_resource_patches_internal(
             }
         }
         for eid in touched_expr {
-            if let Some(ex) = bundle.expressions.iter().find(|ex| ex.id == eid) {
+            if let Some(&idx) = expr_idx.get(eid.as_str()) {
+                let ex = &bundle.expressions[idx];
                 let kept: Vec<String> = ex
                     .tags
                     .iter()
@@ -1772,7 +1909,8 @@ fn build_resource_patches_internal(
             }
         }
         for gid in touched_grammar {
-            if let Some(gp) = bundle.grammar_points.iter().find(|g| g.id == gid) {
+            if let Some(&idx) = grammar_idx.get(gid.as_str()) {
+                let gp = &bundle.grammar_points[idx];
                 if let Some(arr) = gp.extra.get("tags").and_then(Value::as_array) {
                     let kept: Vec<Value> = arr
                         .iter()

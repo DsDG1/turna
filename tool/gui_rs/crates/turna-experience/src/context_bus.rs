@@ -7,12 +7,23 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use turna_course_core::{compute_section_quality_mean, write_json_atomic, CourseBundle};
+use turna_course_core::{
+    audit_course, audit_course_with_quality_means, build_vocab_role_map,
+    compute_section_quality_mean_with_roles, CourseBundle, CourseStore, HealthFinding,
+};
+
+use crate::autopilot::{
+    inspect_lesson_for_analysis, inspect_text_field, is_stub_tag_str, AutopilotSummary,
+};
+use crate::memory::write_json_atomic_nosync;
+use crate::skills::vocab_has_pos_issue;
+use crate::suggestions::{Suggestion, SuggestionContext};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FocusSnapshot {
@@ -273,6 +284,340 @@ pub enum PrecogRefreshOutcome {
     SkippedBudget,
 }
 
+/// Unified single-pass analysis snapshot of a `CourseBundle`, cached in `PrecogCache`
+/// keyed by `CourseStore::revision()` to eliminate redundant whole-bundle scans across
+/// `PrecogCache`, proactive suggestions, and UI telemetry.
+#[derive(Debug, Clone, Default)]
+pub struct BundleAnalysisCache {
+    pub soft_preview: AutopilotSummary,
+    pub empty_lesson_ids: Vec<String>,
+    pub total_lesson_count: usize,
+    pub total_item_count: usize,
+    /// Low-quality (`0.0 < mean < 0.70`) section IDs in original bundle order.
+    pub low_quality_section_ids: Vec<String>,
+    /// Per-section quality mean `(section_id, mean)` in original bundle order.
+    pub section_quality_means: Vec<(String, f64)>,
+    /// Count of lessons with `>= 4` items and `<= 1` distinct `runtimeType`.
+    pub imbalanced_lesson_count: usize,
+    /// First imbalanced lesson `(section_id, unit_id, lesson_id, lesson_name)`.
+    pub first_imbalanced_lesson: Option<(String, String, String, String)>,
+    /// Count of stubbed entries across vocab/expressions/grammar (`has_stub_tag || has_placeholder`).
+    pub resource_stub_count: usize,
+    /// Count of entries with empty or `[待补]` placeholder fields across all 3 resource tables.
+    pub placeholder_count: usize,
+    /// Count of entries tagged `needs-review` / `needs_review` / `auto-fix` across all 3 tables.
+    pub needs_review_count: usize,
+    /// Count of vocab entries with missing, invalid, or tag-conflicting POS.
+    pub pos_issue_count: usize,
+    /// Cached `audit_course(&bundle, 60)` findings (computed at most once per revision).
+    pub audit_findings: Option<Vec<HealthFinding>>,
+}
+
+impl BundleAnalysisCache {
+    /// Compute all bundle readiness, quality, hygiene, POS, and imbalance signals in a SINGLE
+    /// unified pass over resources and sections/units/lessons (plus optional single `audit_course`).
+    pub fn compute(bundle: &CourseBundle, include_audit: bool) -> Self {
+        let mut soft_preview = AutopilotSummary::default();
+        let mut resource_stub_count = 0usize;
+        let mut placeholder_count = 0usize;
+        let mut needs_review_count = 0usize;
+        let mut pos_issue_count = 0usize;
+
+        for v in &bundle.vocab {
+            inspect_text_field(&v.term, &mut soft_preview);
+            inspect_text_field(&v.translation, &mut soft_preview);
+            if let Some(ref pron) = v.pronunciation {
+                inspect_text_field(pron, &mut soft_preview);
+            }
+            let mut has_stub_tag = false;
+            for t in &v.tags {
+                if t.trim().is_empty() {
+                    soft_preview.dropped_empty_tags += 1;
+                } else if !has_stub_tag && is_stub_tag_str(t) {
+                    has_stub_tag = true;
+                }
+            }
+            let has_placeholder = v.translation.trim().is_empty()
+                || v.translation.contains("[待补]")
+                || v.term.contains("[待补]");
+            if has_stub_tag {
+                needs_review_count += 1;
+            }
+            if has_placeholder {
+                placeholder_count += 1;
+            }
+            if has_stub_tag || has_placeholder {
+                resource_stub_count += 1;
+            }
+            if vocab_has_pos_issue(v) {
+                pos_issue_count += 1;
+            }
+        }
+
+        for e in &bundle.expressions {
+            inspect_text_field(&e.term, &mut soft_preview);
+            inspect_text_field(&e.translation, &mut soft_preview);
+            if let Some(ref pron) = e.pronunciation {
+                inspect_text_field(pron, &mut soft_preview);
+            }
+            let mut has_stub_tag = false;
+            for t in &e.tags {
+                if t.trim().is_empty() {
+                    soft_preview.dropped_empty_tags += 1;
+                } else if !has_stub_tag && is_stub_tag_str(t) {
+                    has_stub_tag = true;
+                }
+            }
+            let has_placeholder = e.translation.trim().is_empty()
+                || e.translation.contains("[待补]")
+                || e.term.contains("[待补]");
+            if has_stub_tag {
+                needs_review_count += 1;
+            }
+            if has_placeholder {
+                placeholder_count += 1;
+            }
+            if has_stub_tag || has_placeholder {
+                resource_stub_count += 1;
+            }
+        }
+
+        for g in &bundle.grammar_points {
+            inspect_text_field(&g.title, &mut soft_preview);
+            inspect_text_field(&g.explanation, &mut soft_preview);
+            let has_stub_tag = g
+                .extra
+                .get("tags")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.iter().filter_map(Value::as_str).any(is_stub_tag_str));
+            let has_placeholder = g.explanation.trim().is_empty()
+                || g.explanation.contains("[待补]")
+                || g.title.contains("[待补]");
+            if has_stub_tag {
+                needs_review_count += 1;
+            }
+            if has_placeholder {
+                placeholder_count += 1;
+            }
+            if has_stub_tag || has_placeholder {
+                resource_stub_count += 1;
+            }
+        }
+
+        let mut empty_lesson_ids = Vec::new();
+        let mut total_lesson_count = 0usize;
+        let mut total_item_count = 0usize;
+        let mut imbalanced_lesson_count = 0usize;
+        let mut first_imbalanced_lesson: Option<(String, String, String, String)> = None;
+        let mut seen_refs: HashSet<&str> = HashSet::new();
+
+        for sec in &bundle.sections {
+            inspect_text_field(&sec.name, &mut soft_preview);
+            for u in &sec.units {
+                inspect_text_field(&u.name, &mut soft_preview);
+                for l in &u.lessons {
+                    total_lesson_count += 1;
+                    if l.is_empty() {
+                        empty_lesson_ids.push(l.id.clone());
+                    }
+                    let (items_in_lesson, is_imbalanced) =
+                        inspect_lesson_for_analysis(l, &mut soft_preview, &mut seen_refs);
+                    total_item_count += items_in_lesson;
+                    if is_imbalanced {
+                        imbalanced_lesson_count += 1;
+                        if first_imbalanced_lesson.is_none() {
+                            first_imbalanced_lesson = Some((
+                                sec.id.clone(),
+                                u.id.clone(),
+                                l.id.clone(),
+                                l.name.clone(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        let (audit_findings, section_quality_means, low_quality_section_ids) = if include_audit {
+            let (findings, means_f32) = audit_course_with_quality_means(bundle, 60);
+            let mut section_quality_means = Vec::with_capacity(means_f32.len());
+            let mut low_quality_section_ids = Vec::new();
+            for (sec_id, mean) in means_f32 {
+                if mean > 0.0 && mean < 0.70 {
+                    low_quality_section_ids.push(sec_id.clone());
+                }
+                section_quality_means.push((sec_id, mean as f64));
+            }
+            (Some(findings), section_quality_means, low_quality_section_ids)
+        } else {
+            let role_map = build_vocab_role_map(&bundle.vocab);
+            let means_f32: Vec<f32> = if bundle.sections.len() >= 2 {
+                let workers = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .min(bundle.sections.len());
+                if workers >= 2 {
+                    let chunk_size = bundle.sections.len().div_ceil(workers);
+                    std::thread::scope(|s| {
+                        let mut chunks = bundle.sections.chunks(chunk_size);
+                        let first_chunk = chunks.next().unwrap_or(&[]);
+                        let role_map_ref = &role_map;
+                        let handles: Vec<_> = chunks
+                            .map(|chunk| {
+                                s.spawn(move || {
+                                    chunk
+                                        .iter()
+                                        .map(|sec| {
+                                            compute_section_quality_mean_with_roles(
+                                                sec,
+                                                role_map_ref,
+                                            )
+                                        })
+                                        .collect::<Vec<f32>>()
+                                })
+                            })
+                            .collect();
+                        let mut out = Vec::with_capacity(bundle.sections.len());
+                        out.extend(
+                            first_chunk.iter().map(|sec| {
+                                compute_section_quality_mean_with_roles(sec, role_map_ref)
+                            }),
+                        );
+                        for h in handles {
+                            out.extend(h.join().expect("section quality worker panicked"));
+                        }
+                        out
+                    })
+                } else {
+                    bundle
+                        .sections
+                        .iter()
+                        .map(|sec| compute_section_quality_mean_with_roles(sec, &role_map))
+                        .collect()
+                }
+            } else {
+                bundle
+                    .sections
+                    .iter()
+                    .map(|sec| compute_section_quality_mean_with_roles(sec, &role_map))
+                    .collect()
+            };
+
+            let mut section_quality_means = Vec::with_capacity(bundle.sections.len());
+            let mut low_quality_section_ids = Vec::new();
+            for (sec, mean) in bundle.sections.iter().zip(means_f32) {
+                section_quality_means.push((sec.id.clone(), mean as f64));
+                if mean > 0.0 && mean < 0.70 {
+                    low_quality_section_ids.push(sec.id.clone());
+                }
+            }
+            (None, section_quality_means, low_quality_section_ids)
+        };
+
+        Self {
+            soft_preview,
+            empty_lesson_ids,
+            total_lesson_count,
+            total_item_count,
+            low_quality_section_ids,
+            section_quality_means,
+            imbalanced_lesson_count,
+            first_imbalanced_lesson,
+            resource_stub_count,
+            placeholder_count,
+            needs_review_count,
+            pos_issue_count,
+            audit_findings,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SuggestionCacheKey {
+    pub bundle_revision: u64,
+    pub problems_revision: u64,
+    pub error_count: usize,
+    pub surface: String,
+    pub section_id: Option<String>,
+    pub unit_id: Option<String>,
+    pub lesson_id: Option<String>,
+    pub workshop_unfinished_drafts: usize,
+    pub workshop_attachments: usize,
+    pub workshop_image_attachments: usize,
+    pub selected_resource_count: usize,
+    pub ai_configured: bool,
+    pub allow_ocr_skill: bool,
+}
+
+impl SuggestionCacheKey {
+    pub(crate) fn matches(
+        &self,
+        bundle_revision: u64,
+        problems_revision: u64,
+        error_count: usize,
+        focus: &FocusSnapshot,
+        ctx: &SuggestionContext,
+        allow_ocr_skill: bool,
+    ) -> bool {
+        self.bundle_revision == bundle_revision
+            && self.problems_revision == problems_revision
+            && self.error_count == error_count
+            && self.surface == focus.surface
+            && self.section_id == focus.section_id
+            && self.unit_id == focus.unit_id
+            && self.lesson_id == focus.lesson_id
+            && self.workshop_unfinished_drafts == ctx.workshop_unfinished_drafts
+            && self.workshop_attachments == ctx.workshop_attachments
+            && self.workshop_image_attachments == ctx.workshop_image_attachments
+            && self.selected_resource_count == ctx.selected_resource_count
+            && self.ai_configured == ctx.ai_configured
+            && self.allow_ocr_skill == allow_ocr_skill
+    }
+
+    pub(crate) fn from_inputs(
+        bundle_revision: u64,
+        problems_revision: u64,
+        error_count: usize,
+        focus: &FocusSnapshot,
+        ctx: &SuggestionContext,
+        allow_ocr_skill: bool,
+    ) -> Self {
+        Self {
+            bundle_revision,
+            problems_revision,
+            error_count,
+            surface: focus.surface.clone(),
+            section_id: focus.section_id.clone(),
+            unit_id: focus.unit_id.clone(),
+            lesson_id: focus.lesson_id.clone(),
+            workshop_unfinished_drafts: ctx.workshop_unfinished_drafts,
+            workshop_attachments: ctx.workshop_attachments,
+            workshop_image_attachments: ctx.workshop_image_attachments,
+            selected_resource_count: ctx.selected_resource_count,
+            ai_configured: ctx.ai_configured,
+            allow_ocr_skill,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedSuggestions {
+    pub key: SuggestionCacheKey,
+    pub suggestions: Vec<Suggestion>,
+    pub was_truncated: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CachedAnalysisSlot {
+    revision: u64,
+    course_dir: Option<PathBuf>,
+    analysis: Arc<BundleAnalysisCache>,
+    soft_fix_count: Option<usize>,
+    empty_lesson_ids: Vec<String>,
+    weak_section_ids: Vec<String>,
+    fingerprint: String,
+}
+
 /// Fingerprint-keyed local precognition cache for Soft Autopilot / empty-lesson / weak-section
 /// readiness without running any network LLM calls (mirrors `tool/gui/src/backend/experience/precognition.py`).
 #[derive(Debug, Clone)]
@@ -285,6 +630,11 @@ pub struct PrecogCache {
     pub misses: u64,
     pub skipped_budget: u64,
     stale: bool,
+    cached_revision: Option<u64>,
+    cached_course_dir: Option<PathBuf>,
+    analysis: Option<Arc<BundleAnalysisCache>>,
+    prev_analysis: Option<CachedAnalysisSlot>,
+    cached_suggestions: Option<CachedSuggestions>,
 }
 
 impl Default for PrecogCache {
@@ -298,6 +648,11 @@ impl Default for PrecogCache {
             misses: 0,
             skipped_budget: 0,
             stale: true,
+            cached_revision: None,
+            cached_course_dir: None,
+            analysis: None,
+            prev_analysis: None,
+            cached_suggestions: None,
         }
     }
 }
@@ -305,6 +660,11 @@ impl Default for PrecogCache {
 impl PrecogCache {
     pub fn mark_stale(&mut self) {
         self.stale = true;
+        self.cached_revision = None;
+        self.cached_course_dir = None;
+        self.analysis = None;
+        self.prev_analysis = None;
+        self.cached_suggestions = None;
         self.soft_fix_count = None;
         self.empty_lesson_ids.clear();
         self.weak_section_ids.clear();
@@ -313,6 +673,152 @@ impl PrecogCache {
 
     pub fn is_stale(&self) -> bool {
         self.stale
+    }
+
+    /// Return the cached unified bundle analysis if available.
+    pub fn analysis(&self) -> Option<&BundleAnalysisCache> {
+        self.analysis.as_deref()
+    }
+
+    /// Return the `CourseStore` revision for which this cache was populated, if any.
+    pub fn cached_revision(&self) -> Option<u64> {
+        self.cached_revision
+    }
+
+    #[inline]
+    pub(crate) fn matches_store(&self, store: &CourseStore) -> bool {
+        !self.stale
+            && self.cached_revision == Some(store.revision())
+            && self.cached_course_dir.as_deref() == store.course_dir.as_deref()
+    }
+
+    fn demote_current_to_prev(&mut self) {
+        if self.stale {
+            return;
+        }
+        let (Some(revision), Some(analysis)) = (self.cached_revision, self.analysis.as_ref()) else {
+            return;
+        };
+        self.prev_analysis = Some(CachedAnalysisSlot {
+            revision,
+            course_dir: self.cached_course_dir.clone(),
+            analysis: Arc::clone(analysis),
+            soft_fix_count: self.soft_fix_count,
+            empty_lesson_ids: self.empty_lesson_ids.clone(),
+            weak_section_ids: self.weak_section_ids.clone(),
+            fingerprint: self.fingerprint.clone(),
+        });
+    }
+
+    fn try_restore_prev_for_store(&mut self, store: &CourseStore) -> bool {
+        let matches = self.prev_analysis.as_ref().is_some_and(|prev| {
+            prev.revision == store.revision()
+                && prev.course_dir.as_deref() == store.course_dir.as_deref()
+                && prev.analysis.audit_findings.is_some()
+        });
+        if !matches {
+            return false;
+        }
+        let restored = self.prev_analysis.take().expect("checked matches above");
+        let outgoing = if !self.stale {
+            match (self.cached_revision, self.analysis.take()) {
+                (Some(revision), Some(analysis)) => Some(CachedAnalysisSlot {
+                    revision,
+                    course_dir: self.cached_course_dir.take(),
+                    analysis,
+                    soft_fix_count: self.soft_fix_count,
+                    empty_lesson_ids: std::mem::take(&mut self.empty_lesson_ids),
+                    weak_section_ids: std::mem::take(&mut self.weak_section_ids),
+                    fingerprint: std::mem::take(&mut self.fingerprint),
+                }),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.prev_analysis = outgoing;
+        self.stale = false;
+        self.cached_revision = Some(restored.revision);
+        self.cached_course_dir = restored.course_dir;
+        self.analysis = Some(restored.analysis);
+        self.soft_fix_count = restored.soft_fix_count;
+        self.empty_lesson_ids = restored.empty_lesson_ids;
+        self.weak_section_ids = restored.weak_section_ids;
+        self.fingerprint = restored.fingerprint;
+        self.cached_suggestions = None;
+        true
+    }
+
+    pub(crate) fn ensure_store_analysis(&mut self, store: &CourseStore) -> &BundleAnalysisCache {
+        let rev = store.revision();
+        let needs_refresh = !self.matches_store(store)
+            || self.analysis.is_none()
+            || self
+                .analysis
+                .as_ref()
+                .is_some_and(|a| a.audit_findings.is_none());
+        if needs_refresh {
+            if self.matches_store(store) && self.analysis.is_some() {
+                if let Some(ref mut analysis) = self.analysis {
+                    if analysis.audit_findings.is_none() {
+                        Arc::make_mut(analysis).audit_findings =
+                            Some(audit_course(&store.bundle, 60));
+                    }
+                }
+            } else if self.try_restore_prev_for_store(store) {
+                self.hits += 1;
+            } else {
+                self.demote_current_to_prev();
+                let _ = self.refresh_from_bundle_impl(&store.bundle, true, true);
+                self.cached_revision = Some(rev);
+                self.cached_course_dir = store.course_dir.clone();
+                self.cached_suggestions = None;
+            }
+        }
+        self.analysis.as_deref().expect("analysis just populated")
+    }
+
+    pub(crate) fn get_cached_suggestions(
+        &self,
+        store: &CourseStore,
+        error_count: usize,
+        focus: &FocusSnapshot,
+        ctx: &SuggestionContext,
+        allow_ocr_skill: bool,
+    ) -> Option<&CachedSuggestions> {
+        if !self.matches_store(store) {
+            return None;
+        }
+        self.cached_suggestions.as_ref().filter(|c| {
+            c.key.matches(
+                store.revision(),
+                store.problems_revision(),
+                error_count,
+                focus,
+                ctx,
+                allow_ocr_skill,
+            )
+        })
+    }
+
+    pub(crate) fn set_cached_suggestions(
+        &mut self,
+        key: SuggestionCacheKey,
+        suggestions: Vec<Suggestion>,
+        was_truncated: bool,
+    ) {
+        self.cached_suggestions = Some(CachedSuggestions {
+            key,
+            suggestions,
+            was_truncated,
+        });
+    }
+
+    pub(crate) fn cached_suggestions_slice(&self) -> &[Suggestion] {
+        self.cached_suggestions
+            .as_ref()
+            .map(|c| c.suggestions.as_slice())
+            .unwrap_or(&[])
     }
 
     pub fn compute_fingerprint(
@@ -330,6 +836,43 @@ impl PrecogCache {
         format!("e={}|w={}|s={s}", e.join(","), w.join(","))
     }
 
+    /// O(1) revision-keyed refresh against `CourseStore`: returns `Hit` immediately when the
+    /// bundle revision has not changed since the last refresh (or reverted to the previous cached
+    /// revision via Undo/rollback). On miss, computes the unified `BundleAnalysisCache`
+    /// (including `audit_course` findings) in a SINGLE pass.
+    pub fn refresh_from_store(
+        &mut self,
+        store: &CourseStore,
+        budget_ok: bool,
+    ) -> PrecogRefreshOutcome {
+        if !budget_ok {
+            self.skipped_budget += 1;
+            return PrecogRefreshOutcome::SkippedBudget;
+        }
+        let rev = store.revision();
+        if self.matches_store(store)
+            && self
+                .analysis
+                .as_ref()
+                .is_some_and(|a| a.audit_findings.is_some())
+        {
+            self.hits += 1;
+            return PrecogRefreshOutcome::Hit;
+        }
+        if !self.matches_store(store) && self.try_restore_prev_for_store(store) {
+            self.hits += 1;
+            return PrecogRefreshOutcome::Hit;
+        }
+        if !self.matches_store(store) {
+            self.demote_current_to_prev();
+        }
+        let out = self.refresh_from_bundle_impl(&store.bundle, budget_ok, true);
+        self.cached_revision = Some(rev);
+        self.cached_course_dir = store.course_dir.clone();
+        self.cached_suggestions = None;
+        out
+    }
+
     /// Recompute local readiness summary against `bundle`, returning `Hit`, `Miss`, or `SkippedBudget`.
     pub fn refresh_from_bundle(
         &mut self,
@@ -340,28 +883,34 @@ impl PrecogCache {
             self.skipped_budget += 1;
             return PrecogRefreshOutcome::SkippedBudget;
         }
-        let soft_count = Some(crate::autopilot::preview_soft_autopilot(bundle).total_changes());
-        let mut empty_ids = Vec::new();
-        let mut weak_ids = Vec::new();
-        for sec in &bundle.sections {
-            let mean = compute_section_quality_mean(sec, &bundle.vocab);
-            if mean > 0.0 && mean < 0.70 {
-                weak_ids.push(sec.id.clone());
-            }
-            for u in &sec.units {
-                for l in &u.lessons {
-                    if l.is_empty() {
-                        empty_ids.push(l.id.clone());
-                    }
-                }
-            }
+        self.cached_revision = None;
+        self.cached_course_dir = None;
+        self.prev_analysis = None;
+        self.cached_suggestions = None;
+        self.refresh_from_bundle_impl(bundle, budget_ok, false)
+    }
+
+    fn refresh_from_bundle_impl(
+        &mut self,
+        bundle: &CourseBundle,
+        budget_ok: bool,
+        include_audit: bool,
+    ) -> PrecogRefreshOutcome {
+        if !budget_ok {
+            self.skipped_budget += 1;
+            return PrecogRefreshOutcome::SkippedBudget;
         }
+        let analysis = BundleAnalysisCache::compute(bundle, include_audit);
+        let soft_count = Some(analysis.soft_preview.total_changes());
+        let mut empty_ids = analysis.empty_lesson_ids.clone();
         empty_ids.sort();
         empty_ids.truncate(40);
+        let mut weak_ids = analysis.low_quality_section_ids.clone();
         weak_ids.sort();
         weak_ids.truncate(40);
 
         let fp = Self::compute_fingerprint(&empty_ids, &weak_ids, soft_count);
+        self.analysis = Some(Arc::new(analysis));
         if !self.stale && self.fingerprint == fp {
             self.hits += 1;
             return PrecogRefreshOutcome::Hit;
@@ -388,6 +937,13 @@ pub struct DeferEntry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct DeferStoreFile {
     entries: HashMap<String, DeferEntry>,
+    mute_until_epoch_secs: Option<i64>,
+    mute_forever: bool,
+}
+
+#[derive(Serialize)]
+struct DeferStoreFileRef<'a> {
+    entries: &'a HashMap<String, DeferEntry>,
     mute_until_epoch_secs: Option<i64>,
     mute_forever: bool,
 }
@@ -501,12 +1057,12 @@ impl ContextBus {
 
     fn persist_defer_store(&self) {
         if let Some(ref p) = self.defer_store_path {
-            let doc = DeferStoreFile {
-                entries: self.deferred.clone(),
+            let doc = DeferStoreFileRef {
+                entries: &self.deferred,
                 mute_until_epoch_secs: self.mute_until_epoch,
                 mute_forever: self.mute_forever,
             };
-            let _ = write_json_atomic(p, &doc);
+            let _ = write_json_atomic_nosync(p, &doc);
         }
     }
 
@@ -552,6 +1108,45 @@ impl ContextBus {
             .collect()
     }
 
+    fn push_focus_snapshot(&mut self, next: FocusSnapshot) {
+        self.focus_ring.push_front(self.focus.clone());
+        while self.focus_ring.len() > 10 {
+            self.focus_ring.pop_back();
+        }
+        self.focus = next;
+    }
+
+    /// Zero-allocation focus update: compares `&str` references against `self.focus` before
+    /// allocating owned `String`s, returning `true` only when focus actually changed.
+    pub fn update_focus_if_changed(
+        &mut self,
+        active_view: &str,
+        surface: &str,
+        section_id: Option<&str>,
+        unit_id: Option<&str>,
+        lesson_id: Option<&str>,
+        selected_ids: &[String],
+    ) -> bool {
+        let unchanged = self.focus.active_view == active_view
+            && self.focus.surface == surface
+            && self.focus.section_id.as_deref() == section_id
+            && self.focus.unit_id.as_deref() == unit_id
+            && self.focus.lesson_id.as_deref() == lesson_id
+            && self.focus.selected_ids.as_slice() == selected_ids;
+        if unchanged {
+            return false;
+        }
+        self.push_focus_snapshot(FocusSnapshot {
+            active_view: active_view.to_string(),
+            surface: surface.to_string(),
+            section_id: section_id.map(str::to_string),
+            unit_id: unit_id.map(str::to_string),
+            lesson_id: lesson_id.map(str::to_string),
+            selected_ids: selected_ids.to_vec(),
+        });
+        true
+    }
+
     pub fn update_focus(
         &mut self,
         active_view: impl Into<String>,
@@ -589,11 +1184,7 @@ impl ContextBus {
             selected_ids,
         };
         if next != self.focus {
-            self.focus_ring.push_front(self.focus.clone());
-            while self.focus_ring.len() > 10 {
-                self.focus_ring.pop_back();
-            }
-            self.focus = next;
+            self.push_focus_snapshot(next);
         }
     }
 
@@ -726,8 +1317,17 @@ impl ContextBus {
             .collect()
     }
 
+    /// Return whether any deferred or archived suggestion entries exist.
+    #[inline]
+    pub fn has_deferred_entries(&self) -> bool {
+        !self.deferred.is_empty()
+    }
+
     /// Purge deferred entries whose underlying findings are no longer present in `active_ids`.
     pub fn purge_resolved(&mut self, active_ids: &HashSet<String>) -> usize {
+        if self.deferred.is_empty() {
+            return 0;
+        }
         let before = self.deferred.len();
         self.deferred.retain(|id, _| active_ids.contains(id));
         let removed = before.saturating_sub(self.deferred.len());
@@ -737,7 +1337,30 @@ impl ContextBus {
         removed
     }
 
+    /// Allocation-light purge against `self.precog`'s cached unfiltered suggestions.
+    pub(crate) fn purge_resolved_from_cached_suggestions(&mut self) -> usize {
+        if self.deferred.is_empty() {
+            return 0;
+        }
+        let removed = {
+            let Some(ref cached) = self.precog.cached_suggestions else {
+                return 0;
+            };
+            let active: HashSet<&str> = cached.suggestions.iter().map(|s| s.id.as_str()).collect();
+            let before = self.deferred.len();
+            self.deferred.retain(|id, _| active.contains(id.as_str()));
+            before.saturating_sub(self.deferred.len())
+        };
+        if removed > 0 {
+            self.persist_defer_store();
+        }
+        removed
+    }
+
     pub fn clear_deferred(&mut self) {
+        if self.deferred.is_empty() {
+            return;
+        }
         self.deferred.clear();
         self.persist_defer_store();
     }
@@ -1061,5 +1684,101 @@ impl ContextBus {
 
     pub fn defer_store_path(&self) -> Option<&Path> {
         self.defer_store_path.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use turna_course_core::{init_new_course, NewCourseConfig};
+
+    #[test]
+    fn bundle_analysis_cache_audit_and_non_audit_match_quality_means() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut bundle = init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
+        // Add a second section so the `include_audit = false` path exercises `std::thread::scope`.
+        let mut sec2 = bundle.sections[0].clone();
+        sec2.id = "section_copy".to_string();
+        sec2.name = "Copy Section".to_string();
+        bundle.sections.push(sec2);
+
+        let with_audit = BundleAnalysisCache::compute(&bundle, true);
+        let without_audit = BundleAnalysisCache::compute(&bundle, false);
+
+        assert!(with_audit.audit_findings.is_some());
+        assert!(without_audit.audit_findings.is_none());
+        assert_eq!(
+            with_audit.section_quality_means,
+            without_audit.section_quality_means
+        );
+        assert_eq!(
+            with_audit.low_quality_section_ids,
+            without_audit.low_quality_section_ids
+        );
+    }
+
+    #[test]
+    fn precog_two_slot_cache_hits_on_undo_and_redo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _ = init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
+        let mut store = CourseStore::new();
+        store.load(tmp.path()).unwrap();
+
+        let rev1 = store.revision();
+        let mut precog = PrecogCache::default();
+        assert_eq!(
+            precog.refresh_from_store(&store, true),
+            PrecogRefreshOutcome::Miss
+        );
+        assert_eq!(precog.cached_revision(), Some(rev1));
+        let ptr1: *const BundleAnalysisCache = precog.analysis().unwrap();
+
+        // Edit 1 -> new revision `rev2`
+        store.push_undo();
+        store.bundle.vocab[0].term = "  「Merhaba」  ".to_string();
+        let rev2 = store.revision();
+        assert_ne!(rev1, rev2);
+
+        assert_eq!(
+            precog.refresh_from_store(&store, true),
+            PrecogRefreshOutcome::Miss
+        );
+        assert_eq!(precog.cached_revision(), Some(rev2));
+        let ptr2: *const BundleAnalysisCache = precog.analysis().unwrap();
+        assert!(!std::ptr::eq(ptr1, ptr2));
+
+        // Undo -> reverts to `rev1`; must be an instant 2-slot cache hit reusing the exact Arc
+        assert!(store.undo());
+        assert_eq!(store.revision(), rev1);
+        assert_eq!(
+            precog.refresh_from_store(&store, true),
+            PrecogRefreshOutcome::Hit
+        );
+        assert_eq!(precog.cached_revision(), Some(rev1));
+        assert!(std::ptr::eq(
+            precog.analysis().unwrap() as *const _,
+            ptr1
+        ));
+
+        // Redo -> returns to `rev2`; swapped prev slot is also an instant cache hit
+        assert!(store.redo());
+        assert_eq!(store.revision(), rev2);
+        assert_eq!(
+            precog.refresh_from_store(&store, true),
+            PrecogRefreshOutcome::Hit
+        );
+        assert_eq!(precog.cached_revision(), Some(rev2));
+        assert!(std::ptr::eq(
+            precog.analysis().unwrap() as *const _,
+            ptr2
+        ));
+
+        // mark_stale clears both current and prev slots
+        precog.mark_stale();
+        assert!(precog.is_stale());
+        assert_eq!(
+            precog.refresh_from_store(&store, true),
+            PrecogRefreshOutcome::Miss
+        );
     }
 }

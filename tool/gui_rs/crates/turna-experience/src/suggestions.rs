@@ -5,13 +5,11 @@
 use std::collections::HashSet;
 
 use turna_course_core::{
-    audit_course, compute_section_quality_mean, iter_lesson_interactions, CourseStore,
-    HealthSeverity, ProblemLevel,
+    audit_course, CourseStore, HealthFinding, HealthSeverity, ProblemLevel,
 };
 
-use crate::context_bus::ContextBus;
+use crate::context_bus::{BundleAnalysisCache, ContextBus, FocusSnapshot, SuggestionCacheKey};
 use crate::policy::PolicyEngine;
-use crate::skills::{run_pos_skill, select_resource_stubs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
@@ -134,6 +132,8 @@ pub fn compute_proactive_suggestions(store: &CourseStore, bus: &ContextBus) -> V
 }
 
 /// Compute all P0–P3 suggestion collectors respecting PolicyEngine effective flags & DeferStore.
+/// Reuses `bus.precog`'s revision-keyed `BundleAnalysisCache` and unfiltered suggestion cache
+/// when up to date, falling back to a single unified pass when stale.
 pub fn compute_proactive_suggestions_with_ctx(
     store: &CourseStore,
     bus: &ContextBus,
@@ -145,17 +145,85 @@ pub fn compute_proactive_suggestions_with_ctx(
         return Vec::new();
     }
 
-    let mut out = Vec::new();
-
-    // 1. P0: Validation errors -> route to `validate.open_and_fix` (NOT Soft Autopilot)
     let err_count = store
         .last_problems
         .iter()
         .filter(|p| p.level == ProblemLevel::Error)
         .count();
+
+    // Fast path 1: O(30) filter from cached unfiltered suggestions on ContextBus/PrecogCache
+    if let Some(cached) =
+        bus.precog
+            .get_cached_suggestions(store, err_count, &bus.focus, ctx, eff.allow_ocr_skill)
+    {
+        if !bus.has_deferred_entries() {
+            return cached.suggestions.clone();
+        }
+        if !cached.was_truncated {
+            return cached
+                .suggestions
+                .iter()
+                .filter(|s| !bus.is_deferred(&s.id))
+                .cloned()
+                .collect();
+        }
+    }
+
+    // Fast path 2: reuse revision-matched `BundleAnalysisCache` from `bus.precog`
+    if bus.precog.matches_store(store) {
+        if let Some(analysis) = bus.precog.analysis() {
+            let owned_audit;
+            let findings = match analysis.audit_findings.as_deref() {
+                Some(f) => f,
+                None => {
+                    owned_audit = audit_course(&store.bundle, 60);
+                    &owned_audit
+                }
+            };
+            return collect_suggestions_from_analysis(
+                analysis,
+                findings,
+                err_count,
+                &bus.focus,
+                ctx,
+                eff.allow_ocr_skill,
+                Some(bus),
+            )
+            .0;
+        }
+    }
+
+    // Fallback: single unified pass (eliminates the previous 6-pass rescanning)
+    let analysis = BundleAnalysisCache::compute(&store.bundle, true);
+    let findings = analysis.audit_findings.as_deref().unwrap_or(&[]);
+    collect_suggestions_from_analysis(
+        &analysis,
+        findings,
+        err_count,
+        &bus.focus,
+        ctx,
+        eff.allow_ocr_skill,
+        Some(bus),
+    )
+    .0
+}
+
+fn collect_suggestions_from_analysis(
+    analysis: &BundleAnalysisCache,
+    findings: &[HealthFinding],
+    err_count: usize,
+    focus: &FocusSnapshot,
+    ctx: &SuggestionContext,
+    allow_ocr_skill: bool,
+    defer_bus: Option<&ContextBus>,
+) -> (Vec<Suggestion>, bool) {
+    let is_deferred = |id: &str| defer_bus.is_some_and(|b| b.is_deferred(id));
+    let mut out = Vec::new();
+
+    // 1. P0: Validation errors -> route to `validate.open_and_fix` (NOT Soft Autopilot)
     if err_count > 0 {
         let id = format!("p0:validate:{err_count}");
-        if !bus.is_deferred(&id) {
+        if !is_deferred(&id) {
             out.push(Suggestion {
                 id,
                 priority: Priority::P0,
@@ -172,8 +240,7 @@ pub fn compute_proactive_suggestions_with_ctx(
         }
     }
 
-    // 2-5. Reuse read-only health audit for P0 prereq / P1 empty / P2 listening & conflicts / P3 reading & spiral
-    let findings = audit_course(&store.bundle, 60);
+    // 2-5. Reuse cached read-only health audit for P0 prereq / P1 empty / P2 listening & conflicts / P3 reading & spiral
     let mut listening_gap_count = 0usize;
     let mut first_listening_sec = String::new();
     let mut first_listening_unit = String::new();
@@ -190,6 +257,10 @@ pub fn compute_proactive_suggestions_with_ctx(
                 first_listening_unit = f.unit_id.clone();
                 first_listening_lesson = f.lesson_id.clone();
             }
+            continue;
+        }
+
+        if is_deferred(&f.finding_id) {
             continue;
         }
 
@@ -321,24 +392,21 @@ pub fn compute_proactive_suggestions_with_ctx(
             }
         };
 
-        if bus.is_deferred(&f.finding_id) {
-            continue;
-        }
         out.push(Suggestion {
-            id: f.finding_id,
+            id: f.finding_id.clone(),
             priority,
-            title: f.title,
-            why: f.detail,
+            title: f.title.clone(),
+            why: f.detail.clone(),
             preview_summary: preview,
             action,
-            section_id: f.section_id,
-            unit_id: f.unit_id,
-            lesson_id: f.lesson_id,
+            section_id: f.section_id.clone(),
+            unit_id: f.unit_id.clone(),
+            lesson_id: f.lesson_id.clone(),
         });
     }
 
     // P2: Aggregated listening gaps -> dispatch `FillListeningGaps { section_id }`
-    if listening_gap_count > 0 && !bus.is_deferred("p2-listening") {
+    if listening_gap_count > 0 && !is_deferred("p2-listening") {
         out.push(Suggestion {
             id: "p2-listening".to_string(),
             priority: Priority::P2,
@@ -356,7 +424,7 @@ pub fn compute_proactive_suggestions_with_ctx(
     }
 
     // 6. P1: Workshop unfinished draft waiting to import
-    if ctx.workshop_unfinished_drafts > 0 && !bus.is_deferred("p1-workshop-unfinished") {
+    if ctx.workshop_unfinished_drafts > 0 && !is_deferred("p1-workshop-unfinished") {
         out.push(Suggestion {
             id: "p1-workshop-unfinished".to_string(),
             priority: Priority::P1,
@@ -374,7 +442,7 @@ pub fn compute_proactive_suggestions_with_ctx(
     }
 
     // 7. P2: Workshop attachments & image attachments ready for local OCR
-    if ctx.workshop_attachments > 0 && !bus.is_deferred("p2-attachments") {
+    if ctx.workshop_attachments > 0 && !is_deferred("p2-attachments") {
         out.push(Suggestion {
             id: "p2-attachments".to_string(),
             priority: Priority::P2,
@@ -389,8 +457,8 @@ pub fn compute_proactive_suggestions_with_ctx(
         });
     }
     if ctx.workshop_image_attachments > 0
-        && eff.allow_ocr_skill
-        && !bus.is_deferred("p2-workshop-ocr")
+        && allow_ocr_skill
+        && !is_deferred("p2-workshop-ocr")
     {
         out.push(Suggestion {
             id: "p2-workshop-ocr".to_string(),
@@ -408,17 +476,16 @@ pub fn compute_proactive_suggestions_with_ctx(
         });
     }
 
-    // 8. P2: Soft Autopilot hygiene preview count
-    let soft_preview = crate::autopilot::preview_soft_autopilot(&store.bundle);
-    if soft_preview.total_changes() > 0 && !bus.is_deferred("p2-soft-hygiene") {
+    // 8. P2: Soft Autopilot hygiene preview count (reused from BundleAnalysisCache)
+    if analysis.soft_preview.total_changes() > 0 && !is_deferred("p2-soft-hygiene") {
         out.push(Suggestion {
             id: "p2-soft-hygiene".to_string(),
             priority: Priority::P2,
             title: format!(
                 "发现 {} 处可自动规范化的卫生项",
-                soft_preview.total_changes()
+                analysis.soft_preview.total_changes()
             ),
-            why: soft_preview.human_summary(),
+            why: analysis.soft_preview.human_summary(),
             preview_summary: "点击预览逐字段差异并一键应用（支持 Ctrl+Z 撤销）".to_string(),
             action: SuggestionAction::RunSoftAutopilot,
             section_id: String::new(),
@@ -427,12 +494,10 @@ pub fn compute_proactive_suggestions_with_ctx(
         });
     }
 
-    // 9. P2 `p2-hygiene`: scan ALL 3 resource tables (vocab, expressions, grammar_points)
-    //    for BOTH `needs-review`/`auto-fix` tags AND `[待补]`/empty placeholders -> `FillResourceStubs`
-    let stubs = select_resource_stubs(&store.bundle);
-    if !stubs.is_empty() && !bus.is_deferred("p2-hygiene") {
-        let ph_cnt = stubs.iter().filter(|s| s.has_placeholder).count();
-        let nr_cnt = stubs.iter().filter(|s| s.has_stub_tag).count();
+    // 9. P2 `p2-hygiene`: reused resource stub counts across all 3 resource tables
+    if analysis.resource_stub_count > 0 && !is_deferred("p2-hygiene") {
+        let ph_cnt = analysis.placeholder_count;
+        let nr_cnt = analysis.needs_review_count;
         let mut bits = Vec::new();
         if ph_cnt > 0 {
             bits.push(format!("{ph_cnt} 待补"));
@@ -443,7 +508,11 @@ pub fn compute_proactive_suggestions_with_ctx(
         out.push(Suggestion {
             id: "p2-hygiene".to_string(),
             priority: Priority::P2,
-            title: format!("清理全课资源：{}（共 {} 条）", bits.join(" / "), stubs.len()),
+            title: format!(
+                "清理全课资源：{}（共 {} 条）",
+                bits.join(" / "),
+                analysis.resource_stub_count
+            ),
             why: "词汇、表达与语法表中存在 `[待补]` 占位或 `needs-review` 标记，建议批量补全并自动清理标签。"
                 .to_string(),
             preview_summary: "运行 `resource.fill_stubs_batch` 批量补全释义/读音/词性并清除待审标签。"
@@ -457,10 +526,10 @@ pub fn compute_proactive_suggestions_with_ctx(
 
     // 10. P2 `p2-multi-resource` (surface-aware): dispatch `BatchPolishResources` when on Resources surface
     let on_resources_surface =
-        bus.focus.surface.is_empty() || bus.focus.surface.eq_ignore_ascii_case("resources");
+        focus.surface.is_empty() || focus.surface.eq_ignore_ascii_case("resources");
     if ctx.selected_resource_count >= 2
         && on_resources_surface
-        && !bus.is_deferred("p2-multi-resource")
+        && !is_deferred("p2-multi-resource")
     {
         out.push(Suggestion {
             id: "p2-multi-resource".to_string(),
@@ -478,63 +547,38 @@ pub fn compute_proactive_suggestions_with_ctx(
         });
     }
 
-    // 11. P2: low-quality (<0.70) sections -> Quality Campaign
-    let low_quality_secs: Vec<&str> = store
-        .bundle
-        .sections
-        .iter()
-        .filter(|s| {
-            let mean = compute_section_quality_mean(s, &store.bundle.vocab);
-            mean > 0.0 && mean < 0.70
-        })
-        .map(|s| s.id.as_str())
-        .collect();
-    if !low_quality_secs.is_empty() && !bus.is_deferred("p2-low-quality-campaign") {
+    // 11. P2: low-quality (<0.70) sections -> Quality Campaign (reused from BundleAnalysisCache)
+    if !analysis.low_quality_section_ids.is_empty() && !is_deferred("p2-low-quality-campaign") {
         out.push(Suggestion {
             id: "p2-low-quality-campaign".to_string(),
             priority: Priority::P2,
             title: format!(
                 "{} 个章节质量均分低于 70%，建议发起质量专项战役",
-                low_quality_secs.len()
+                analysis.low_quality_section_ids.len()
             ),
-            why: format!("涉及章节：{}", low_quality_secs.join(", ")),
+            why: format!("涉及章节：{}", analysis.low_quality_section_ids.join(", ")),
             preview_summary: "打开质量专项战役（按 6 维评分治理最差章节）".to_string(),
             action: SuggestionAction::OpenQualityCampaign,
-            section_id: low_quality_secs.first().copied().unwrap_or("").to_string(),
+            section_id: analysis
+                .low_quality_section_ids
+                .first()
+                .cloned()
+                .unwrap_or_default(),
             unit_id: String::new(),
             lesson_id: String::new(),
         });
     }
 
-    // 12. P3: Monotonic-interaction-type lessons -> `lesson.balance`
-    let mut imbalanced: Vec<(String, String, String, String)> = Vec::new();
-    for sec in &store.bundle.sections {
-        for u in &sec.units {
-            for l in &u.lessons {
-                let items = iter_lesson_interactions(l);
-                if items.len() >= 4 {
-                    let distinct: HashSet<&str> = items
-                        .iter()
-                        .filter_map(|it| it.get("runtimeType").and_then(|v| v.as_str()))
-                        .collect();
-                    if distinct.len() <= 1 {
-                        imbalanced.push((
-                            sec.id.clone(),
-                            u.id.clone(),
-                            l.id.clone(),
-                            l.name.clone(),
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    if let Some((sid, uid, lid, lname)) = imbalanced.first().cloned() {
-        if !bus.is_deferred("p3-lesson-balance") {
+    // 12. P3: Monotonic-interaction-type lessons -> `lesson.balance` (reused from BundleAnalysisCache)
+    if let Some((sid, uid, lid, lname)) = analysis.first_imbalanced_lesson.as_ref() {
+        if !is_deferred("p3-lesson-balance") {
             out.push(Suggestion {
                 id: "p3-lesson-balance".to_string(),
                 priority: Priority::P3,
-                title: format!("{} 节课时题型单一，建议调整配比（首节：{}）", imbalanced.len(), lname),
+                title: format!(
+                    "{} 节课时题型单一，建议调整配比（首节：{}）",
+                    analysis.imbalanced_lesson_count, lname
+                ),
                 why: "连续使用单一互动题型会降低学习节奏变化，建议通过 `lesson.balance` 均衡题型。"
                     .to_string(),
                 preview_summary: "调用 AI 调整当前课时的互动题型配比（支持 PreviewHost 确认与撤销）。"
@@ -544,20 +588,19 @@ pub fn compute_proactive_suggestions_with_ctx(
                     unit_id: uid.clone(),
                     lesson_id: lid.clone(),
                 },
-                section_id: sid,
-                unit_id: uid,
-                lesson_id: lid,
+                section_id: sid.clone(),
+                unit_id: uid.clone(),
+                lesson_id: lid.clone(),
             });
         }
     }
 
-    // 13. P3: Missing / invalid / conflicting POS tags
-    let pos_gaps = run_pos_skill(&store.bundle);
-    if !pos_gaps.is_empty() && !bus.is_deferred("p3-pos-alignment") {
+    // 13. P3: Missing / invalid / conflicting POS tags (reused from BundleAnalysisCache)
+    if analysis.pos_issue_count > 0 && !is_deferred("p3-pos-alignment") {
         out.push(Suggestion {
             id: "p3-pos-alignment".to_string(),
             priority: Priority::P3,
-            title: format!("{} 条词汇缺失、非法或含标签冲突词性", pos_gaps.len()),
+            title: format!("{} 条词汇缺失、非法或含标签冲突词性", analysis.pos_issue_count),
             why: "补齐并统一规范 POS 词性可提升练习题干扰项与语法关联质量。".to_string(),
             preview_summary: "运行 `/pos` 查看词性对齐建议或批量 AI 对齐".to_string(),
             action: SuggestionAction::OpenPosReview,
@@ -567,20 +610,20 @@ pub fn compute_proactive_suggestions_with_ctx(
         });
     }
 
-    // 13. P3 `p3-context-edit`: contextual focus AI edit suggestion for selected tree node
-    let focused_target = if let Some(ref lid) = bus.focus.lesson_id {
+    // 14. P3 `p3-context-edit`: contextual focus AI edit suggestion for selected tree node
+    let focused_target = if let Some(ref lid) = focus.lesson_id {
         if !lid.trim().is_empty() {
             Some(("lesson", "课时", lid.clone()))
         } else {
             None
         }
-    } else if let Some(ref uid) = bus.focus.unit_id {
+    } else if let Some(ref uid) = focus.unit_id {
         if !uid.trim().is_empty() {
             Some(("unit", "单元", uid.clone()))
         } else {
             None
         }
-    } else if let Some(ref sid) = bus.focus.section_id {
+    } else if let Some(ref sid) = focus.section_id {
         if !sid.trim().is_empty() {
             Some(("section", "章节", sid.clone()))
         } else {
@@ -591,7 +634,7 @@ pub fn compute_proactive_suggestions_with_ctx(
     };
 
     if let Some((kind, label, node_id)) = focused_target {
-        if !bus.is_deferred("p3-context-edit") {
+        if !is_deferred("p3-context-edit") {
             out.push(Suggestion {
                 id: "p3-context-edit".to_string(),
                 priority: Priority::P3,
@@ -602,16 +645,17 @@ pub fn compute_proactive_suggestions_with_ctx(
                     kind: kind.to_string(),
                     node_id,
                 },
-                section_id: bus.focus.section_id.clone().unwrap_or_default(),
-                unit_id: bus.focus.unit_id.clone().unwrap_or_default(),
-                lesson_id: bus.focus.lesson_id.clone().unwrap_or_default(),
+                section_id: focus.section_id.clone().unwrap_or_default(),
+                unit_id: focus.unit_id.clone().unwrap_or_default(),
+                lesson_id: focus.lesson_id.clone().unwrap_or_default(),
             });
         }
     }
 
     out.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
+    let was_truncated = out.len() > 30;
     out.truncate(30);
-    out
+    (out, was_truncated)
 }
 
 /// Collect active suggestion IDs (ignoring defer state) so `ContextBus::purge_resolved` can
@@ -626,4 +670,70 @@ pub fn active_suggestion_id_set(
         .into_iter()
         .map(|s| s.id)
         .collect()
+}
+
+/// Compute both the full active suggestion ID set (for `purge_resolved`) AND the filtered
+/// non-deferred suggestions using `bus.precog`'s revision-keyed `BundleAnalysisCache` and
+/// unfiltered suggestion cache. On same-revision refreshes (or defer/mute changes), runs in O(30).
+pub fn compute_suggestions_and_active_ids(
+    store: &CourseStore,
+    bus: &mut ContextBus,
+    policy: &PolicyEngine,
+    ctx: &SuggestionContext,
+) -> Vec<Suggestion> {
+    let eff = policy.effective_flags();
+    if !store.is_loaded() || eff.is_observer || !eff.proactive_suggestions {
+        if bus.has_deferred_entries() {
+            bus.purge_resolved(&HashSet::new());
+        }
+        return Vec::new();
+    }
+
+    let err_count = store
+        .last_problems
+        .iter()
+        .filter(|p| p.level == ProblemLevel::Error)
+        .count();
+
+    let cache_hit = bus
+        .precog
+        .get_cached_suggestions(store, err_count, &bus.focus, ctx, eff.allow_ocr_skill)
+        .is_some();
+
+    if !cache_hit {
+        let key = SuggestionCacheKey::from_inputs(
+            store.revision(),
+            store.problems_revision(),
+            err_count,
+            &bus.focus,
+            ctx,
+            eff.allow_ocr_skill,
+        );
+        let (all, was_truncated) = {
+            let analysis = bus.precog.ensure_store_analysis(store);
+            let findings = analysis.audit_findings.as_deref().unwrap_or(&[]);
+            collect_suggestions_from_analysis(
+                analysis,
+                findings,
+                err_count,
+                &bus.focus,
+                ctx,
+                eff.allow_ocr_skill,
+                None,
+            )
+        };
+        bus.precog.set_cached_suggestions(key, all, was_truncated);
+    }
+
+    bus.purge_resolved_from_cached_suggestions();
+
+    let all = bus.precog.cached_suggestions_slice();
+    if !bus.has_deferred_entries() {
+        all.to_vec()
+    } else {
+        all.iter()
+            .filter(|s| !bus.is_deferred(&s.id))
+            .cloned()
+            .collect()
+    }
 }

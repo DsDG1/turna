@@ -13,9 +13,13 @@ use turna_course_core::{
     apply_preset_to_lesson, audit_course, CourseBundle, CourseStore, StructuralDiffReport,
 };
 
-use crate::autopilot::{count_bundle_hygiene_signals, normalize_bundle_in_place};
+use crate::autopilot::{
+    count_bundle_hygiene_signals, has_any_soft_autopilot_change, normalize_bundle_in_place,
+};
 use crate::patch::{compute_bundle_fingerprint, lesson_patches_from_section_diff, CoursePatch};
-use crate::skills::{ai_fill_listening_gaps_skill, apply_outline_to_section, run_pos_skill};
+use crate::skills::{
+    ai_fill_listening_gaps_skill, apply_outline_to_section_in_place, run_pos_skill,
+};
 
 pub const MAX_GOAL_STEPS: usize = 8;
 pub const GOAL_LLM_MIN_CONFIDENCE: f32 = 0.55;
@@ -462,13 +466,7 @@ pub fn run_goal_in_sandbox(store: &CourseStore, plan: &GoalPlan) -> GoalSandboxP
     let mut step_outcomes = Vec::new();
 
     for step in plan.steps.iter().filter(|s| s.selected).take(MAX_GOAL_STEPS) {
-        let before_step = candidate.clone();
-        let changed = apply_deterministic_step(&mut candidate, &step.kind);
-        let patches = if changed {
-            diff_bundle_to_patches(&before_step, &candidate)
-        } else {
-            Vec::new()
-        };
+        let (changed, patches) = apply_deterministic_step_with_patches(&mut candidate, &step.kind);
         if changed {
             applied_steps += 1;
             step_badges.push((step.title.clone(), step.badge.clone()));
@@ -523,7 +521,6 @@ pub async fn run_goal_in_sandbox_async(
     };
 
     for step in plan.steps.iter().filter(|s| s.selected).take(MAX_GOAL_STEPS) {
-        let before_step = candidate.clone();
         match &step.kind {
             GoalStepKind::FillEmptyLessonWithAi {
                 section_id,
@@ -534,6 +531,7 @@ pub async fn run_goal_in_sandbox_async(
                 let mut used_ai = false;
                 let mut applied = false;
                 let mut badge = "跳过".to_string();
+                let mut patches = Vec::new();
                 if let Some((client, cfg)) = ai_ready {
                     if let Some(lesson) = find_lesson(&candidate, section_id, unit_id, lesson_id) {
                         let prompt = format!(
@@ -555,7 +553,17 @@ pub async fn run_goal_in_sandbox_async(
                             if let Some(slot) =
                                 find_lesson_mut(&mut candidate, section_id, unit_id, lesson_id)
                             {
+                                let before_lesson = slot.clone();
                                 *slot = updated;
+                                if !lesson_id.trim().is_empty() && *slot != before_lesson {
+                                    patches.push(CoursePatch::LessonPatch {
+                                        section_id: section_id.clone(),
+                                        unit_id: unit_id.clone(),
+                                        lesson_id: lesson_id.clone(),
+                                        before: before_lesson,
+                                        after: slot.clone(),
+                                    });
+                                }
                                 applied = true;
                                 used_ai = true;
                                 badge = "AI 生成".to_string();
@@ -567,20 +575,27 @@ pub async fn run_goal_in_sandbox_async(
                     if let Some(slot) =
                         find_lesson_mut(&mut candidate, section_id, unit_id, lesson_id)
                     {
+                        let before_lesson = slot.clone();
                         if apply_preset_to_lesson(slot, "intro-3step") {
                             slot.id = lesson_id.clone();
+                            if !lesson_id.trim().is_empty() && *slot != before_lesson {
+                                patches.push(CoursePatch::LessonPatch {
+                                    section_id: section_id.clone(),
+                                    unit_id: unit_id.clone(),
+                                    lesson_id: lesson_id.clone(),
+                                    before: before_lesson,
+                                    after: slot.clone(),
+                                });
+                            }
                             applied = true;
                             badge = "占位骨架（AI 降级）".to_string();
                         }
                     }
                 }
-                let patches = if applied {
+                if applied {
                     applied_steps += 1;
                     step_badges.push((step.title.clone(), badge.clone()));
-                    diff_bundle_to_patches(&before_step, &candidate)
-                } else {
-                    Vec::new()
-                };
+                }
                 step_outcomes.push(GoalStepOutcome {
                     step_id: step.id.clone(),
                     title: step.title.clone(),
@@ -598,6 +613,7 @@ pub async fn run_goal_in_sandbox_async(
                 // Real AI listening gap repair via `ai_fill_listening_gaps_skill` — NEVER writes fake placeholders!
                 let mut applied = false;
                 let mut badge = "需配置 AI（未写入假占位）".to_string();
+                let mut patches = Vec::new();
                 if let Some((client, cfg)) = ai_ready {
                     if let Some(sec) = candidate
                         .sections
@@ -621,7 +637,17 @@ pub async fn run_goal_in_sandbox_async(
                                     let mut clean_l = new_lesson;
                                     clean_l.id = lesson_id.clone();
                                     if *slot != clean_l {
+                                        let before_lesson = slot.clone();
                                         *slot = clean_l;
+                                        if !lesson_id.trim().is_empty() {
+                                            patches.push(CoursePatch::LessonPatch {
+                                                section_id: section_id.clone(),
+                                                unit_id: unit_id.clone(),
+                                                lesson_id: lesson_id.clone(),
+                                                before: before_lesson,
+                                                after: slot.clone(),
+                                            });
+                                        }
                                         applied = true;
                                         badge = "AI 听力补全".to_string();
                                     }
@@ -630,13 +656,10 @@ pub async fn run_goal_in_sandbox_async(
                         }
                     }
                 }
-                let patches = if applied {
+                if applied {
                     applied_steps += 1;
                     step_badges.push((step.title.clone(), badge.clone()));
-                    diff_bundle_to_patches(&before_step, &candidate)
-                } else {
-                    Vec::new()
-                };
+                }
                 step_outcomes.push(GoalStepOutcome {
                     step_id: step.id.clone(),
                     title: step.title.clone(),
@@ -647,14 +670,12 @@ pub async fn run_goal_in_sandbox_async(
                 });
             }
             _ => {
-                let changed = apply_deterministic_step(&mut candidate, &step.kind);
-                let patches = if changed {
+                let (changed, patches) =
+                    apply_deterministic_step_with_patches(&mut candidate, &step.kind);
+                if changed {
                     applied_steps += 1;
                     step_badges.push((step.title.clone(), step.badge.clone()));
-                    diff_bundle_to_patches(&before_step, &candidate)
-                } else {
-                    Vec::new()
-                };
+                }
                 step_outcomes.push(GoalStepOutcome {
                     step_id: step.id.clone(),
                     title: step.title.clone(),
@@ -723,7 +744,7 @@ pub fn apply_goal_subset(
             continue;
         }
         for patch in &outcome.patches {
-            patch.apply(&mut candidate)?;
+            patch.apply_without_rollback_clone(&mut candidate)?;
         }
         applied_steps += 1;
     }
@@ -735,70 +756,178 @@ pub fn apply_goal_subset(
     Ok(applied_steps)
 }
 
-fn apply_deterministic_step(candidate: &mut CourseBundle, kind: &GoalStepKind) -> bool {
+fn apply_deterministic_step_with_patches(
+    candidate: &mut CourseBundle,
+    kind: &GoalStepKind,
+) -> (bool, Vec<CoursePatch>) {
     match kind {
-        GoalStepKind::SoftAutopilot => normalize_bundle_in_place(candidate).total_changes() > 0,
+        GoalStepKind::SoftAutopilot => {
+            if !has_any_soft_autopilot_change(candidate) {
+                return (false, Vec::new());
+            }
+            let before = candidate.clone();
+            let changed = normalize_bundle_in_place(candidate).total_changes() > 0;
+            if changed {
+                let patches = diff_bundle_to_patches(&before, candidate);
+                (true, patches)
+            } else {
+                (false, Vec::new())
+            }
+        }
         GoalStepKind::FillEmptyLessonWithPreset {
             section_id,
             unit_id,
             lesson_id,
             preset_id,
-        } => find_lesson_mut(candidate, section_id, unit_id, lesson_id).is_some_and(|l| {
+        } => {
+            let Some(l) = find_lesson_mut(candidate, section_id, unit_id, lesson_id) else {
+                return (false, Vec::new());
+            };
+            let before = l.clone();
             let ok = apply_preset_to_lesson(l, preset_id);
             l.id = lesson_id.clone();
-            ok
-        }),
+            if ok {
+                let patches = if !lesson_id.trim().is_empty() && *l != before {
+                    vec![CoursePatch::LessonPatch {
+                        section_id: section_id.clone(),
+                        unit_id: unit_id.clone(),
+                        lesson_id: lesson_id.clone(),
+                        before,
+                        after: l.clone(),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                (true, patches)
+            } else {
+                (false, Vec::new())
+            }
+        }
         GoalStepKind::FillEmptyLessonWithAi {
             section_id,
             unit_id,
             lesson_id,
             ..
-        } => find_lesson_mut(candidate, section_id, unit_id, lesson_id).is_some_and(|l| {
+        } => {
+            let Some(l) = find_lesson_mut(candidate, section_id, unit_id, lesson_id) else {
+                return (false, Vec::new());
+            };
+            let before = l.clone();
             let ok = apply_preset_to_lesson(l, "intro-3step");
             l.id = lesson_id.clone();
-            ok
-        }),
+            if ok {
+                let patches = if !lesson_id.trim().is_empty() && *l != before {
+                    vec![CoursePatch::LessonPatch {
+                        section_id: section_id.clone(),
+                        unit_id: unit_id.clone(),
+                        lesson_id: lesson_id.clone(),
+                        before,
+                        after: l.clone(),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                (true, patches)
+            } else {
+                (false, Vec::new())
+            }
+        }
         // Never write fake placeholder audio paths or `[待补听力文本]` in offline mode;
         // real listening gap repair requires async AI (`run_goal_in_sandbox_async`).
-        GoalStepKind::FixListeningGaps { .. } => false,
+        GoalStepKind::FixListeningGaps { .. } => (false, Vec::new()),
         GoalStepKind::NormalizeVocabPos => {
             let suggestions = run_pos_skill(candidate);
-            let mut changed = 0usize;
-            for sug in suggestions {
-                if let Some(v) = candidate.vocab.iter_mut().find(|v| v.id == sug.word_id) {
-                    v.extra
-                        .insert("pos".to_string(), Value::String(sug.suggested_pos));
-                    changed += 1;
-                }
+            if suggestions.is_empty() {
+                return (false, Vec::new());
             }
-            changed > 0
-        }
-        GoalStepKind::DedupeReferences => {
-            let mut removed = 0usize;
-            for sec in &mut candidate.sections {
-                for u in &mut sec.units {
-                    for l in &mut u.lessons {
-                        let b = l.prerequisite_lesson_ids.len();
-                        let mut seen = HashSet::new();
-                        l.prerequisite_lesson_ids
-                            .retain(|id| !id.trim().is_empty() && seen.insert(id.clone()));
-                        removed += b.saturating_sub(l.prerequisite_lesson_ids.len());
+            let mut sug_by_id: HashMap<String, String> = HashMap::with_capacity(suggestions.len());
+            for sug in suggestions {
+                sug_by_id.entry(sug.word_id).or_insert(sug.suggested_pos);
+            }
+            let mut changed = 0usize;
+            let mut patches = Vec::new();
+            for v in &mut candidate.vocab {
+                if let Some(new_pos) = sug_by_id.remove(v.id.as_str()) {
+                    let before = v.extra.get("pos").cloned().unwrap_or(Value::Null);
+                    let after = Value::String(new_pos);
+                    v.extra.insert("pos".to_string(), after.clone());
+                    changed += 1;
+                    if before != after {
+                        patches.push(CoursePatch::FieldPatch {
+                            target_kind: "vocab".to_string(),
+                            target_id: v.id.clone(),
+                            field: "pos".to_string(),
+                            before,
+                            after,
+                        });
                     }
                 }
             }
-            removed > 0
+            (changed > 0, patches)
+        }
+        GoalStepKind::DedupeReferences => {
+            let mut removed = 0usize;
+            let mut patches = Vec::new();
+            for sec in &mut candidate.sections {
+                for u in &mut sec.units {
+                    for l in &mut u.lessons {
+                        if l.prerequisite_lesson_ids.is_empty() {
+                            continue;
+                        }
+                        let needs_dedupe = {
+                            let mut seen: HashSet<&str> =
+                                HashSet::with_capacity(l.prerequisite_lesson_ids.len());
+                            l.prerequisite_lesson_ids
+                                .iter()
+                                .any(|id| id.trim().is_empty() || !seen.insert(id.as_str()))
+                        };
+                        if !needs_dedupe {
+                            continue;
+                        }
+                        let before = l.clone();
+                        let b = l.prerequisite_lesson_ids.len();
+                        let mut seen = HashSet::with_capacity(b);
+                        l.prerequisite_lesson_ids
+                            .retain(|id| !id.trim().is_empty() && seen.insert(id.clone()));
+                        let diff = b.saturating_sub(l.prerequisite_lesson_ids.len());
+                        if diff > 0 {
+                            removed += diff;
+                            if !l.id.trim().is_empty() {
+                                patches.push(CoursePatch::LessonPatch {
+                                    section_id: sec.id.clone(),
+                                    unit_id: u.id.clone(),
+                                    lesson_id: l.id.clone(),
+                                    before,
+                                    after: l.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            (removed > 0, patches)
         }
         GoalStepKind::ApplyOutline {
             section_id,
             outline_text,
         } => {
-            let mut tmp_store = CourseStore::new();
-            tmp_store.bundle = candidate.clone();
-            if apply_outline_to_section(&mut tmp_store, section_id, outline_text).is_ok() {
-                *candidate = tmp_store.bundle;
-                true
+            let Some(sec) = candidate.sections.iter_mut().find(|s| s.id == *section_id) else {
+                return (false, Vec::new());
+            };
+            let before = sec.clone();
+            if apply_outline_to_section_in_place(sec, outline_text).is_ok() {
+                let patches = if *sec != before {
+                    vec![CoursePatch::SectionPatch {
+                        section_id: section_id.clone(),
+                        before,
+                        after: sec.clone(),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                (true, patches)
             } else {
-                false
+                (false, Vec::new())
             }
         }
     }

@@ -10,12 +10,14 @@ pub mod suggestions;
 
 pub use autopilot::{
     build_post_save_hint, normalize_bundle_in_place, preview_soft_autopilot,
-    preview_soft_autopilot_items, run_save_pipeline, run_soft_autopilot, strip_wrapping_quotes,
-    AutopilotSummary, PostSaveHintSummary, SavePipelineResult, SoftFixPreview,
+    preview_soft_autopilot_items, preview_soft_autopilot_items_limited, run_save_pipeline,
+    run_save_pipeline_with_bus, run_soft_autopilot, strip_wrapping_quotes, AutopilotSummary,
+    PostSaveHintSummary, SavePipelineResult, SoftFixPreview,
 };
 pub use context_bus::{
-    BackgroundJobInfo, CircuitState, ContextBus, ContextEvent, DeferEntry, ExperienceMetrics,
-    FocusSnapshot, PrecogCache, PrecogRefreshOutcome, ResolvedFocus, TimelineEntry,
+    BackgroundJobInfo, BundleAnalysisCache, CircuitState, ContextBus, ContextEvent, DeferEntry,
+    ExperienceMetrics, FocusSnapshot, PrecogCache, PrecogRefreshOutcome, ResolvedFocus,
+    TimelineEntry,
 };
 pub use goal::{
     apply_goal_subset, build_goal_plan, build_goal_plan_from_focus_actions,
@@ -61,8 +63,8 @@ pub use skills::{
 };
 pub use suggestions::{
     active_suggestion_id_set, compute_proactive_suggestions,
-    compute_proactive_suggestions_with_ctx, Priority, Suggestion, SuggestionAction,
-    SuggestionContext,
+    compute_proactive_suggestions_with_ctx, compute_suggestions_and_active_ids, Priority,
+    Suggestion, SuggestionAction, SuggestionContext,
 };
 
 #[cfg(test)]

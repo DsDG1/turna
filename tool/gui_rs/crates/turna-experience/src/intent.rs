@@ -735,7 +735,6 @@ pub fn route_user_intent(input: &str, store: &CourseStore) -> RoutedIntent {
 
 pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
     let q = input.trim();
-    let lower = q.to_lowercase();
 
     let wrap =
         |intent: RoutedIntent, confidence: f32, requires_confirm_s04: bool, skill_id: &'static str| {
@@ -748,410 +747,418 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
         };
 
     // 1. Slash commands (exact & argument forms — all canonical & health action_ids)
-    if lower == "/help" || lower == "/?" || lower == "/app.help" {
-        return wrap(RoutedIntent::ShowHelp(build_help_summary()), 1.0, false, "help");
-    }
-    if lower == "/why" || lower == "/app.why" || lower.starts_with("/why ") {
-        return wrap(
-            RoutedIntent::ExplainValidationWhy(explain_validation_why(store)),
-            1.0,
-            false,
-            "why",
-        );
-    }
-    if lower == "/fix"
-        || lower == "/validate.open_and_fix"
-        || lower.starts_with("/validate.open_and_fix ")
-    {
-        return wrap(RoutedIntent::TriggerAiFix, 1.0, true, "validate.open_and_fix");
-    }
-    if lower == "/validate" {
-        return wrap(RoutedIntent::RunValidate, 1.0, false, "validate");
+    //    Single-pass token dispatch: zero repeated `to_lowercase()` or `format!("{cmd} ")`.
+    if q.starts_with('/') {
+        let (first_tok, rest_opt) = match q.find(' ') {
+            Some(idx) => (&q[..idx], Some(q[idx + 1..].trim())),
+            None => (q, None),
+        };
+        let has_arg = rest_opt.is_some();
+        let rest_str = rest_opt.unwrap_or("");
+        let cmd = first_tok.to_ascii_lowercase();
+
+        match cmd.as_str() {
+            "/help" | "/?" | "/app.help" if !has_arg => {
+                return wrap(RoutedIntent::ShowHelp(build_help_summary()), 1.0, false, "help");
+            }
+            "/why" => {
+                return wrap(
+                    RoutedIntent::ExplainValidationWhy(explain_validation_why(store)),
+                    1.0,
+                    false,
+                    "why",
+                );
+            }
+            "/app.why" if !has_arg => {
+                return wrap(
+                    RoutedIntent::ExplainValidationWhy(explain_validation_why(store)),
+                    1.0,
+                    false,
+                    "why",
+                );
+            }
+            "/fix" if !has_arg => {
+                return wrap(RoutedIntent::TriggerAiFix, 1.0, true, "validate.open_and_fix");
+            }
+            "/validate.open_and_fix" => {
+                return wrap(RoutedIntent::TriggerAiFix, 1.0, true, "validate.open_and_fix");
+            }
+            "/validate" if !has_arg => {
+                return wrap(RoutedIntent::RunValidate, 1.0, false, "validate");
+            }
+            "/reading.passages_gen" | "/reading-gen" if !has_arg => {
+                return wrap(
+                    RoutedIntent::GenerateReadingPassage,
+                    1.0,
+                    true,
+                    "reading.passages_gen",
+                );
+            }
+            "/lesson.fill_empty" | "/fill" if !has_arg => {
+                return wrap(RoutedIntent::FillEmptyLesson, 1.0, true, "lesson.fill_empty");
+            }
+            "/unit.spiral_vocab" | "/spiral" if !has_arg => {
+                return wrap(RoutedIntent::SpiralVocabUnit, 1.0, true, "unit.spiral_vocab");
+            }
+            "/quality.campaign_worst_n" if !has_arg => {
+                return wrap(
+                    RoutedIntent::OpenQualityCampaign,
+                    1.0,
+                    false,
+                    "quality.campaign_worst_n",
+                );
+            }
+            "/listening.fill_gaps" | "/listening" if !has_arg => {
+                return wrap(
+                    RoutedIntent::FillListeningGaps,
+                    1.0,
+                    true,
+                    "listening.fill_gaps",
+                );
+            }
+            "/listening.transcript_gap" | "/transcript-gap" if !has_arg => {
+                return wrap(
+                    RoutedIntent::FillListeningTranscriptGap,
+                    1.0,
+                    true,
+                    "listening.transcript_gap",
+                );
+            }
+            "/resource.dedupe_suggest" | "/dedupe" if !has_arg => {
+                return wrap(
+                    RoutedIntent::DedupeResources,
+                    1.0,
+                    false,
+                    "resource.dedupe_suggest",
+                );
+            }
+            "/resource.resolve_term_conflicts" | "/conflicts" if !has_arg => {
+                return wrap(
+                    RoutedIntent::RunTermConflictSkill,
+                    1.0,
+                    false,
+                    "resource.resolve_term_conflicts",
+                );
+            }
+            "/stubs" | "/fill-stubs" | "/resource.fill_stubs_batch" | "/resource.fill_stubs"
+                if !has_arg =>
+            {
+                return wrap(
+                    RoutedIntent::FillResourceStubs,
+                    1.0,
+                    true,
+                    "resource.fill_stubs_batch",
+                );
+            }
+            "/polish" | "/resource.batch_polish" if !has_arg => {
+                return wrap(
+                    RoutedIntent::BatchPolishResources,
+                    1.0,
+                    true,
+                    "resource.batch_polish",
+                );
+            }
+            "/unit-batch-regen" | "/unit.batch_regenerate" => {
+                return wrap(
+                    RoutedIntent::BatchRegenerateUnits(rest_str.to_string()),
+                    1.0,
+                    true,
+                    "unit.batch_regenerate",
+                );
+            }
+            "/batch-regen" | "/lesson.batch_regenerate" => {
+                return wrap(
+                    RoutedIntent::BatchRegenerateLessons(rest_str.to_string()),
+                    1.0,
+                    true,
+                    "lesson.batch_regenerate",
+                );
+            }
+            "/regenerate" | "/lesson.regenerate" | "/unit.regenerate" => {
+                return wrap(
+                    RoutedIntent::RegenerateNode(rest_str.to_string()),
+                    1.0,
+                    true,
+                    "lesson.regenerate",
+                );
+            }
+            "/balance" | "/lesson.balance" if !has_arg => {
+                return wrap(RoutedIntent::BalanceLesson, 1.0, true, "lesson.balance");
+            }
+            "/batch-template" | "/lesson.batch_set_template" => {
+                return wrap(
+                    RoutedIntent::BatchSetTemplate(rest_str.to_string()),
+                    1.0,
+                    true,
+                    "lesson.batch_set_template",
+                );
+            }
+            "/to-listening" | "/item.to_listening" if !has_arg => {
+                return wrap(
+                    RoutedIntent::ConvertItemToListening,
+                    1.0,
+                    true,
+                    "item.to_listening",
+                );
+            }
+            "/similar" | "/item.similar" if !has_arg => {
+                return wrap(
+                    RoutedIntent::GenerateSimilarItem,
+                    1.0,
+                    true,
+                    "item.similar",
+                );
+            }
+            "/distractors" | "/item.distractor_boost" if !has_arg => {
+                return wrap(
+                    RoutedIntent::BoostDistractors,
+                    1.0,
+                    true,
+                    "item.distractor_boost",
+                );
+            }
+            "/explain-diff" | "/git.explain_diff" if !has_arg => {
+                return wrap(RoutedIntent::ExplainGitDiff, 1.0, false, "git.explain_diff");
+            }
+            "/git.commit_message" | "/commit-message" if !has_arg => {
+                return wrap(
+                    RoutedIntent::GenerateGitCommitMessage,
+                    1.0,
+                    false,
+                    "git.commit_message",
+                );
+            }
+            "/goal-expand" => {
+                return wrap(
+                    RoutedIntent::ExpandGoalWithAi(rest_str.to_string()),
+                    1.0,
+                    false,
+                    "goal.expand_llm",
+                );
+            }
+            "/import-draft" | "/textbook.import_draft" if !has_arg => {
+                return wrap(
+                    RoutedIntent::ImportWorkshopDraft,
+                    1.0,
+                    true,
+                    "workshop.import_draft",
+                );
+            }
+            "/grounded-fill" | "/textbook.grounded_fill" => {
+                return wrap(
+                    RoutedIntent::RunGroundedFill(rest_str.to_string()),
+                    1.0,
+                    true,
+                    "workshop.grounded_fill",
+                );
+            }
+            "/unit.edit" => {
+                return wrap(
+                    RoutedIntent::TriggerAiUnitEdit(rest_str.to_string()),
+                    1.0,
+                    true,
+                    "ai.unit_edit",
+                );
+            }
+            "/item.rewrite" => {
+                return wrap(
+                    RoutedIntent::TriggerAiItemRewrite(rest_str.to_string()),
+                    1.0,
+                    true,
+                    "ai.item_rewrite",
+                );
+            }
+            "/edit" | "/ai-edit" | "/lesson.edit" | "/section.edit" | "/lesson.fill" => {
+                return wrap(
+                    RoutedIntent::TriggerAiNodeEdit(rest_str.to_string()),
+                    1.0,
+                    true,
+                    "ai.node_edit",
+                );
+            }
+            "/autopilot.preview" | "/soft" if !has_arg => {
+                return wrap(
+                    RoutedIntent::PreviewSoftAutopilot,
+                    1.0,
+                    false,
+                    "autopilot.preview",
+                );
+            }
+            "/autopilot" if !has_arg => {
+                return wrap(RoutedIntent::RunSoftAutopilot, 1.0, false, "autopilot.soft");
+            }
+            "/health" if !has_arg => {
+                return wrap(RoutedIntent::RunHealthAudit, 1.0, false, "health");
+            }
+            "/campaign" if !has_arg => {
+                return wrap(
+                    RoutedIntent::OpenQualityCampaign,
+                    1.0,
+                    false,
+                    "quality.campaign",
+                );
+            }
+            "/quality" => {
+                return wrap(
+                    RoutedIntent::OpenQualityCampaign,
+                    1.0,
+                    false,
+                    "quality.campaign",
+                );
+            }
+            "/goal" | "/goal-run" => {
+                return wrap(
+                    RoutedIntent::PlanGoal(rest_str.to_string()),
+                    1.0,
+                    true,
+                    "goal.plan",
+                );
+            }
+            "/compare" | "/course.compare" | "/course.compare_sections" => {
+                return wrap(
+                    RoutedIntent::CompareSections(compare_sections_summary_args(store, rest_str)),
+                    1.0,
+                    false,
+                    "compare",
+                );
+            }
+            "/plan" if !has_arg => {
+                return wrap(RoutedIntent::OpenCoursePlan, 1.0, false, "plan");
+            }
+            "/delivery" if !has_arg => {
+                return wrap(RoutedIntent::OpenDelivery, 1.0, false, "delivery");
+            }
+            "/publish.brief" | "/publish" if !has_arg => {
+                return wrap(RoutedIntent::ShowPublishBrief, 1.0, false, "publish.brief");
+            }
+            "/save.brief" if !has_arg => {
+                return wrap(RoutedIntent::ShowSaveBrief, 1.0, false, "save.brief");
+            }
+            "/resources" | "/resource.open_hygiene" if !has_arg => {
+                return wrap(RoutedIntent::OpenResources, 1.0, false, "resources");
+            }
+            "/vocab" if !has_arg => {
+                return wrap(
+                    RoutedIntent::OpenResourcesSubtab("vocab".to_string()),
+                    1.0,
+                    false,
+                    "resources",
+                );
+            }
+            "/expressions" if !has_arg => {
+                return wrap(
+                    RoutedIntent::OpenResourcesSubtab("expressions".to_string()),
+                    1.0,
+                    false,
+                    "resources",
+                );
+            }
+            "/grammar" if !has_arg => {
+                return wrap(
+                    RoutedIntent::OpenResourcesSubtab("grammar".to_string()),
+                    1.0,
+                    false,
+                    "resources",
+                );
+            }
+            "/workshop" | "/attachments" | "/textbook.open_workshop" if !has_arg => {
+                return wrap(RoutedIntent::OpenWorkshop, 1.0, false, "workshop");
+            }
+            "/teacher" if !has_arg => {
+                return wrap(RoutedIntent::OpenTeacher, 1.0, false, "teacher");
+            }
+            "/git" if !has_arg => {
+                return wrap(RoutedIntent::OpenGitLibrary, 1.0, false, "git");
+            }
+            "/git.status" | "/git.commit" if !has_arg => {
+                return wrap(RoutedIntent::RunGitStatusSkill, 1.0, false, "git.status");
+            }
+            "/audio" if !has_arg => {
+                return wrap(RoutedIntent::OpenAudioGenerator, 1.0, false, "audio");
+            }
+            "/manifest" if !has_arg => {
+                return wrap(RoutedIntent::OpenManifestEditor, 1.0, false, "manifest");
+            }
+            "/preview" if !has_arg => {
+                return wrap(RoutedIntent::OpenWebPreview, 1.0, false, "preview");
+            }
+            "/ocr" | "/textbook.ocr_suggest" if !has_arg => {
+                return wrap(RoutedIntent::RunOcrSkill, 1.0, false, "ocr.local");
+            }
+            "/screenshot" | "/screenshot-explain" | "/app.screenshot_explain" => {
+                return wrap(
+                    RoutedIntent::RunScreenshotSkill(rest_str.to_string()),
+                    1.0,
+                    false,
+                    "screenshot.review",
+                );
+            }
+            "/voice" if !has_arg => {
+                return wrap(RoutedIntent::RunVoiceSkill, 1.0, false, "voice.capture");
+            }
+            "/pos" | "/pos-align" | "/resource.align_pos_tags" if !has_arg => {
+                return wrap(RoutedIntent::RunPosSkill, 1.0, false, "resource.align_pos_tags");
+            }
+            "/outline" | "/course.outline_shells" => {
+                return wrap(
+                    RoutedIntent::ApplyOutlineShell(rest_str.to_string()),
+                    1.0,
+                    true,
+                    "outline.apply",
+                );
+            }
+            "/pin" | "/app.pin" if !has_arg => {
+                return wrap(RoutedIntent::PinCurrent, 1.0, false, "focus.pin");
+            }
+            "/unpin" if !has_arg => {
+                return wrap(RoutedIntent::UnpinCurrent, 1.0, false, "focus.unpin");
+            }
+            "/mute.today" if !has_arg => {
+                return wrap(RoutedIntent::MuteUntilEndOfDay, 1.0, false, "mute");
+            }
+            "/mute" if !has_arg => {
+                return wrap(RoutedIntent::MuteSuggestions(4), 1.0, false, "mute");
+            }
+            "/unmute" | "/clear" if !has_arg => {
+                return wrap(RoutedIntent::UnmuteSuggestions, 1.0, false, "unmute");
+            }
+            "/mode" => {
+                return wrap(
+                    RoutedIntent::SetExperienceMode(ExperienceMode::from_str_id(rest_str)),
+                    1.0,
+                    false,
+                    "policy.mode",
+                );
+            }
+            "/demote" if !has_arg => {
+                return wrap(
+                    RoutedIntent::EmergencyDemote,
+                    1.0,
+                    false,
+                    "policy.emergency_demote",
+                );
+            }
+            "/clear-profile" | "/memory.clear_author" if !has_arg => {
+                return wrap(
+                    RoutedIntent::ClearAuthorProfile,
+                    1.0,
+                    true,
+                    "profile.clear",
+                );
+            }
+            "/reset-breakers" if !has_arg => {
+                return wrap(
+                    RoutedIntent::ResetCircuitBreakers,
+                    1.0,
+                    false,
+                    "circuit.reset",
+                );
+            }
+            _ => {}
+        }
     }
 
-    // Health action_ids & newly added skill slash commands
-    if lower == "/reading.passages_gen" || lower == "/reading-gen" {
-        return wrap(
-            RoutedIntent::GenerateReadingPassage,
-            1.0,
-            true,
-            "reading.passages_gen",
-        );
-    }
-    if lower == "/lesson.fill_empty" || lower == "/fill" {
-        return wrap(RoutedIntent::FillEmptyLesson, 1.0, true, "lesson.fill_empty");
-    }
-    if lower == "/unit.spiral_vocab" || lower == "/spiral" {
-        return wrap(RoutedIntent::SpiralVocabUnit, 1.0, true, "unit.spiral_vocab");
-    }
-    if lower == "/quality.campaign_worst_n" {
-        return wrap(
-            RoutedIntent::OpenQualityCampaign,
-            1.0,
-            false,
-            "quality.campaign_worst_n",
-        );
-    }
-    if lower == "/listening.fill_gaps" || lower == "/listening" {
-        return wrap(
-            RoutedIntent::FillListeningGaps,
-            1.0,
-            true,
-            "listening.fill_gaps",
-        );
-    }
-    if lower == "/listening.transcript_gap" || lower == "/transcript-gap" {
-        return wrap(
-            RoutedIntent::FillListeningTranscriptGap,
-            1.0,
-            true,
-            "listening.transcript_gap",
-        );
-    }
-    if lower == "/resource.dedupe_suggest" || lower == "/dedupe" {
-        return wrap(
-            RoutedIntent::DedupeResources,
-            1.0,
-            false,
-            "resource.dedupe_suggest",
-        );
-    }
-    if lower == "/resource.resolve_term_conflicts" {
-        return wrap(
-            RoutedIntent::RunTermConflictSkill,
-            1.0,
-            false,
-            "resource.resolve_term_conflicts",
-        );
-    }
-    if matches!(
-        lower.as_str(),
-        "/stubs" | "/fill-stubs" | "/resource.fill_stubs_batch" | "/resource.fill_stubs"
-    ) {
-        return wrap(
-            RoutedIntent::FillResourceStubs,
-            1.0,
-            true,
-            "resource.fill_stubs_batch",
-        );
-    }
-    if lower == "/polish" || lower == "/resource.batch_polish" {
-        return wrap(
-            RoutedIntent::BatchPolishResources,
-            1.0,
-            true,
-            "resource.batch_polish",
-        );
-    }
-    if let Some(rest) = strip_cmd(q, "/unit-batch-regen")
-        .or_else(|| strip_cmd(q, "/unit.batch_regenerate"))
-    {
-        return wrap(
-            RoutedIntent::BatchRegenerateUnits(rest),
-            1.0,
-            true,
-            "unit.batch_regenerate",
-        );
-    }
-    if let Some(rest) = strip_cmd(q, "/batch-regen")
-        .or_else(|| strip_cmd(q, "/lesson.batch_regenerate"))
-    {
-        return wrap(
-            RoutedIntent::BatchRegenerateLessons(rest),
-            1.0,
-            true,
-            "lesson.batch_regenerate",
-        );
-    }
-    if let Some(rest) = strip_cmd(q, "/regenerate")
-        .or_else(|| strip_cmd(q, "/lesson.regenerate"))
-        .or_else(|| strip_cmd(q, "/unit.regenerate"))
-    {
-        return wrap(
-            RoutedIntent::RegenerateNode(rest),
-            1.0,
-            true,
-            "lesson.regenerate",
-        );
-    }
-    if lower == "/balance" || lower == "/lesson.balance" {
-        return wrap(RoutedIntent::BalanceLesson, 1.0, true, "lesson.balance");
-    }
-    if let Some(rest) = strip_cmd(q, "/batch-template")
-        .or_else(|| strip_cmd(q, "/lesson.batch_set_template"))
-    {
-        return wrap(
-            RoutedIntent::BatchSetTemplate(rest),
-            1.0,
-            true,
-            "lesson.batch_set_template",
-        );
-    }
-    if lower == "/to-listening" || lower == "/item.to_listening" {
-        return wrap(
-            RoutedIntent::ConvertItemToListening,
-            1.0,
-            true,
-            "item.to_listening",
-        );
-    }
-    if lower == "/similar" || lower == "/item.similar" {
-        return wrap(
-            RoutedIntent::GenerateSimilarItem,
-            1.0,
-            true,
-            "item.similar",
-        );
-    }
-    if lower == "/distractors" || lower == "/item.distractor_boost" {
-        return wrap(
-            RoutedIntent::BoostDistractors,
-            1.0,
-            true,
-            "item.distractor_boost",
-        );
-    }
-    if lower == "/explain-diff" || lower == "/git.explain_diff" {
-        return wrap(RoutedIntent::ExplainGitDiff, 1.0, false, "git.explain_diff");
-    }
-    if lower == "/git.commit_message" || lower == "/commit-message" {
-        return wrap(
-            RoutedIntent::GenerateGitCommitMessage,
-            1.0,
-            false,
-            "git.commit_message",
-        );
-    }
-    if let Some(rest) = strip_cmd(q, "/goal-expand") {
-        return wrap(
-            RoutedIntent::ExpandGoalWithAi(rest),
-            1.0,
-            false,
-            "goal.expand_llm",
-        );
-    }
-    if lower == "/import-draft" || lower == "/textbook.import_draft" {
-        return wrap(
-            RoutedIntent::ImportWorkshopDraft,
-            1.0,
-            true,
-            "workshop.import_draft",
-        );
-    }
-    if let Some(rest) = strip_cmd(q, "/grounded-fill")
-        .or_else(|| strip_cmd(q, "/textbook.grounded_fill"))
-    {
-        return wrap(
-            RoutedIntent::RunGroundedFill(rest),
-            1.0,
-            true,
-            "workshop.grounded_fill",
-        );
-    }
-
-    if let Some(rest) = strip_cmd(q, "/unit.edit") {
-        return wrap(RoutedIntent::TriggerAiUnitEdit(rest), 1.0, true, "ai.unit_edit");
-    }
-    if let Some(rest) = strip_cmd(q, "/item.rewrite") {
-        return wrap(
-            RoutedIntent::TriggerAiItemRewrite(rest),
-            1.0,
-            true,
-            "ai.item_rewrite",
-        );
-    }
-    if let Some(rest) = strip_cmd(q, "/edit")
-        .or_else(|| strip_cmd(q, "/ai-edit"))
-        .or_else(|| strip_cmd(q, "/lesson.edit"))
-        .or_else(|| strip_cmd(q, "/section.edit"))
-        .or_else(|| strip_cmd(q, "/lesson.fill"))
-    {
-        return wrap(RoutedIntent::TriggerAiNodeEdit(rest), 1.0, true, "ai.node_edit");
-    }
-    if lower == "/autopilot.preview" || lower == "/soft" {
-        return wrap(
-            RoutedIntent::PreviewSoftAutopilot,
-            1.0,
-            false,
-            "autopilot.preview",
-        );
-    }
-    if lower == "/autopilot" {
-        return wrap(RoutedIntent::RunSoftAutopilot, 1.0, false, "autopilot.soft");
-    }
-    if lower == "/health" {
-        return wrap(RoutedIntent::RunHealthAudit, 1.0, false, "health");
-    }
-    if lower == "/campaign" || lower == "/quality" || lower.starts_with("/quality ") {
-        return wrap(
-            RoutedIntent::OpenQualityCampaign,
-            1.0,
-            false,
-            "quality.campaign",
-        );
-    }
-    if let Some(rest) = strip_cmd(q, "/goal").or_else(|| strip_cmd(q, "/goal-run")) {
-        return wrap(RoutedIntent::PlanGoal(rest), 1.0, true, "goal.plan");
-    }
-    if let Some(rest) = strip_cmd(q, "/compare")
-        .or_else(|| strip_cmd(q, "/course.compare"))
-        .or_else(|| strip_cmd(q, "/course.compare_sections"))
-    {
-        return wrap(
-            RoutedIntent::CompareSections(compare_sections_summary_args(store, &rest)),
-            1.0,
-            false,
-            "compare",
-        );
-    }
-    if lower == "/plan" {
-        return wrap(RoutedIntent::OpenCoursePlan, 1.0, false, "plan");
-    }
-    if lower == "/delivery" {
-        return wrap(RoutedIntent::OpenDelivery, 1.0, false, "delivery");
-    }
-    if lower == "/publish.brief" || lower == "/publish" {
-        return wrap(RoutedIntent::ShowPublishBrief, 1.0, false, "publish.brief");
-    }
-    if lower == "/save.brief" {
-        return wrap(RoutedIntent::ShowSaveBrief, 1.0, false, "save.brief");
-    }
-    if lower == "/resources" || lower == "/resource.open_hygiene" {
-        return wrap(RoutedIntent::OpenResources, 1.0, false, "resources");
-    }
-    if lower == "/vocab" {
-        return wrap(
-            RoutedIntent::OpenResourcesSubtab("vocab".to_string()),
-            1.0,
-            false,
-            "resources",
-        );
-    }
-    if lower == "/expressions" {
-        return wrap(
-            RoutedIntent::OpenResourcesSubtab("expressions".to_string()),
-            1.0,
-            false,
-            "resources",
-        );
-    }
-    if lower == "/grammar" {
-        return wrap(
-            RoutedIntent::OpenResourcesSubtab("grammar".to_string()),
-            1.0,
-            false,
-            "resources",
-        );
-    }
-    if matches!(
-        lower.as_str(),
-        "/workshop" | "/attachments" | "/textbook.open_workshop"
-    ) {
-        return wrap(RoutedIntent::OpenWorkshop, 1.0, false, "workshop");
-    }
-    if lower == "/teacher" {
-        return wrap(RoutedIntent::OpenTeacher, 1.0, false, "teacher");
-    }
-    if lower == "/git" {
-        return wrap(RoutedIntent::OpenGitLibrary, 1.0, false, "git");
-    }
-    if lower == "/git.status" || lower == "/git.commit" {
-        return wrap(RoutedIntent::RunGitStatusSkill, 1.0, false, "git.status");
-    }
-    if lower == "/audio" {
-        return wrap(RoutedIntent::OpenAudioGenerator, 1.0, false, "audio");
-    }
-    if lower == "/manifest" {
-        return wrap(RoutedIntent::OpenManifestEditor, 1.0, false, "manifest");
-    }
-    if lower == "/preview" {
-        return wrap(RoutedIntent::OpenWebPreview, 1.0, false, "preview");
-    }
-    if lower == "/ocr" || lower == "/textbook.ocr_suggest" {
-        return wrap(RoutedIntent::RunOcrSkill, 1.0, false, "ocr.local");
-    }
-    if let Some(rest) = strip_cmd(q, "/screenshot")
-        .or_else(|| strip_cmd(q, "/screenshot-explain"))
-        .or_else(|| strip_cmd(q, "/app.screenshot_explain"))
-    {
-        return wrap(
-            RoutedIntent::RunScreenshotSkill(rest),
-            1.0,
-            false,
-            "screenshot.review",
-        );
-    }
-    if lower == "/voice" {
-        return wrap(RoutedIntent::RunVoiceSkill, 1.0, false, "voice.capture");
-    }
-    if lower == "/pos" || lower == "/pos-align" || lower == "/resource.align_pos_tags" {
-        return wrap(RoutedIntent::RunPosSkill, 1.0, false, "resource.align_pos_tags");
-    }
-    if lower == "/conflicts" {
-        return wrap(
-            RoutedIntent::RunTermConflictSkill,
-            1.0,
-            false,
-            "resource.resolve_term_conflicts",
-        );
-    }
-    if let Some(rest) = strip_cmd(q, "/outline")
-        .or_else(|| strip_cmd(q, "/course.outline_shells"))
-    {
-        return wrap(
-            RoutedIntent::ApplyOutlineShell(rest),
-            1.0,
-            true,
-            "outline.apply",
-        );
-    }
-    if lower == "/pin" || lower == "/app.pin" {
-        return wrap(RoutedIntent::PinCurrent, 1.0, false, "focus.pin");
-    }
-    if lower == "/unpin" {
-        return wrap(RoutedIntent::UnpinCurrent, 1.0, false, "focus.unpin");
-    }
-    if lower == "/mute.today" {
-        return wrap(RoutedIntent::MuteUntilEndOfDay, 1.0, false, "mute");
-    }
-    if lower == "/mute" {
-        return wrap(RoutedIntent::MuteSuggestions(4), 1.0, false, "mute");
-    }
-    if lower == "/unmute" || lower == "/clear" {
-        return wrap(RoutedIntent::UnmuteSuggestions, 1.0, false, "unmute");
-    }
-    if let Some(rest) = strip_cmd(q, "/mode") {
-        return wrap(
-            RoutedIntent::SetExperienceMode(ExperienceMode::from_str_id(&rest)),
-            1.0,
-            false,
-            "policy.mode",
-        );
-    }
-    if lower == "/demote" {
-        return wrap(
-            RoutedIntent::EmergencyDemote,
-            1.0,
-            false,
-            "policy.emergency_demote",
-        );
-    }
-    if lower == "/clear-profile" || lower == "/memory.clear_author" {
-        return wrap(
-            RoutedIntent::ClearAuthorProfile,
-            1.0,
-            true,
-            "profile.clear",
-        );
-    }
-    if lower == "/reset-breakers" {
-        return wrap(
-            RoutedIntent::ResetCircuitBreakers,
-            1.0,
-            false,
-            "circuit.reset",
-        );
-    }
+    let lower = q.to_lowercase();
 
     // 2. Chinese-first natural-language keyword routing
     if lower.contains("帮助") || lower == "help" {
@@ -1489,15 +1496,4 @@ pub async fn classify_intent_llm(
         .map_err(|e| e.to_string())?;
     parse_llm_intent_reply(&reply, trimmed, store)
         .ok_or_else(|| "LLM 未命中高置信度允许技能（已拦截以防误执行）".to_string())
-}
-
-fn strip_cmd(input: &str, cmd: &str) -> Option<String> {
-    let lower = input.to_lowercase();
-    if lower == cmd {
-        Some(String::new())
-    } else if lower.starts_with(&format!("{cmd} ")) {
-        Some(input[cmd.len()..].trim().to_string())
-    } else {
-        None
-    }
 }

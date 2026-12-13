@@ -9,14 +9,128 @@
 //! - Author style hints & language preferences + `/clear-profile` support
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use turna_course_core::write_json_atomic;
+
+/// Fast crash-safe atomic JSON write for non-critical UI preferences & memory caches:
+/// sibling `.tmp` -> buffered write + flush -> atomic `rename` (no blocking `fsync`).
+pub(crate) fn write_json_atomic_nosync<T: Serialize>(
+    path: &Path,
+    value: &T,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp_name = format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
+        uuid::Uuid::new_v4().simple()
+    );
+    let tmp_path = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(tmp_name);
+
+    {
+        let f = fs::File::create(&tmp_path)?;
+        let mut w = BufWriter::with_capacity(16 * 1024, f);
+        serde_json::to_writer_pretty(&mut w, value).map_err(std::io::Error::other)?;
+        w.write_all(b"\n")?;
+        w.flush()?;
+    }
+
+    if let Err(rename_err) = fs::rename(&tmp_path, path) {
+        if fs::copy(&tmp_path, path).is_ok() {
+            let _ = fs::remove_file(&tmp_path);
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(rename_err);
+        }
+    }
+    Ok(())
+}
+
+#[inline]
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len()
+        && s.is_char_boundary(prefix.len())
+        && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+#[inline]
+fn is_secret_prefix_token(clean: &str) -> bool {
+    clean.len() >= 12
+        && (starts_with_ignore_ascii_case(clean, "sk-")
+            || starts_with_ignore_ascii_case(clean, "ghp_")
+            || starts_with_ignore_ascii_case(clean, "gho_")
+            || starts_with_ignore_ascii_case(clean, "xoxb-")
+            || starts_with_ignore_ascii_case(clean, "ak-"))
+}
+
+const HOME_PATH_PREFIXES: [&str; 6] = [
+    "C:\\Users\\",
+    "c:\\Users\\",
+    "C:/Users/",
+    "c:/Users/",
+    "/Users/",
+    "/home/",
+];
+
+fn text_needs_redaction(input: &str) -> bool {
+    if input.is_empty() {
+        return false;
+    }
+    // 1. Check home directory path prefixes only if a slash/backslash exists
+    if input.as_bytes().iter().any(|&b| b == b'/' || b == b'\\') {
+        for prefix in HOME_PATH_PREFIXES {
+            if let Some(idx) = input.find(prefix) {
+                let after = idx + prefix.len();
+                let rest = &input[after..];
+                let end_rel = rest
+                    .find(['\\', '/', ' ', '\n', '\r', '"', '\''])
+                    .unwrap_or(rest.len());
+                if end_rel > 0 && !input[idx..after + end_rel].ends_with("<user>") {
+                    return true;
+                }
+            }
+        }
+    }
+    // 2. Check Bearer tokens and secret prefixes only if any ASCII token cue exists
+    let has_cue = input
+        .as_bytes()
+        .iter()
+        .any(|&b| matches!(b, b'-' | b'_' | b'b' | b'B'));
+    if !has_cue {
+        return false;
+    }
+    let mut prev_bearer = false;
+    for part in input.split_whitespace() {
+        let clean = part.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | '('));
+        if prev_bearer {
+            return true;
+        }
+        if clean.eq_ignore_ascii_case("bearer") {
+            prev_bearer = true;
+            continue;
+        }
+        if is_secret_prefix_token(clean) {
+            return true;
+        }
+    }
+    false
+}
 
 /// Redact API keys, bearer tokens, and absolute home directories before persisting memory text.
 pub fn redact_memory_text(input: &str) -> String {
+    if !text_needs_redaction(input) {
+        return input.to_string();
+    }
     let mut out = input.to_string();
 
     // 1. Scrub Bearer tokens and common secret prefixes
@@ -33,13 +147,7 @@ pub fn redact_memory_text(input: &str) -> String {
             prev_bearer = true;
             continue;
         }
-        let lower = clean.to_ascii_lowercase();
-        if (lower.starts_with("sk-") && clean.len() >= 12)
-            || (lower.starts_with("ghp_") && clean.len() >= 12)
-            || (lower.starts_with("gho_") && clean.len() >= 12)
-            || (lower.starts_with("xoxb-") && clean.len() >= 12)
-            || (lower.starts_with("ak-") && clean.len() >= 12)
-        {
+        if is_secret_prefix_token(clean) {
             tokens.push(clean.to_string());
         }
     }
@@ -48,28 +156,23 @@ pub fn redact_memory_text(input: &str) -> String {
     }
 
     // 2. Scrub home directory paths (Windows backslashes/forward slashes, macOS, Linux)
-    for prefix in [
-        "C:\\Users\\",
-        "c:\\Users\\",
-        "C:/Users/",
-        "c:/Users/",
-        "/Users/",
-        "/home/",
-    ] {
-        while let Some(idx) = out.find(prefix) {
-            let after = idx + prefix.len();
-            let rest = &out[after..];
-            let end_rel = rest
-                .find(['\\', '/', ' ', '\n', '\r', '"', '\''])
-                .unwrap_or(rest.len());
-            if end_rel == 0 {
-                break;
+    if out.as_bytes().iter().any(|&b| b == b'/' || b == b'\\') {
+        for prefix in HOME_PATH_PREFIXES {
+            while let Some(idx) = out.find(prefix) {
+                let after = idx + prefix.len();
+                let rest = &out[after..];
+                let end_rel = rest
+                    .find(['\\', '/', ' ', '\n', '\r', '"', '\''])
+                    .unwrap_or(rest.len());
+                if end_rel == 0 {
+                    break;
+                }
+                let target = &out[idx..after + end_rel];
+                if target.ends_with("<user>") {
+                    break;
+                }
+                out = out.replacen(target, &format!("{prefix}<user>"), 1);
             }
-            let target = &out[idx..after + end_rel];
-            if target.ends_with("<user>") {
-                break;
-            }
-            out = out.replacen(target, &format!("{prefix}<user>"), 1);
         }
     }
 
@@ -156,6 +259,29 @@ impl ProjectMemory {
             .join(format!("project_{}.json", &hex[..24]))
     }
 
+    fn needs_sanitization(&self) -> bool {
+        if self.conventions.iter().any(|s| text_needs_redaction(s)) {
+            return true;
+        }
+        for (lid, list) in &self.lesson_style_hints {
+            let trimmed_lid = lid.trim();
+            if trimmed_lid.is_empty()
+                || trimmed_lid.len() != lid.len()
+                || text_needs_redaction(trimmed_lid)
+                || list.is_empty()
+            {
+                return true;
+            }
+            for s in list {
+                let ts = s.trim();
+                if ts.is_empty() || ts.len() != s.len() || text_needs_redaction(ts) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn sanitized(&self) -> Self {
         let mut hints: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (lid, list) in &self.lesson_style_hints {
@@ -213,8 +339,12 @@ impl ProjectMemory {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("创建项目记忆目录失败: {e}"))?;
         }
-        write_json_atomic(&path, &self.sanitized())
-            .map_err(|e| format!("保存项目记忆失败: {e}"))
+        if self.needs_sanitization() {
+            write_json_atomic_nosync(&path, &self.sanitized())
+        } else {
+            write_json_atomic_nosync(&path, self)
+        }
+        .map_err(|e| format!("保存项目记忆失败: {e}"))
     }
 
     /// Direct legacy loader (kept for backward compatibility with direct callers).
@@ -228,8 +358,13 @@ impl ProjectMemory {
 
     /// Direct legacy saver (kept for backward compatibility with direct callers).
     pub fn save(&self, course_dir: &Path) -> Result<(), String> {
-        write_json_atomic(&Self::file_path(course_dir), &self.sanitized())
-            .map_err(|e| format!("保存项目记忆失败: {e}"))
+        let path = Self::file_path(course_dir);
+        if self.needs_sanitization() {
+            write_json_atomic_nosync(&path, &self.sanitized())
+        } else {
+            write_json_atomic_nosync(&path, self)
+        }
+        .map_err(|e| format!("保存项目记忆失败: {e}"))
     }
 
     pub fn add_convention(&mut self, note: &str) {
@@ -317,9 +452,22 @@ impl AuthorMemory {
         self.language_prefs.insert(k, v);
     }
 
+    fn needs_sanitization(&self) -> bool {
+        self.notes.iter().any(|n| text_needs_redaction(n))
+            || self.style_hints.iter().any(|h| text_needs_redaction(h))
+            || self
+                .language_prefs
+                .iter()
+                .any(|(k, v)| text_needs_redaction(k) || text_needs_redaction(v))
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
+        }
+        if !self.needs_sanitization() {
+            return write_json_atomic_nosync(path, self)
+                .map_err(|e| format!("保存作者画像失败: {e}"));
         }
         let sanitized = AuthorMemory {
             preferred_templates: self.preferred_templates.clone(),
@@ -337,7 +485,7 @@ impl AuthorMemory {
                 .map(|(k, v)| (redact_memory_text(k), redact_memory_text(v)))
                 .collect(),
         };
-        write_json_atomic(path, &sanitized).map_err(|e| format!("保存作者画像失败: {e}"))
+        write_json_atomic_nosync(path, &sanitized).map_err(|e| format!("保存作者画像失败: {e}"))
     }
 
     pub fn clear_file(&mut self, path: Option<&Path>) -> Result<(), String> {
