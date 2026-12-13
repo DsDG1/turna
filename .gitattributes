@@ -26,3 +26,8 @@ third_party/** text eol=lf
 # dies with code 255 before Dart sees anything, which is exactly what happened
 # on 2026-10-20. Marking the tree binary makes `core.autocrlf=true` a no-op here.
 ohos/entry/src/main/resources/rawfile/sherpa/** -text
+
+# Keep the Rust GUI workspace on LF regardless of Windows core.autocrlf=true
+# so diffs and cross-platform builds stay byte-consistent without CRLF noise.
+tool/gui_rs/** text eol=lf
+
