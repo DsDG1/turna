@@ -13,8 +13,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
 use turna_course_core::{
     find_workspace_or_repo_root, is_internal_media_uri, language_sound_dir,
-    resolve_course_asset_path, write_json_atomic, CourseBundle, ALLOWED_AUDIO_EXTENSIONS,
-    ALLOWED_IMAGE_EXTENSIONS,
+    project_section_shells, resolve_course_asset_path, write_json_atomic, CourseAssetResolver,
+    CourseBundle, ExpressionEntry, GrammarPoint, Lesson, Section, Unit, VocabEntry,
+    ALLOWED_AUDIO_EXTENSIONS, ALLOWED_IMAGE_EXTENSIONS,
 };
 
 const IMAGE_STR_KEYS: &[&str] = &["imageAsset"];
@@ -93,29 +94,34 @@ pub fn collect_course_media_references(bundle: &CourseBundle) -> CourseMediaRefs
         if !id.is_empty() {
             refs.tts_ids.insert(id.to_string());
         }
+        walk_media_btree(&w.extra, &mut refs);
     }
     for e in &bundle.expressions {
         let id = e.id.trim();
         if !id.is_empty() {
             refs.tts_ids.insert(id.to_string());
         }
+        walk_media_btree(&e.extra, &mut refs);
     }
-
-    if let Ok(v) = serde_json::to_value(&bundle.sections) {
-        walk_media(&v, &mut refs);
+    for g in &bundle.grammar_points {
+        for item in &g.practice_items {
+            walk_media(item, &mut refs);
+        }
+        walk_media_btree(&g.extra, &mut refs);
     }
-    if let Ok(v) = serde_json::to_value(&bundle.vocab) {
-        walk_media(&v, &mut refs);
-    }
-    if let Ok(v) = serde_json::to_value(&bundle.expressions) {
-        walk_media(&v, &mut refs);
-    }
-    if let Ok(v) = serde_json::to_value(&bundle.grammar_points) {
-        walk_media(&v, &mut refs);
+    for sec in &bundle.sections {
+        walk_media_btree(&sec.extra, &mut refs);
+        for unit in &sec.units {
+            walk_media_btree(&unit.extra, &mut refs);
+            for lesson in &unit.lessons {
+                walk_media_map(&lesson.content, &mut refs);
+                walk_media_btree(&lesson.extra, &mut refs);
+            }
+        }
     }
 
     // Filter out bare word/expression TTS IDs from audited audio references
-    let tts_ids = refs.tts_ids.clone();
+    let tts_ids = &refs.tts_ids;
     refs.audios.retain(|aud| {
         if aud.contains('/') {
             return true;
@@ -139,35 +145,47 @@ fn record_ref(raw: &str, target: &mut BTreeSet<String>) {
     target.insert(s);
 }
 
-fn walk_media(val: &Value, refs: &mut CourseMediaRefs) {
-    match val {
-        Value::Object(map) => {
-            for (k, v) in map {
-                if IMAGE_STR_KEYS.contains(&k.as_str()) {
-                    if let Some(s) = v.as_str() {
-                        record_ref(s, &mut refs.images);
-                    }
-                } else if IMAGE_LIST_KEYS.contains(&k.as_str()) {
-                    if let Some(arr) = v.as_array() {
-                        for item in arr.iter().filter_map(Value::as_str) {
-                            record_ref(item, &mut refs.images);
-                        }
-                    }
-                } else if AUDIO_STR_KEYS.contains(&k.as_str()) {
-                    if let Some(s) = v.as_str() {
-                        record_ref(s, &mut refs.audios);
-                    }
-                } else if AUDIO_LIST_KEYS.contains(&k.as_str()) {
-                    if let Some(arr) = v.as_array() {
-                        for item in arr.iter().filter_map(Value::as_str) {
-                            record_ref(item, &mut refs.audios);
-                        }
-                    }
-                } else {
-                    walk_media(v, refs);
-                }
+fn walk_media_kv(k: &str, v: &Value, refs: &mut CourseMediaRefs) {
+    if IMAGE_STR_KEYS.contains(&k) {
+        if let Some(s) = v.as_str() {
+            record_ref(s, &mut refs.images);
+        }
+    } else if IMAGE_LIST_KEYS.contains(&k) {
+        if let Some(arr) = v.as_array() {
+            for item in arr.iter().filter_map(Value::as_str) {
+                record_ref(item, &mut refs.images);
             }
         }
+    } else if AUDIO_STR_KEYS.contains(&k) {
+        if let Some(s) = v.as_str() {
+            record_ref(s, &mut refs.audios);
+        }
+    } else if AUDIO_LIST_KEYS.contains(&k) {
+        if let Some(arr) = v.as_array() {
+            for item in arr.iter().filter_map(Value::as_str) {
+                record_ref(item, &mut refs.audios);
+            }
+        }
+    } else {
+        walk_media(v, refs);
+    }
+}
+
+fn walk_media_map(map: &Map<String, Value>, refs: &mut CourseMediaRefs) {
+    for (k, v) in map {
+        walk_media_kv(k.as_str(), v, refs);
+    }
+}
+
+fn walk_media_btree(map: &BTreeMap<String, Value>, refs: &mut CourseMediaRefs) {
+    for (k, v) in map {
+        walk_media_kv(k.as_str(), v, refs);
+    }
+}
+
+fn walk_media(val: &Value, refs: &mut CourseMediaRefs) {
+    match val {
+        Value::Object(map) => walk_media_map(map, refs),
         Value::Array(arr) => {
             for item in arr {
                 walk_media(item, refs);
@@ -275,6 +293,7 @@ pub fn audit_delivery_media_gate(bundle: &CourseBundle, course_dir: &Path) -> Me
     let refs = collect_course_media_references(bundle);
     let media_statuses = load_manifest_statuses(&course_dir.join("media_manifest.json"));
     let audio_statuses = load_manifest_statuses(&course_dir.join("audio_manifest.json"));
+    let mut resolver = CourseAssetResolver::new(course_dir, &bundle.index.language);
 
     let mut report = MediaGateReport {
         total_images: refs.images.len(),
@@ -284,7 +303,7 @@ pub fn audit_delivery_media_gate(bundle: &CourseBundle, course_dir: &Path) -> Me
     };
 
     for img in &refs.images {
-        if resolve_asset_on_disk(course_dir, &bundle.index.language, img, false).is_none() {
+        if resolver.resolve(img).is_none() {
             report.blocking_issues.push(MediaGateIssue {
                 asset: img.clone(),
                 kind: "image".to_string(),
@@ -315,7 +334,7 @@ pub fn audit_delivery_media_gate(bundle: &CourseBundle, course_dir: &Path) -> Me
     }
 
     for aud in &refs.audios {
-        if resolve_asset_on_disk(course_dir, &bundle.index.language, aud, true).is_none() {
+        if resolver.resolve(aud).is_none() {
             report.blocking_issues.push(MediaGateIssue {
                 asset: aud.clone(),
                 kind: "audio".to_string(),
@@ -402,15 +421,15 @@ impl ContentDiffSummary {
     }
 }
 
-fn count_map_diff(
-    base: &HashMap<&str, Value>,
-    cur: &HashMap<&str, Value>,
+fn count_map_diff<T: PartialEq>(
+    base: &HashMap<&str, &T>,
+    cur: &HashMap<&str, &T>,
 ) -> (usize, usize, usize, usize) {
     let (mut add, mut rem, mut chg, mut unchg) = (0, 0, 0, 0);
     for (id, v) in cur {
         match base.get(id) {
             None => add += 1,
-            Some(bv) if bv != v => chg += 1,
+            Some(bv) if *bv != *v => chg += 1,
             Some(_) => unchg += 1,
         }
     }
@@ -427,15 +446,15 @@ fn count_map_diff(
 pub fn compute_content_diff(baseline: &CourseBundle, current: &CourseBundle) -> ContentDiffSummary {
     let mut diff = ContentDiffSummary::default();
 
-    let base_secs: HashMap<&str, Value> = baseline
+    let base_secs: HashMap<&str, &Section> = baseline
         .sections
         .iter()
-        .filter_map(|s| serde_json::to_value(s).ok().map(|v| (s.id.as_str(), v)))
+        .map(|s| (s.id.as_str(), s))
         .collect();
-    let cur_secs: HashMap<&str, Value> = current
+    let cur_secs: HashMap<&str, &Section> = current
         .sections
         .iter()
-        .filter_map(|s| serde_json::to_value(s).ok().map(|v| (s.id.as_str(), v)))
+        .map(|s| (s.id.as_str(), s))
         .collect();
     (
         diff.sections_added,
@@ -444,17 +463,17 @@ pub fn compute_content_diff(baseline: &CourseBundle, current: &CourseBundle) -> 
         diff.sections_unchanged,
     ) = count_map_diff(&base_secs, &cur_secs);
 
-    let base_units: HashMap<&str, Value> = baseline
+    let base_units: HashMap<&str, &Unit> = baseline
         .sections
         .iter()
         .flat_map(|s| s.units.iter())
-        .filter_map(|u| serde_json::to_value(u).ok().map(|v| (u.id.as_str(), v)))
+        .map(|u| (u.id.as_str(), u))
         .collect();
-    let cur_units: HashMap<&str, Value> = current
+    let cur_units: HashMap<&str, &Unit> = current
         .sections
         .iter()
         .flat_map(|s| s.units.iter())
-        .filter_map(|u| serde_json::to_value(u).ok().map(|v| (u.id.as_str(), v)))
+        .map(|u| (u.id.as_str(), u))
         .collect();
     (
         diff.units_added,
@@ -463,49 +482,45 @@ pub fn compute_content_diff(baseline: &CourseBundle, current: &CourseBundle) -> 
         diff.units_unchanged,
     ) = count_map_diff(&base_units, &cur_units);
 
-    let mut base_lessons: BTreeMap<String, Value> = BTreeMap::new();
+    let mut base_lessons: BTreeMap<&str, &Lesson> = BTreeMap::new();
     for s in &baseline.sections {
         for u in &s.units {
             for l in &u.lessons {
-                if let Ok(v) = serde_json::to_value(l) {
-                    base_lessons.insert(l.id.clone(), v);
-                }
+                base_lessons.insert(l.id.as_str(), l);
             }
         }
     }
-    let mut cur_lessons: BTreeMap<String, Value> = BTreeMap::new();
+    let mut cur_lessons: BTreeMap<&str, &Lesson> = BTreeMap::new();
     for s in &current.sections {
         for u in &s.units {
             for l in &u.lessons {
-                if let Ok(v) = serde_json::to_value(l) {
-                    cur_lessons.insert(l.id.clone(), v);
-                }
+                cur_lessons.insert(l.id.as_str(), l);
             }
         }
     }
 
-    for (id, cur_v) in &cur_lessons {
+    for (&id, &cur_l) in &cur_lessons {
         match base_lessons.get(id) {
-            None => diff.added_lessons.push(id.clone()),
-            Some(base_v) if base_v != cur_v => diff.changed_lessons.push(id.clone()),
+            None => diff.added_lessons.push(id.to_string()),
+            Some(&base_l) if base_l != cur_l => diff.changed_lessons.push(id.to_string()),
             Some(_) => diff.unchanged_lessons += 1,
         }
     }
-    for id in base_lessons.keys() {
+    for &id in base_lessons.keys() {
         if !cur_lessons.contains_key(id) {
-            diff.removed_lessons.push(id.clone());
+            diff.removed_lessons.push(id.to_string());
         }
     }
 
-    let base_v: HashMap<&str, Value> = baseline
+    let base_v: HashMap<&str, &VocabEntry> = baseline
         .vocab
         .iter()
-        .filter_map(|w| serde_json::to_value(w).ok().map(|v| (w.id.as_str(), v)))
+        .map(|w| (w.id.as_str(), w))
         .collect();
-    let cur_v: HashMap<&str, Value> = current
+    let cur_v: HashMap<&str, &VocabEntry> = current
         .vocab
         .iter()
-        .filter_map(|w| serde_json::to_value(w).ok().map(|v| (w.id.as_str(), v)))
+        .map(|w| (w.id.as_str(), w))
         .collect();
     (
         diff.vocab_added,
@@ -514,15 +529,15 @@ pub fn compute_content_diff(baseline: &CourseBundle, current: &CourseBundle) -> 
         diff.vocab_unchanged,
     ) = count_map_diff(&base_v, &cur_v);
 
-    let base_e: HashMap<&str, Value> = baseline
+    let base_e: HashMap<&str, &ExpressionEntry> = baseline
         .expressions
         .iter()
-        .filter_map(|e| serde_json::to_value(e).ok().map(|v| (e.id.as_str(), v)))
+        .map(|e| (e.id.as_str(), e))
         .collect();
-    let cur_e: HashMap<&str, Value> = current
+    let cur_e: HashMap<&str, &ExpressionEntry> = current
         .expressions
         .iter()
-        .filter_map(|e| serde_json::to_value(e).ok().map(|v| (e.id.as_str(), v)))
+        .map(|e| (e.id.as_str(), e))
         .collect();
     (
         diff.expressions_added,
@@ -531,15 +546,15 @@ pub fn compute_content_diff(baseline: &CourseBundle, current: &CourseBundle) -> 
         diff.expressions_unchanged,
     ) = count_map_diff(&base_e, &cur_e);
 
-    let base_g: HashMap<&str, Value> = baseline
+    let base_g: HashMap<&str, &GrammarPoint> = baseline
         .grammar_points
         .iter()
-        .filter_map(|g| serde_json::to_value(g).ok().map(|v| (g.id.as_str(), v)))
+        .map(|g| (g.id.as_str(), g))
         .collect();
-    let cur_g: HashMap<&str, Value> = current
+    let cur_g: HashMap<&str, &GrammarPoint> = current
         .grammar_points
         .iter()
-        .filter_map(|g| serde_json::to_value(g).ok().map(|v| (g.id.as_str(), v)))
+        .map(|g| (g.id.as_str(), g))
         .collect();
     (
         diff.grammar_added,
@@ -649,25 +664,30 @@ impl Default for MediaManifestDoc {
 }
 
 impl MediaManifestDoc {
-    /// Register missing image references from `bundle` in-memory without writing to disk.
-    /// Newly added entries use `source = "author-added"`, `generated_by = "manual"`,
-    /// `review_status = "pending"` (matching `manifest_service.py:225-249`).
-    /// Returns the number of entries added.
-    pub fn register_missing_in_memory(&mut self, bundle: &CourseBundle) -> usize {
-        let refs = collect_course_media_references(bundle);
+    /// Register missing image references from pre-collected `refs` in-memory.
+    pub fn register_missing_from_refs(&mut self, refs: &CourseMediaRefs) -> usize {
         let mut existing: BTreeSet<String> = self
             .assets
             .iter()
             .map(|e| e.asset.trim().replace('\\', "/"))
             .collect();
         let mut added = 0usize;
-        for img in refs.images {
+        for img in &refs.images {
             if existing.insert(img.clone()) {
-                self.assets.push(MediaManifestEntry::new(img));
+                self.assets.push(MediaManifestEntry::new(img.clone()));
                 added += 1;
             }
         }
         added
+    }
+
+    /// Register missing image references from `bundle` in-memory without writing to disk.
+    /// Newly added entries use `source = "author-added"`, `generated_by = "manual"`,
+    /// `review_status = "pending"` (matching `manifest_service.py:225-249`).
+    /// Returns the number of entries added.
+    pub fn register_missing_in_memory(&mut self, bundle: &CourseBundle) -> usize {
+        let refs = collect_course_media_references(bundle);
+        self.register_missing_from_refs(&refs)
     }
 
     /// Alias of [`MediaManifestDoc::register_missing_in_memory`].
@@ -754,23 +774,28 @@ impl Default for AudioManifestDoc {
 }
 
 impl AudioManifestDoc {
-    /// Register missing non-TTS audio references from `bundle` in-memory without writing to disk.
-    /// Returns the number of entries added.
-    pub fn register_missing_in_memory(&mut self, bundle: &CourseBundle) -> usize {
-        let refs = collect_course_media_references(bundle);
+    /// Register missing non-TTS audio references from pre-collected `refs` in-memory.
+    pub fn register_missing_from_refs(&mut self, refs: &CourseMediaRefs) -> usize {
         let mut existing: BTreeSet<String> = self
             .assets
             .iter()
             .map(|e| e.asset.trim().replace('\\', "/"))
             .collect();
         let mut added = 0usize;
-        for aud in refs.audios {
+        for aud in &refs.audios {
             if existing.insert(aud.clone()) {
-                self.assets.push(AudioManifestEntry::new(aud));
+                self.assets.push(AudioManifestEntry::new(aud.clone()));
                 added += 1;
             }
         }
         added
+    }
+
+    /// Register missing non-TTS audio references from `bundle` in-memory without writing to disk.
+    /// Returns the number of entries added.
+    pub fn register_missing_in_memory(&mut self, bundle: &CourseBundle) -> usize {
+        let refs = collect_course_media_references(bundle);
+        self.register_missing_from_refs(&refs)
     }
 }
 
@@ -907,8 +932,9 @@ pub fn register_missing_media_entries(
     let mut media_doc = load_media_manifest_doc(course_dir);
     let mut audio_doc = load_audio_manifest_doc(course_dir);
 
-    let added_img = media_doc.register_missing_in_memory(bundle);
-    let added_aud = audio_doc.register_missing_in_memory(bundle);
+    let refs = collect_course_media_references(bundle);
+    let added_img = media_doc.register_missing_from_refs(&refs);
+    let added_aud = audio_doc.register_missing_from_refs(&refs);
 
     if added_img > 0 {
         save_media_manifest_doc(course_dir, &media_doc)?;
@@ -1744,50 +1770,108 @@ fn collect_disk_media_files(course_dir: &Path) -> Result<Vec<(String, PathBuf)>,
     Ok(files)
 }
 
+#[derive(Serialize)]
+struct VocabDocRef<'a> {
+    version: u32,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    language: &'a str,
+    words: &'a [VocabEntry],
+    #[serde(flatten)]
+    extra: &'a BTreeMap<String, Value>,
+}
+
+#[derive(Serialize)]
+struct ExpressionsDocRef<'a> {
+    version: u32,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    language: &'a str,
+    expressions: &'a [ExpressionEntry],
+    #[serde(flatten)]
+    extra: &'a BTreeMap<String, Value>,
+}
+
+#[derive(Serialize)]
+struct GrammarPointsDocRef<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<u32>,
+    #[serde(rename = "grammarPoints")]
+    grammar_points: &'a [GrammarPoint],
+    #[serde(flatten)]
+    extra: &'a BTreeMap<String, Value>,
+}
+
 fn load_documents_from_bundle(bundle: &CourseBundle) -> Result<Map<String, Value>, String> {
-    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-    turna_course_core::write_files_to_dir(bundle, tmp.path()).map_err(|e| e.to_string())?;
+    let mut index = bundle.index.clone();
+    project_section_shells(&mut index, &bundle.sections);
+
     let mut docs = Map::new();
-    for name in ["index.json", "vocab.json", "expressions.json", "grammar_points.json"] {
-        let p = tmp.path().join(name);
-        if p.is_file() {
-            let raw = fs::read_to_string(&p).map_err(|e| format!("读取 {name} 失败：{e}"))?;
-            let v: Value = serde_json::from_str(&raw)
-                .map_err(|e| format!("解析 {name} 失败：{e}"))?;
-            docs.insert(name.to_string(), v);
-        }
-    }
-    let index = docs
-        .get("index.json")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "课程缺少 index.json".to_string())?;
-    if !docs.contains_key("vocab.json") {
-        return Err("课程缺少 vocab.json".to_string());
-    }
-    let section_files: Vec<String> = index
-        .get("sections")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|e| e.get("file").and_then(Value::as_str).map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    for rel in section_files {
-        let norm = rel.replace('\\', "/");
+    let index_val =
+        serde_json::to_value(&index).map_err(|e| format!("序列化 index.json 失败：{e}"))?;
+    docs.insert("index.json".to_string(), index_val);
+
+    let language = index.language.as_str();
+    let vocab_doc = VocabDocRef {
+        version: bundle.vocab_version.max(1),
+        language,
+        words: &bundle.vocab,
+        extra: &bundle.vocab_extra,
+    };
+    docs.insert(
+        "vocab.json".to_string(),
+        serde_json::to_value(&vocab_doc).map_err(|e| format!("序列化 vocab.json 失败：{e}"))?,
+    );
+
+    let expr_doc = ExpressionsDocRef {
+        version: bundle.expressions_version.max(1),
+        language,
+        expressions: &bundle.expressions,
+        extra: &bundle.expressions_extra,
+    };
+    docs.insert(
+        "expressions.json".to_string(),
+        serde_json::to_value(&expr_doc)
+            .map_err(|e| format!("序列化 expressions.json 失败：{e}"))?,
+    );
+
+    let gp_doc = GrammarPointsDocRef {
+        version: bundle.grammar_version,
+        grammar_points: &bundle.grammar_points,
+        extra: &bundle.grammar_extra,
+    };
+    docs.insert(
+        "grammar_points.json".to_string(),
+        serde_json::to_value(&gp_doc)
+            .map_err(|e| format!("序列化 grammar_points.json 失败：{e}"))?,
+    );
+
+    let sections_by_id: HashMap<&str, &Section> = bundle
+        .sections
+        .iter()
+        .map(|s| (s.id.as_str(), s))
+        .collect();
+    for shell in &index.sections {
+        let norm = shell.file.replace('\\', "/");
         if norm.is_empty() || norm.starts_with('/') || norm.split('/').any(|p| p == "..") {
             return Err(format!("章节文件路径无效：{norm:?}"));
         }
-        let p = tmp.path().join(&norm);
-        if !p.is_file() {
-            return Err(format!("缺少章节文件 {norm}"));
-        }
-        let raw = fs::read_to_string(&p).map_err(|e| format!("读取 {norm} 失败：{e}"))?;
-        let v: Value =
-            serde_json::from_str(&raw).map_err(|e| format!("解析 {norm} 失败：{e}"))?;
+        let sec = sections_by_id
+            .get(shell.id.as_str())
+            .ok_or_else(|| format!("缺少章节文件 {norm}"))?;
+        let v = serde_json::to_value(sec).map_err(|e| format!("序列化 {norm} 失败：{e}"))?;
         docs.insert(norm, v);
     }
     Ok(docs)
+}
+
+fn is_precompressed_media(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some("mp3" | "jpg" | "jpeg" | "png" | "webp" | "ogg" | "m4a" | "aac" | "mp4")
+    )
 }
 
 /// Options for `.turnapack` v1/v2 export (supports custom `display_name` and `license` overrides).
@@ -1966,12 +2050,14 @@ pub fn deliver_turnapack_with_options(
         let tmp = destination.with_extension("turnapack.tmp");
         let file = fs::File::create(&tmp).map_err(|e| format!("创建 .turnapack 失败: {e}"))?;
         let mut zip = zip::ZipWriter::new(file);
-        let opts =
+        let deflated_opts =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let stored_opts =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
 
         let mut pack_text = serde_json::to_string_pretty(&pack).map_err(|e| e.to_string())?;
         pack_text.push('\n');
-        zip.start_file("pack.json", opts)
+        zip.start_file("pack.json", deflated_opts)
             .map_err(|e| e.to_string())?;
         zip.write_all(pack_text.as_bytes())
             .map_err(|e| e.to_string())?;
@@ -1980,9 +2066,16 @@ pub fn deliver_turnapack_with_options(
             if !arc.starts_with("media/") || arc.split('/').any(|p| p == "..") {
                 return Err(format!("媒体路径无效：{arc}"));
             }
-            zip.start_file(arc, opts).map_err(|e| e.to_string())?;
-            let bytes = fs::read(src).map_err(|e| format!("读取媒体 {arc} 失败：{e}"))?;
-            zip.write_all(&bytes).map_err(|e| e.to_string())?;
+            let file_opts = if is_precompressed_media(src) {
+                stored_opts
+            } else {
+                deflated_opts
+            };
+            zip.start_file(arc, file_opts).map_err(|e| e.to_string())?;
+            let mut reader = fs::File::open(src)
+                .map_err(|e| format!("读取媒体 {arc} 失败：{e}"))?;
+            std::io::copy(&mut reader, &mut zip)
+                .map_err(|e| format!("写入媒体 {arc} 失败：{e}"))?;
         }
         zip.finish().map_err(|e| e.to_string())?;
 

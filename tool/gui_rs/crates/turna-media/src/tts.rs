@@ -7,13 +7,14 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use thiserror::Error;
 use turna_course_core::{
     find_workspace_or_repo_root, is_internal_media_uri, iter_lesson_interactions,
-    language_sound_dir, resolve_course_asset_path, CourseBundle,
+    language_sound_dir, CourseAssetResolver, CourseBundle,
 };
 
 pub const DEFAULT_MINIMAX_URL: &str = "https://api.minimax.io/v1/t2a_v2";
@@ -320,6 +321,15 @@ pub fn collect_listening_tts_targets_with_root(
         }
     }
 
+    // Hoist repo root, sound language directory, and cached asset resolver outside the loop.
+    let repo_root = custom_assets_repo_root
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| find_workspace_or_repo_root(course_dir))
+        .unwrap_or_else(|| course_dir.to_path_buf());
+    let lang_dir = language_sound_dir(&bundle.index.language);
+    let mut resolver = CourseAssetResolver::new(course_dir, &bundle.index.language);
+
     let mut push_task = |lesson_id: &str, audio: &str, text: &str| {
         let audio = audio.trim();
         let text = text.trim();
@@ -330,14 +340,8 @@ pub fn collect_listening_tts_targets_with_root(
         if !seen_assets.insert(norm_key) {
             return;
         }
-        let out = output_path_for_audio_with_root(
-            course_dir,
-            &bundle.index.language,
-            audio,
-            custom_assets_repo_root,
-        );
-        let exists = out.is_file()
-            || resolve_course_asset_path(course_dir, &bundle.index.language, audio).is_some();
+        let out = output_path_for_audio(course_dir, &repo_root, &lang_dir, audio);
+        let exists = out.is_file() || resolver.resolve(audio).is_some();
         tasks.push(ListeningAudioTask {
             lesson_id: lesson_id.to_string(),
             asset_ref: audio.to_string(),
@@ -462,6 +466,16 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     Ok(())
 }
 
+fn shared_tts_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .pool_idle_timeout(Duration::from_secs(60))
+            .build()
+            .expect("build tts reqwest client")
+    })
+}
+
 /// Synthesize a single MP3 via MiniMax `t2a_v2` and write atomically to `output_path`.
 pub async fn synthesize_minimax_mp3(
     cfg: &TtsRequestConfig,
@@ -481,10 +495,11 @@ pub async fn synthesize_minimax_mp3(
     let url = validate_minimax_url(&cfg.api_url)?;
     let body = build_minimax_request_body(cfg, course_language, text)?;
 
-    let client = reqwest::Client::builder()
+    let mut req = shared_tts_http_client()
+        .post(&url)
         .timeout(Duration::from_secs(90))
-        .build()?;
-    let mut req = client.post(&url).bearer_auth(&key).json(&body);
+        .bearer_auth(&key)
+        .json(&body);
     let gid = cfg.group_id.trim();
     if !gid.is_empty() {
         req = req.header("MiniMax-Group-Id", gid);
@@ -531,8 +546,12 @@ pub async fn synthesize_minimax_mp3(
             msg: "响应缺少 data.audio / audio 字段".to_string(),
         })?;
     let bytes = decode_audio_hex_or_base64(raw_audio)?;
-    write_bytes_atomic(output_path, &bytes)?;
-    Ok(bytes.len())
+    let len = bytes.len();
+    let out_path = output_path.to_path_buf();
+    tokio::task::spawn_blocking(move || write_bytes_atomic(&out_path, &bytes))
+        .await
+        .map_err(|e| TtsError::Io(std::io::Error::other(format!("写入任务异常: {e}"))))??;
+    Ok(len)
 }
 
 /// Decode MiniMax audio payload: try hex first, fall back to base64 (matches `tool/generate_audio.py`).
