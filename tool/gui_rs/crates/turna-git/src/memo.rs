@@ -6,7 +6,7 @@
 //!
 //! Mirrors `tool/gui/src/dialogs/git_library/memo.py`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 
@@ -253,20 +253,26 @@ pub fn delete_memo_authorized(
     if target.author != actor {
         return Ok(false);
     }
-    let mut to_remove = std::collections::HashSet::new();
-    to_remove.insert(memo_id.to_string());
-    loop {
-        let mut added = false;
-        for m in &memos {
-            if !m.parent_id.is_empty()
-                && to_remove.contains(&m.parent_id)
-                && to_remove.insert(m.id.clone())
-            {
-                added = true;
-            }
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for m in &memos {
+        if !m.parent_id.is_empty() {
+            children
+                .entry(m.parent_id.as_str())
+                .or_default()
+                .push(m.id.as_str());
         }
-        if !added {
-            break;
+    }
+    let mut to_remove: HashSet<String> = HashSet::new();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    to_remove.insert(memo_id.to_string());
+    queue.push_back(memo_id.to_string());
+    while let Some(cur) = queue.pop_front() {
+        if let Some(kids) = children.get(cur.as_str()) {
+            for &kid in kids {
+                if to_remove.insert(kid.to_string()) {
+                    queue.push_back(kid.to_string());
+                }
+            }
         }
     }
     memos.retain(|m| !to_remove.contains(&m.id));

@@ -5,11 +5,48 @@
 //! transparent fallback reads from the legacy Python GUI keyring service (`"turna.git"`,
 //! account = hostname).
 
+use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const KEYRING_SERVICE: &str = "turna-course-editor-git";
 pub const LEGACY_PYTHON_KEYRING_SERVICE: &str = "turna.git";
 const LEGACY_PREBRAND_KEYRING_SERVICE: &str = "varnamala.git";
+const KEYRING_CACHE_TTL: Duration = Duration::from_secs(60);
+
+struct TokenCacheEntry {
+    value: Option<String>,
+    fetched_at: Instant,
+}
+
+struct BackendStatusCacheEntry {
+    status: (bool, String),
+    fetched_at: Instant,
+}
+
+fn token_cache() -> &'static Mutex<HashMap<String, TokenCacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, TokenCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn backend_status_cache() -> &'static Mutex<Option<BackendStatusCacheEntry>> {
+    static CACHE: OnceLock<Mutex<Option<BackendStatusCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn invalidate_token_cache_for(remote_url: &str, origin: &str) {
+    let target_host = extract_http_hostname(remote_url);
+    if let Ok(mut g) = token_cache().lock() {
+        g.remove(origin);
+        if let Some(ref host) = target_host {
+            g.retain(|k, _| extract_http_hostname(k).as_deref() != Some(host.as_str()));
+        }
+    }
+    if let Ok(mut g) = backend_status_cache().lock() {
+        *g = None;
+    }
+}
 
 /// Extract the normalized HTTP(S) origin (`scheme://host[:port]`, stripping credentials & path).
 pub fn normalize_http_origin(remote_url: &str) -> Option<String> {
@@ -118,6 +155,14 @@ where
 /// Probe OS Keyring backend availability without writing any credential.
 /// Returns `(available, human_readable_diagnostic)` for display in the Settings UI.
 pub fn keyring_backend_status() -> (bool, String) {
+    if let Ok(g) = backend_status_cache().lock() {
+        if let Some(ref cached) = *g {
+            if cached.fetched_at.elapsed() < KEYRING_CACHE_TTL {
+                return cached.status.clone();
+            }
+        }
+    }
+
     let backend_name = {
         #[cfg(target_os = "windows")]
         {
@@ -137,27 +182,32 @@ pub fn keyring_backend_status() -> (bool, String) {
         }
     };
 
-    let entry = match keyring::Entry::new(KEYRING_SERVICE, "__turna_keyring_health_probe__") {
-        Ok(e) => e,
-        Err(e) => {
-            return (false, format!("{backend_name} 初始化失败：{e}"));
-        }
-    };
-    match entry.get_password() {
-        Ok(_) | Err(keyring::Error::NoEntry) => (
-            true,
-            format!(
-                "{backend_name} 可用（服务: {KEYRING_SERVICE}，兼容旧版 {LEGACY_PYTHON_KEYRING_SERVICE}）"
+    let status = match keyring::Entry::new(KEYRING_SERVICE, "__turna_keyring_health_probe__") {
+        Err(e) => (false, format!("{backend_name} 初始化失败：{e}")),
+        Ok(entry) => match entry.get_password() {
+            Ok(_) | Err(keyring::Error::NoEntry) => (
+                true,
+                format!(
+                    "{backend_name} 可用（服务: {KEYRING_SERVICE}，兼容旧版 {LEGACY_PYTHON_KEYRING_SERVICE}）"
+                ),
             ),
-        ),
-        Err(keyring::Error::NoStorageAccess(e)) => {
-            (false, format!("{backend_name} 不可访问：{e}"))
-        }
-        Err(keyring::Error::PlatformFailure(e)) => {
-            (false, format!("{backend_name} 后端故障：{e}"))
-        }
-        Err(other) => (false, format!("{backend_name} 检测失败：{other}")),
+            Err(keyring::Error::NoStorageAccess(e)) => {
+                (false, format!("{backend_name} 不可访问：{e}"))
+            }
+            Err(keyring::Error::PlatformFailure(e)) => {
+                (false, format!("{backend_name} 后端故障：{e}"))
+            }
+            Err(other) => (false, format!("{backend_name} 检测失败：{other}")),
+        },
+    };
+
+    if let Ok(mut g) = backend_status_cache().lock() {
+        *g = Some(BackendStatusCacheEntry {
+            status: status.clone(),
+            fetched_at: Instant::now(),
+        });
     }
+    status
 }
 
 /// Persist an HTTPS access token in the OS Keyring for the origin of `remote_url`.
@@ -172,14 +222,36 @@ pub fn store_https_token(remote_url: &str, token: &str) -> Result<(), String> {
         .map_err(|e| format!("初始化系统凭据库失败：{e}"))?;
     entry
         .set_password(tok)
-        .map_err(|e| format!("写入系统凭据库失败：{e}"))
+        .map_err(|e| format!("写入系统凭据库失败：{e}"))?;
+    invalidate_token_cache_for(remote_url, &origin);
+    if let Ok(mut g) = token_cache().lock() {
+        g.insert(
+            origin,
+            TokenCacheEntry {
+                value: Some(tok.to_string()),
+                fetched_at: Instant::now(),
+            },
+        );
+    }
+    Ok(())
 }
 
 /// Read an HTTPS access token from the OS Keyring for `remote_url`, falling back to the
 /// legacy Python GUI keyring service (`"turna.git"`, account = hostname) when the primary
 /// `"turna-course-editor-git"` service has no entry.
 pub fn load_https_token(remote_url: &str) -> Result<Option<String>, String> {
-    resolve_token_with_reader(remote_url, |service, account| {
+    let Some(origin) = normalize_http_origin(remote_url) else {
+        return Ok(None);
+    };
+    if let Ok(g) = token_cache().lock() {
+        if let Some(entry) = g.get(&origin) {
+            if entry.fetched_at.elapsed() < KEYRING_CACHE_TTL {
+                return Ok(entry.value.clone());
+            }
+        }
+    }
+
+    let resolved = resolve_token_with_reader(remote_url, |service, account| {
         let entry = keyring::Entry::new(service, account)
             .map_err(|e| format!("初始化系统凭据库失败：{e}"))?;
         match entry.get_password() {
@@ -187,7 +259,18 @@ pub fn load_https_token(remote_url: &str) -> Result<Option<String>, String> {
             Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(format!("读取系统凭据库失败：{e}")),
         }
-    })
+    })?;
+
+    if let Ok(mut g) = token_cache().lock() {
+        g.insert(
+            origin,
+            TokenCacheEntry {
+                value: resolved.clone(),
+                fetched_at: Instant::now(),
+            },
+        );
+    }
+    Ok(resolved)
 }
 
 /// Delete a stored HTTPS access token from the OS Keyring (and best-effort clean legacy Python entry).
@@ -208,6 +291,7 @@ pub fn delete_https_token(remote_url: &str) -> Result<(), String> {
             }
         }
     }
+    invalidate_token_cache_for(remote_url, &origin);
     Ok(())
 }
 

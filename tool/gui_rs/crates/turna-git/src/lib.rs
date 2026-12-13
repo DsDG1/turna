@@ -20,7 +20,8 @@ pub use memo::{
 pub use repo::{
     copy_to_assets_checked, load_saved_remotes, merge_resources_only_into_bundle,
     redact_url_secrets, save_saved_remotes, sync_resources_tables_only, CommitInfo,
-    ConflictStrategy, GitError, GitExecConfig, GitRepo, SavedRemote,
+    ConflictStrategy, GitError, GitExecConfig, GitFileStatus, GitRepo, GitStatusSummary,
+    SavedRemote,
 };
 
 #[cfg(test)]

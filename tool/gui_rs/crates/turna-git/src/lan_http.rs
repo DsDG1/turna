@@ -253,11 +253,145 @@ enum HttpRequestRead {
     Closed,
 }
 
+/// Incremental O(N) HTTP/1.1 `Transfer-Encoding: chunked` state machine.
+enum ChunkState {
+    ReadSize,
+    ReadData { remaining: usize },
+    ReadDataCrlf,
+    ReadTrailer,
+    Done,
+}
+
+enum ChunkStep {
+    NeedMore,
+    Complete,
+    Invalid(&'static str),
+}
+
+struct ChunkedDecoder {
+    state: ChunkState,
+    cursor: usize,
+    out: Vec<u8>,
+    max_bytes: usize,
+}
+
+impl ChunkedDecoder {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            state: ChunkState::ReadSize,
+            cursor: 0,
+            out: Vec::new(),
+            max_bytes,
+        }
+    }
+
+    fn advance(&mut self, buf: &mut Vec<u8>) -> ChunkStep {
+        loop {
+            match self.state {
+                ChunkState::ReadSize => {
+                    let avail = &buf[self.cursor..];
+                    let Some(rel) = avail.windows(2).position(|w| w == b"\r\n") else {
+                        if avail.len() > 8192 {
+                            return ChunkStep::Invalid("Invalid chunk size line");
+                        }
+                        self.compact(buf);
+                        return ChunkStep::NeedMore;
+                    };
+                    let Ok(size_str) = std::str::from_utf8(&avail[..rel]) else {
+                        return ChunkStep::Invalid("Invalid UTF-8 in chunk size");
+                    };
+                    let size_hex = size_str.trim().split(';').next().unwrap_or("").trim();
+                    let Ok(size) = usize::from_str_radix(size_hex, 16) else {
+                        return ChunkStep::Invalid("Invalid chunk size hex");
+                    };
+                    self.cursor += rel + 2;
+                    if size == 0 {
+                        self.state = ChunkState::ReadTrailer;
+                    } else {
+                        if self.out.len().saturating_add(size) > self.max_bytes {
+                            return ChunkStep::Invalid("Chunked body too large");
+                        }
+                        self.state = ChunkState::ReadData { remaining: size };
+                    }
+                }
+                ChunkState::ReadData { mut remaining } => {
+                    let avail = buf.len() - self.cursor;
+                    if avail == 0 {
+                        self.compact(buf);
+                        return ChunkStep::NeedMore;
+                    }
+                    let take = avail.min(remaining);
+                    self.out
+                        .extend_from_slice(&buf[self.cursor..self.cursor + take]);
+                    self.cursor += take;
+                    remaining -= take;
+                    if remaining == 0 {
+                        self.state = ChunkState::ReadDataCrlf;
+                    } else {
+                        self.state = ChunkState::ReadData { remaining };
+                        self.compact(buf);
+                        return ChunkStep::NeedMore;
+                    }
+                }
+                ChunkState::ReadDataCrlf => {
+                    let avail = buf.len() - self.cursor;
+                    if avail < 2 {
+                        self.compact(buf);
+                        return ChunkStep::NeedMore;
+                    }
+                    if &buf[self.cursor..self.cursor + 2] != b"\r\n" {
+                        return ChunkStep::Invalid("Missing CRLF after chunk payload");
+                    }
+                    self.cursor += 2;
+                    self.state = ChunkState::ReadSize;
+                }
+                ChunkState::ReadTrailer => {
+                    let avail = &buf[self.cursor..];
+                    if avail.len() < 2 {
+                        self.compact(buf);
+                        return ChunkStep::NeedMore;
+                    }
+                    if &avail[..2] == b"\r\n" {
+                        self.cursor += 2;
+                        self.state = ChunkState::Done;
+                        return ChunkStep::Complete;
+                    }
+                    if let Some(rel) = avail.windows(4).position(|w| w == b"\r\n\r\n") {
+                        self.cursor += rel + 4;
+                        self.state = ChunkState::Done;
+                        return ChunkStep::Complete;
+                    }
+                    if avail.len() > 16 * 1024 {
+                        return ChunkStep::Invalid("Chunk trailer too large");
+                    }
+                    self.compact(buf);
+                    return ChunkStep::NeedMore;
+                }
+                ChunkState::Done => return ChunkStep::Complete,
+            }
+        }
+    }
+
+    fn compact(&mut self, buf: &mut Vec<u8>) {
+        if self.cursor == 0 {
+            return;
+        }
+        if self.cursor >= buf.len() {
+            buf.clear();
+            self.cursor = 0;
+        } else if self.cursor >= 4096 && self.cursor * 2 >= buf.len() {
+            buf.drain(..self.cursor);
+            self.cursor = 0;
+        }
+    }
+}
+
 /// Read full HTTP request headers and body (supporting both `Content-Length` and `Transfer-Encoding: chunked`).
 async fn read_full_http_request(stream: &mut TcpStream) -> HttpRequestRead {
     const MAX_BODY_BYTES: usize = 64 * 1024 * 1024; // 64 MiB packfile limit
     let mut raw = Vec::with_capacity(8192);
     let mut chunk = [0u8; 8192];
+    let mut scanned_offset = 0usize;
     let header_end = loop {
         let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut chunk)).await
         else {
@@ -267,9 +401,11 @@ async fn read_full_http_request(stream: &mut TcpStream) -> HttpRequestRead {
             return HttpRequestRead::Closed;
         }
         raw.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
+        let search_start = scanned_offset.saturating_sub(3);
+        if let Some(rel) = raw[search_start..].windows(4).position(|w| w == b"\r\n\r\n") {
+            break search_start + rel;
         }
+        scanned_offset = raw.len();
         if raw.len() > 128 * 1024 {
             return HttpRequestRead::BadRequest("Request headers too large");
         }
@@ -283,13 +419,17 @@ async fn read_full_http_request(stream: &mut TcpStream) -> HttpRequestRead {
     let mut expects_continue = false;
     for line in header_str.lines().skip(1) {
         if let Some((k, v)) = line.split_once(':') {
-            let kl = k.trim().to_ascii_lowercase();
+            let kl = k.trim();
             let vl = v.trim();
-            if kl == "content-length" {
+            if kl.eq_ignore_ascii_case("content-length") {
                 content_length = vl.parse::<usize>().ok();
-            } else if kl == "transfer-encoding" && vl.to_ascii_lowercase().contains("chunked") {
+            } else if kl.eq_ignore_ascii_case("transfer-encoding")
+                && vl.to_ascii_lowercase().contains("chunked")
+            {
                 is_chunked = true;
-            } else if kl == "expect" && vl.to_ascii_lowercase().contains("100-continue") {
+            } else if kl.eq_ignore_ascii_case("expect")
+                && vl.to_ascii_lowercase().contains("100-continue")
+            {
                 expects_continue = true;
             }
         }
@@ -300,12 +440,12 @@ async fn read_full_http_request(stream: &mut TcpStream) -> HttpRequestRead {
     }
 
     if is_chunked {
+        let mut decoder = ChunkedDecoder::new(MAX_BODY_BYTES);
         loop {
-            if let Some(decoded) = try_decode_chunked(&body_buf) {
-                return HttpRequestRead::Complete(header_str, decoded);
-            }
-            if body_buf.len() >= MAX_BODY_BYTES {
-                return HttpRequestRead::BadRequest("Chunked body too large");
+            match decoder.advance(&mut body_buf) {
+                ChunkStep::Complete => return HttpRequestRead::Complete(header_str, decoder.out),
+                ChunkStep::Invalid(msg) => return HttpRequestRead::BadRequest(msg),
+                ChunkStep::NeedMore => {}
             }
             let Ok(Ok(n)) =
                 tokio::time::timeout(Duration::from_secs(30), stream.read(&mut chunk)).await
@@ -313,13 +453,9 @@ async fn read_full_http_request(stream: &mut TcpStream) -> HttpRequestRead {
                 return HttpRequestRead::Closed;
             };
             if n == 0 {
-                break;
+                return HttpRequestRead::BadRequest("Truncated or invalid chunked transfer encoding");
             }
             body_buf.extend_from_slice(&chunk[..n]);
-        }
-        match try_decode_chunked(&body_buf) {
-            Some(decoded) => HttpRequestRead::Complete(header_str, decoded),
-            None => HttpRequestRead::BadRequest("Truncated or invalid chunked transfer encoding"),
         }
     } else if let Some(expected) = content_length {
         let target = expected.min(MAX_BODY_BYTES);
@@ -338,29 +474,6 @@ async fn read_full_http_request(stream: &mut TcpStream) -> HttpRequestRead {
         HttpRequestRead::Complete(header_str, body_buf)
     } else {
         HttpRequestRead::Complete(header_str, body_buf)
-    }
-}
-
-fn try_decode_chunked(buf: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    loop {
-        let line_end = buf[pos..].windows(2).position(|w| w == b"\r\n")?;
-        let size_str = std::str::from_utf8(&buf[pos..pos + line_end]).ok()?.trim();
-        let size_hex = size_str.split(';').next().unwrap_or(size_str).trim();
-        let size = usize::from_str_radix(size_hex, 16).ok()?;
-        pos += line_end + 2;
-        if size == 0 {
-            if buf.len() >= pos + 2 {
-                return Some(out);
-            }
-            return None;
-        }
-        if buf.len() < pos + size + 2 {
-            return None;
-        }
-        out.extend_from_slice(&buf[pos..pos + size]);
-        pos += size + 2;
     }
 }
 

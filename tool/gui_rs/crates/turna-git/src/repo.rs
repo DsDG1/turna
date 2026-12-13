@@ -78,6 +78,24 @@ pub struct CommitInfo {
     pub subject: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitFileStatus {
+    /// Two-character status code (e.g. `"M "`, `" M"`, `"??"`, `"A "`, `"UU"`).
+    pub code: String,
+    /// Repository-relative path (or `"old -> new"` for renames/copies).
+    pub path: String,
+}
+
+impl GitFileStatus {
+    /// Format like a single line of `git status -s`.
+    pub fn to_short_line(&self) -> String {
+        format!("{} {}", self.code, self.path)
+    }
+}
+
+/// Summary tuple `(current_branch, (ahead, behind), changed_files)` from `git status --porcelain=v2 --branch`.
+pub type GitStatusSummary = (String, (usize, usize), Vec<GitFileStatus>);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictStrategy {
     Rebase,
@@ -195,6 +213,8 @@ fn run_git_command(
 
     let timeout = Duration::from_secs(cfg.timeout_secs.max(5));
     let started = Instant::now();
+    const BACKOFF_MS: &[u64] = &[1, 2, 5, 15, 25];
+    let mut poll_idx = 0usize;
     let status = loop {
         if let Some(st) = child.try_wait()? {
             break st;
@@ -209,7 +229,9 @@ fn run_git_command(
                 timeout_secs: cfg.timeout_secs.max(5),
             });
         }
-        std::thread::sleep(Duration::from_millis(25));
+        let sleep_ms = BACKOFF_MS[poll_idx.min(BACKOFF_MS.len() - 1)];
+        poll_idx = poll_idx.saturating_add(1);
+        std::thread::sleep(Duration::from_millis(sleep_ms));
     };
 
     let stdout = out_handle.join().unwrap_or_default();
@@ -402,6 +424,13 @@ impl GitRepo {
         self.run(&["status", "-s"])
     }
 
+    /// Fetch `(current_branch, (ahead, behind), changed_files)` in a single
+    /// `git status --porcelain=v2 --branch` invocation (replaces 3 separate `git` spawns).
+    pub fn status_summary(&self) -> Result<GitStatusSummary, GitError> {
+        let out = self.run(&["status", "--porcelain=v2", "--branch"])?;
+        Ok(parse_porcelain_v2_branch(&out))
+    }
+
     pub fn diff_stat_head(&self) -> Result<String, GitError> {
         self.run(&["diff", "--stat", "HEAD"])
     }
@@ -473,8 +502,13 @@ impl GitRepo {
         if !staged.trim().is_empty() {
             let _ = self.run(&["commit", "-m", message, "--", rel_path])?;
         }
-        if self.remote_origin_url().is_some() {
-            self.run_network(&["push"])
+        if let Some(origin) = self.remote_origin_url() {
+            run_git_command(
+                Some(&self.dir),
+                &self.effective_cfg(),
+                &["push"],
+                Some(&origin),
+            )
         } else {
             Ok("已提交到本地仓库（未配置远端 origin）".to_string())
         }
@@ -731,6 +765,83 @@ impl GitRepo {
         bundle.grammar_points = grammar;
         Ok(msg)
     }
+}
+
+fn parse_porcelain_v2_branch(output: &str) -> GitStatusSummary {
+    let mut branch = String::new();
+    let mut ahead_behind = (0usize, 0usize);
+    let mut files = Vec::new();
+
+    for line in output.lines() {
+        if let Some(head) = line.strip_prefix("# branch.head ") {
+            let h = head.trim();
+            branch = if h == "(detached)" {
+                "HEAD".to_string()
+            } else {
+                h.to_string()
+            };
+        } else if let Some(ab) = line.strip_prefix("# branch.ab ") {
+            let mut parts = ab.split_whitespace();
+            let ahead = parts
+                .next()
+                .and_then(|s| s.strip_prefix('+'))
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            let behind = parts
+                .next()
+                .and_then(|s| s.strip_prefix('-'))
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            ahead_behind = (ahead, behind);
+        } else if line.starts_with("1 ") {
+            let mut it = line.splitn(9, ' ');
+            let _tag = it.next();
+            if let Some(xy) = it.next() {
+                if let Some(path) = it.nth(6) {
+                    files.push(GitFileStatus {
+                        code: xy.replace('.', " "),
+                        path: path.to_string(),
+                    });
+                }
+            }
+        } else if line.starts_with("2 ") {
+            let mut it = line.splitn(10, ' ');
+            let _tag = it.next();
+            if let Some(xy) = it.next() {
+                if let Some(path_pair) = it.nth(7) {
+                    let display = match path_pair.split_once('\t') {
+                        Some((new_p, orig_p)) => format!("{orig_p} -> {new_p}"),
+                        None => path_pair.to_string(),
+                    };
+                    files.push(GitFileStatus {
+                        code: xy.replace('.', " "),
+                        path: display,
+                    });
+                }
+            }
+        } else if line.starts_with("u ") {
+            let mut it = line.splitn(11, ' ');
+            let _tag = it.next();
+            if let Some(xy) = it.next() {
+                if let Some(path) = it.nth(8) {
+                    files.push(GitFileStatus {
+                        code: xy.to_string(),
+                        path: path.to_string(),
+                    });
+                }
+            }
+        } else if let Some(path) = line.strip_prefix("? ") {
+            files.push(GitFileStatus {
+                code: "??".to_string(),
+                path: path.to_string(),
+            });
+        }
+    }
+
+    if branch.is_empty() {
+        branch = "HEAD".to_string();
+    }
+    (branch, ahead_behind, files)
 }
 
 fn count_files_recursive(dir: &Path) -> usize {
