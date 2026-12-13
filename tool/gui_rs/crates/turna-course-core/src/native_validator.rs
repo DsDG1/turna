@@ -4,15 +4,20 @@
 //! (including guide pages, dialogue scenes, reviewPolicy, readingPassage, multiSelect,
 //! all 42 optional interaction field types, pedagogy evaluation, and audio asset lint).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use serde_json::{json, Value};
+use serde_json::{Map, Value};
 
 use crate::io::load_course;
-use crate::media_service::{is_internal_media_uri, resolve_course_asset_path};
-use crate::model::{CourseBundle, Lesson};
-use crate::pedagogy::{evaluate_lesson_pedagogy, is_valid_cefr_level};
+use crate::media_service::{is_internal_media_uri, CourseAssetResolver};
+use crate::model::{CourseBundle, Lesson, Section};
+use crate::pedagogy::{
+    build_vocab_role_map, evaluate_lesson_pedagogy_with_roles, is_valid_cefr_level, VocabRoleMap,
+};
 use crate::schema::{ALLOWED_TAGS, POS_TAGS};
 use crate::validator::{CourseValidator, Problem, ProblemLevel, ValidationResult};
 
@@ -62,6 +67,108 @@ impl NativeCourseValidator {
     ) -> Vec<Problem> {
         let mut problems = Vec::new();
         lint_bundle_impl(bundle, course_dir, &mut problems);
+        problems
+    }
+
+    pub fn validate_and_lint_bundle(
+        &self,
+        bundle: &CourseBundle,
+        course_dir: Option<&Path>,
+    ) -> ValidationResult {
+        let mut problems = Vec::new();
+        let (vocab_ids, expr_ids, grammar_ids) = validate_bundle_impl(bundle, &mut problems);
+        lint_bundle_impl_with_ids(
+            bundle,
+            course_dir,
+            &vocab_ids,
+            &expr_ids,
+            &grammar_ids,
+            &mut problems,
+        );
+        let error_count = problems
+            .iter()
+            .filter(|p| p.level == ProblemLevel::Error)
+            .count();
+        ValidationResult {
+            ok: error_count == 0,
+            error_count,
+            problems,
+        }
+    }
+
+    /// Run validation first, and ONLY run lint (reusing the already-built resource ID sets)
+    /// when validation succeeds with 0 errors.
+    pub fn validate_then_lint_if_ok(
+        &self,
+        bundle: &CourseBundle,
+        course_dir: Option<&Path>,
+    ) -> (ValidationResult, Vec<Problem>) {
+        let mut val_problems = Vec::new();
+        let (vocab_ids, expr_ids, grammar_ids) = validate_bundle_impl(bundle, &mut val_problems);
+        let error_count = val_problems
+            .iter()
+            .filter(|p| p.level == ProblemLevel::Error)
+            .count();
+        let val_res = ValidationResult {
+            ok: error_count == 0,
+            error_count,
+            problems: val_problems,
+        };
+        if !val_res.ok {
+            return (val_res, Vec::new());
+        }
+        let mut lint_problems = Vec::new();
+        lint_bundle_impl_with_ids(
+            bundle,
+            course_dir,
+            &vocab_ids,
+            &expr_ids,
+            &grammar_ids,
+            &mut lint_problems,
+        );
+        (val_res, lint_problems)
+    }
+
+    pub fn validate_single_section(
+        &self,
+        section: &Section,
+        vocab_ids: &HashSet<&str>,
+        expr_ids: &HashSet<&str>,
+        grammar_ids: &HashSet<&str>,
+        existing_section_ids: &HashSet<&str>,
+    ) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let sid = section.id.as_str();
+        let sec_path = format!("sections/{sid}.json");
+        if sid.trim().is_empty() {
+            err(&mut problems, "Section has empty id", &sec_path);
+        }
+        if let Some(prereqs) = &section.prerequisite_section_ids {
+            for pid in prereqs {
+                if pid.trim().is_empty()
+                    || pid.as_str() == sid
+                    || !existing_section_ids.contains(pid.as_str())
+                {
+                    err(
+                        &mut problems,
+                        format!("Section {sid} references invalid prerequisiteSectionId {pid}"),
+                        &sec_path,
+                    );
+                }
+            }
+        }
+        let mut unit_ids = HashSet::new();
+        let mut lesson_ids = HashSet::new();
+        validate_section_units(
+            section,
+            &sec_path,
+            vocab_ids,
+            expr_ids,
+            grammar_ids,
+            &mut unit_ids,
+            &mut lesson_ids,
+            &mut problems,
+        );
         problems
     }
 }
@@ -122,75 +229,245 @@ fn is_json_strict_int(v: &Value) -> bool {
     (v.is_i64() || v.is_u64()) && !v.is_boolean()
 }
 
-fn collect_word_ids_in_value(val: &Value, out: &mut BTreeSet<String>) {
-    match val {
-        Value::Object(map) => {
-            let is_anki_html =
-                map.get("runtimeType").and_then(Value::as_str) == Some("ankiHtmlCard");
-            if !is_anki_html {
-                if let Some(id) = map.get("wordId").and_then(Value::as_str) {
-                    if !id.is_empty() {
-                        out.insert(id.to_string());
-                    }
-                }
-            }
-            if let Some(wfm) = map.get("wordFormMap").and_then(Value::as_object) {
-                for target in wfm.values() {
-                    if let Some(id) = target.as_str() {
-                        if !id.is_empty() {
-                            out.insert(id.to_string());
+#[derive(Clone, Copy)]
+struct PrefixFmt<'a>(&'a str);
+
+impl fmt::Display for PrefixFmt<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.0.is_empty() {
+            f.write_str(self.0)?;
+            f.write_str(" / ")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StageId<'a> {
+    Borrowed(&'a str),
+    FlatOf(&'a str),
+}
+
+impl fmt::Display for StageId<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Borrowed(s) => f.write_str(s),
+            Self::FlatOf(lid) => write!(f, "{lid}-stage"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LessonStages<'a> {
+    None,
+    Stages(&'a [Value]),
+    FlatQuestions(&'a [Value]),
+}
+
+impl<'a> LessonStages<'a> {
+    #[inline]
+    fn has_stages(self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Stages(s) => !s.is_empty(),
+            Self::FlatQuestions(_) => true,
+        }
+    }
+
+    #[inline]
+    fn stage_count(self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Stages(s) => s.len(),
+            Self::FlatQuestions(_) => 1,
+        }
+    }
+
+    fn for_each_item(self, mut f: impl FnMut(&'a Value)) {
+        match self {
+            Self::None => {}
+            Self::Stages(stages) => {
+                for st in stages {
+                    if let Some(arr) = st.get("items").and_then(Value::as_array) {
+                        for item in arr {
+                            f(item);
                         }
                     }
                 }
             }
-            for key in ["linkedWordIds", "targetWordIds"] {
-                if let Some(arr) = map.get(key).and_then(Value::as_array) {
-                    for v in arr.iter().filter_map(Value::as_str) {
-                        if !v.is_empty() {
-                            out.insert(v.to_string());
-                        }
-                    }
+            Self::FlatQuestions(items) => {
+                for item in items {
+                    f(item);
                 }
-            }
-            for child in map.values() {
-                collect_word_ids_in_value(child, out);
             }
         }
+    }
+}
+
+struct FoldedTurkishChars<'a> {
+    chars: std::str::Chars<'a>,
+    pending: Option<std::char::ToLowercase>,
+}
+
+impl<'a> FoldedTurkishChars<'a> {
+    #[inline]
+    fn new(s: &'a str) -> Self {
+        Self {
+            chars: s.chars(),
+            pending: None,
+        }
+    }
+}
+
+impl Iterator for FoldedTurkishChars<'_> {
+    type Item = char;
+
+    #[inline]
+    fn next(&mut self) -> Option<char> {
+        loop {
+            if let Some(ref mut pending) = self.pending {
+                if let Some(ch) = pending.next() {
+                    return Some(ch);
+                }
+                self.pending = None;
+            }
+            let ch = self.chars.next()?;
+            let code = ch as u32;
+            if (0x0300..=0x036F).contains(&code) {
+                continue;
+            }
+            match code {
+                0x0130 | 0x0049 | 0x0131 => return Some('i'),
+                0x00C2 | 0x00E2 => return Some('a'),
+                0x00CE | 0x00EE => return Some('i'),
+                0x00DB | 0x00FB => return Some('u'),
+                _ => {
+                    let mut lc = ch.to_lowercase();
+                    if let Some(first) = lc.next() {
+                        self.pending = Some(lc);
+                        return Some(first);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn folded_turkish_eq(a: &str, b: &str) -> bool {
+    FoldedTurkishChars::new(a.trim()).eq(FoldedTurkishChars::new(b.trim()))
+}
+
+fn has_duplicate_folded_options(opts: &[Value]) -> bool {
+    if opts.len() <= 8 {
+        for (i, a_val) in opts.iter().enumerate() {
+            let a = a_val.as_str().unwrap_or("");
+            for b_val in &opts[i + 1..] {
+                let b = b_val.as_str().unwrap_or("");
+                if folded_turkish_eq(a, b) {
+                    return true;
+                }
+            }
+        }
+        false
+    } else {
+        let mut uniq: HashSet<String> = HashSet::with_capacity(opts.len());
+        for v in opts {
+            let s = v.as_str().unwrap_or("");
+            if !uniq.insert(crate::grading::fold_turkish(s.trim())) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn check_missing_word_ids_in_map<'a>(
+    map: &'a Map<String, Value>,
+    vocab_ids: &HashSet<&str>,
+    missing: &mut Option<BTreeSet<&'a str>>,
+) {
+    let is_anki_html = map.get("runtimeType").and_then(Value::as_str) == Some("ankiHtmlCard");
+    if !is_anki_html {
+        if let Some(id) = map.get("wordId").and_then(Value::as_str) {
+            if !id.is_empty() && !vocab_ids.contains(id) {
+                missing.get_or_insert_with(BTreeSet::new).insert(id);
+            }
+        }
+    }
+    if let Some(wfm) = map.get("wordFormMap").and_then(Value::as_object) {
+        for target in wfm.values() {
+            if let Some(id) = target.as_str() {
+                if !id.is_empty() && !vocab_ids.contains(id) {
+                    missing.get_or_insert_with(BTreeSet::new).insert(id);
+                }
+            }
+        }
+    }
+    for key in ["linkedWordIds", "targetWordIds"] {
+        if let Some(arr) = map.get(key).and_then(Value::as_array) {
+            for v in arr.iter().filter_map(Value::as_str) {
+                if !v.is_empty() && !vocab_ids.contains(v) {
+                    missing.get_or_insert_with(BTreeSet::new).insert(v);
+                }
+            }
+        }
+    }
+    for child in map.values() {
+        check_missing_word_ids_in_value(child, vocab_ids, missing);
+    }
+}
+
+fn check_missing_word_ids_in_value<'a>(
+    val: &'a Value,
+    vocab_ids: &HashSet<&str>,
+    missing: &mut Option<BTreeSet<&'a str>>,
+) {
+    match val {
+        Value::Object(map) => check_missing_word_ids_in_map(map, vocab_ids, missing),
         Value::Array(arr) => {
             for child in arr {
-                collect_word_ids_in_value(child, out);
+                check_missing_word_ids_in_value(child, vocab_ids, missing);
             }
         }
         _ => {}
     }
 }
 
-fn collect_audio_assets_in_value(val: &Value, out: &mut BTreeSet<String>) {
-    match val {
-        Value::Object(map) => {
-            if let Some(s) = map.get("audioAsset").and_then(Value::as_str) {
-                let t = s.trim();
-                if !t.is_empty() {
-                    out.insert(t.to_string());
+fn check_missing_grammar_ids_in_map<'a>(
+    map: &'a Map<String, Value>,
+    grammar_ids: &HashSet<&str>,
+    missing: &mut Option<BTreeSet<&'a str>>,
+) {
+    if let Some(id) = map.get("grammarPointId").and_then(Value::as_str) {
+        if !id.is_empty() && !grammar_ids.contains(id) {
+            missing.get_or_insert_with(BTreeSet::new).insert(id);
+        }
+    }
+    for key in ["linkedGrammarPointIds", "targetGrammarPointIds"] {
+        if let Some(arr) = map.get(key).and_then(Value::as_array) {
+            for v in arr.iter().filter_map(Value::as_str) {
+                if !v.is_empty() && !grammar_ids.contains(v) {
+                    missing.get_or_insert_with(BTreeSet::new).insert(v);
                 }
-            }
-            for key in ["audioAssets", "frontAudioAssets", "backAudioAssets"] {
-                if let Some(arr) = map.get(key).and_then(Value::as_array) {
-                    for v in arr.iter().filter_map(Value::as_str) {
-                        let t = v.trim();
-                        if !t.is_empty() {
-                            out.insert(t.to_string());
-                        }
-                    }
-                }
-            }
-            for child in map.values() {
-                collect_audio_assets_in_value(child, out);
             }
         }
+    }
+    for child in map.values() {
+        check_missing_grammar_ids_in_value(child, grammar_ids, missing);
+    }
+}
+
+fn check_missing_grammar_ids_in_value<'a>(
+    val: &'a Value,
+    grammar_ids: &HashSet<&str>,
+    missing: &mut Option<BTreeSet<&'a str>>,
+) {
+    match val {
+        Value::Object(map) => check_missing_grammar_ids_in_map(map, grammar_ids, missing),
         Value::Array(arr) => {
             for child in arr {
-                collect_audio_assets_in_value(child, out);
+                check_missing_grammar_ids_in_value(child, grammar_ids, missing);
             }
         }
         _ => {}
@@ -211,9 +488,169 @@ fn is_listening_lesson(lesson: &Lesson) -> bool {
 // VALIDATE (100% parity with tool/course_cli.py:_validate_course)
 // =========================================================================
 
-fn validate_bundle_impl(bundle: &CourseBundle, problems: &mut Vec<Problem>) {
+#[allow(clippy::too_many_arguments)]
+fn validate_section_units<'a>(
+    sec: &'a Section,
+    sec_path: &str,
+    vocab_ids: &HashSet<&str>,
+    expr_ids: &HashSet<&str>,
+    grammar_ids: &HashSet<&str>,
+    unit_ids: &mut HashSet<&'a str>,
+    lesson_ids: &mut HashSet<&'a str>,
+    problems: &mut Vec<Problem>,
+) {
+    let sid = sec.id.as_str();
+    if sec.units.len() > MAX_UNITS_PER_SECTION {
+        err(
+            problems,
+            format!(
+                "Section {sid} has {} units (max {MAX_UNITS_PER_SECTION}).",
+                sec.units.len()
+            ),
+            format!("section:{sid}"),
+        );
+    }
+
+    for unit in &sec.units {
+        let uid = unit.id.as_str();
+        if uid.trim().is_empty() {
+            err(
+                problems,
+                format!("Unit in section {sid} has empty id"),
+                sec_path,
+            );
+        } else if !unit_ids.insert(uid) {
+            err(problems, format!("Duplicate unit id: {uid}"), sec_path);
+        }
+
+        if unit.lessons.len() > MAX_LESSONS_PER_UNIT {
+            err(
+                problems,
+                format!(
+                    "Unit {uid} has {} lessons (max {MAX_LESSONS_PER_UNIT}).",
+                    unit.lessons.len()
+                ),
+                format!("section:{sid}/unit:{uid}"),
+            );
+        }
+
+        for lesson in &unit.lessons {
+            let lid = lesson.id.as_str();
+            if lid.trim().is_empty() {
+                err(
+                    problems,
+                    format!("Lesson in unit {uid} has empty id"),
+                    sec_path,
+                );
+            } else if !lesson_ids.insert(lid) {
+                err(problems, format!("Duplicate lesson id: {lid}"), sec_path);
+            }
+            validate_lesson(
+                lesson,
+                sec_path,
+                vocab_ids,
+                expr_ids,
+                grammar_ids,
+                problems,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_section_prechecked(
+    sec: &Section,
+    index_shell_id: Option<&str>,
+    sec_is_dup: bool,
+    dup_units: &[usize],
+    dup_lessons: &[(usize, usize)],
+    vocab_ids: &HashSet<&str>,
+    expr_ids: &HashSet<&str>,
+    grammar_ids: &HashSet<&str>,
+    problems: &mut Vec<Problem>,
+) {
+    let sid = sec.id.as_str();
+    let sec_path = format!("sections/{sid}.json");
+    if sid.trim().is_empty() {
+        err(problems, "Section has empty id", &sec_path);
+    } else if sec_is_dup {
+        err(problems, format!("Duplicate section id: {sid}"), &sec_path);
+    }
+
+    if let Some(shell_id) = index_shell_id {
+        if shell_id != sid {
+            err(
+                problems,
+                format!("Section file id mismatch: index says {shell_id}, file says {sid}"),
+                &sec_path,
+            );
+        }
+    }
+
+    if sec.units.len() > MAX_UNITS_PER_SECTION {
+        err(
+            problems,
+            format!(
+                "Section {sid} has {} units (max {MAX_UNITS_PER_SECTION}).",
+                sec.units.len()
+            ),
+            format!("section:{sid}"),
+        );
+    }
+
+    for (u_idx, unit) in sec.units.iter().enumerate() {
+        let uid = unit.id.as_str();
+        if uid.trim().is_empty() {
+            err(
+                problems,
+                format!("Unit in section {sid} has empty id"),
+                &sec_path,
+            );
+        } else if !dup_units.is_empty() && dup_units.binary_search(&u_idx).is_ok() {
+            err(problems, format!("Duplicate unit id: {uid}"), &sec_path);
+        }
+
+        if unit.lessons.len() > MAX_LESSONS_PER_UNIT {
+            err(
+                problems,
+                format!(
+                    "Unit {uid} has {} lessons (max {MAX_LESSONS_PER_UNIT}).",
+                    unit.lessons.len()
+                ),
+                format!("section:{sid}/unit:{uid}"),
+            );
+        }
+
+        for (l_idx, lesson) in unit.lessons.iter().enumerate() {
+            let lid = lesson.id.as_str();
+            if lid.trim().is_empty() {
+                err(
+                    problems,
+                    format!("Lesson in unit {uid} has empty id"),
+                    &sec_path,
+                );
+            } else if !dup_lessons.is_empty() && dup_lessons.binary_search(&(u_idx, l_idx)).is_ok()
+            {
+                err(problems, format!("Duplicate lesson id: {lid}"), &sec_path);
+            }
+            validate_lesson(
+                lesson,
+                &sec_path,
+                vocab_ids,
+                expr_ids,
+                grammar_ids,
+                problems,
+            );
+        }
+    }
+}
+
+fn validate_bundle_impl<'a>(
+    bundle: &'a CourseBundle,
+    problems: &mut Vec<Problem>,
+) -> (HashSet<&'a str>, HashSet<&'a str>, HashSet<&'a str>) {
     // 1. Resource ID uniqueness
-    let mut vocab_ids = HashSet::new();
+    let mut vocab_ids = HashSet::with_capacity(bundle.vocab.len());
     for v in &bundle.vocab {
         if v.id.trim().is_empty() {
             err(problems, "vocab entry has empty id", "vocab.json");
@@ -222,7 +659,7 @@ fn validate_bundle_impl(bundle: &CourseBundle, problems: &mut Vec<Problem>) {
         }
     }
 
-    let mut expr_ids = HashSet::new();
+    let mut expr_ids = HashSet::with_capacity(bundle.expressions.len());
     for e in &bundle.expressions {
         if e.id.trim().is_empty() {
             err(problems, "expressions entry has empty id", "expressions.json");
@@ -235,7 +672,7 @@ fn validate_bundle_impl(bundle: &CourseBundle, problems: &mut Vec<Problem>) {
         }
     }
 
-    let mut grammar_ids = HashSet::new();
+    let mut grammar_ids = HashSet::with_capacity(bundle.grammar_points.len());
     for g in &bundle.grammar_points {
         if g.id.trim().is_empty() {
             err(
@@ -276,86 +713,148 @@ fn validate_bundle_impl(bundle: &CourseBundle, problems: &mut Vec<Problem>) {
             "index.json",
         );
     }
-    let mut section_ids = HashSet::new();
-    let mut unit_ids = HashSet::new();
-    let mut lesson_ids = HashSet::new();
 
-    for (idx_pos, sec) in bundle.sections.iter().enumerate() {
-        let sid = sec.id.as_str();
-        let sec_path = format!("sections/{sid}.json");
-        if sid.trim().is_empty() {
-            err(problems, "Section has empty id", &sec_path);
-        } else if !section_ids.insert(sid) {
-            err(problems, format!("Duplicate section id: {sid}"), &sec_path);
-        }
+    let sec_count = bundle.sections.len();
+    let mut lesson_ids: HashSet<&'a str> = HashSet::new();
 
-        if let Some(shell) = bundle.index.sections.get(idx_pos) {
-            if shell.id != sid {
-                err(
-                    problems,
-                    format!(
-                        "Section file id mismatch: index says {}, file says {sid}",
-                        shell.id
-                    ),
-                    &sec_path,
-                );
-            }
-        }
-
-        if sec.units.len() > MAX_UNITS_PER_SECTION {
-            err(
-                problems,
-                format!(
-                    "Section {sid} has {} units (max {MAX_UNITS_PER_SECTION}).",
-                    sec.units.len()
-                ),
-                format!("section:{sid}"),
-            );
-        }
-
-        for unit in &sec.units {
-            let uid = unit.id.as_str();
-            if uid.trim().is_empty() {
-                err(
-                    problems,
-                    format!("Unit in section {sid} has empty id"),
-                    &sec_path,
-                );
-            } else if !unit_ids.insert(uid) {
-                err(problems, format!("Duplicate unit id: {uid}"), &sec_path);
+    if sec_count < 2 {
+        let mut section_ids = HashSet::with_capacity(sec_count);
+        let mut unit_ids = HashSet::new();
+        for (idx_pos, sec) in bundle.sections.iter().enumerate() {
+            let sid = sec.id.as_str();
+            let sec_path = format!("sections/{sid}.json");
+            if sid.trim().is_empty() {
+                err(problems, "Section has empty id", &sec_path);
+            } else if !section_ids.insert(sid) {
+                err(problems, format!("Duplicate section id: {sid}"), &sec_path);
             }
 
-            if unit.lessons.len() > MAX_LESSONS_PER_UNIT {
-                err(
-                    problems,
-                    format!(
-                        "Unit {uid} has {} lessons (max {MAX_LESSONS_PER_UNIT}).",
-                        unit.lessons.len()
-                    ),
-                    format!("section:{sid}/unit:{uid}"),
-                );
-            }
-
-            for lesson in &unit.lessons {
-                let lid = lesson.id.as_str();
-                if lid.trim().is_empty() {
+            if let Some(shell) = bundle.index.sections.get(idx_pos) {
+                if shell.id != sid {
                     err(
                         problems,
-                        format!("Lesson in unit {uid} has empty id"),
+                        format!(
+                            "Section file id mismatch: index says {}, file says {sid}",
+                            shell.id
+                        ),
                         &sec_path,
                     );
-                } else if !lesson_ids.insert(lid) {
-                    err(problems, format!("Duplicate lesson id: {lid}"), &sec_path);
                 }
-                validate_lesson(
-                    lesson,
-                    &sec_path,
-                    &vocab_ids,
-                    &expr_ids,
-                    &grammar_ids,
-                    problems,
-                );
             }
+
+            validate_section_units(
+                sec,
+                &sec_path,
+                &vocab_ids,
+                &expr_ids,
+                &grammar_ids,
+                &mut unit_ids,
+                &mut lesson_ids,
+                problems,
+            );
+        }
+    } else {
+        let mut section_ids = HashSet::with_capacity(sec_count);
+        let mut unit_ids: HashSet<&'a str> = HashSet::new();
+        let mut sec_is_dup = vec![false; sec_count];
+        let mut dup_units_by_sec: Vec<Vec<usize>> = (0..sec_count).map(|_| Vec::new()).collect();
+        let mut dup_lessons_by_sec: Vec<Vec<(usize, usize)>> =
+            (0..sec_count).map(|_| Vec::new()).collect();
+
+        for (idx_pos, sec) in bundle.sections.iter().enumerate() {
+            let sid = sec.id.as_str();
+            if !sid.trim().is_empty() && !section_ids.insert(sid) {
+                sec_is_dup[idx_pos] = true;
+            }
+            for (u_idx, unit) in sec.units.iter().enumerate() {
+                let uid = unit.id.as_str();
+                if !uid.trim().is_empty() && !unit_ids.insert(uid) {
+                    dup_units_by_sec[idx_pos].push(u_idx);
+                }
+                for (l_idx, lesson) in unit.lessons.iter().enumerate() {
+                    let lid = lesson.id.as_str();
+                    if !lid.trim().is_empty() && !lesson_ids.insert(lid) {
+                        dup_lessons_by_sec[idx_pos].push((u_idx, l_idx));
+                    }
+                }
+            }
+        }
+
+        let sections = bundle.sections.as_slice();
+        let index_sections = bundle.index.sections.as_slice();
+        let vocab_ids_ref = &vocab_ids;
+        let expr_ids_ref = &expr_ids;
+        let grammar_ids_ref = &grammar_ids;
+        let sec_is_dup_ref = sec_is_dup.as_slice();
+        let dup_units_ref = dup_units_by_sec.as_slice();
+        let dup_lessons_ref = dup_lessons_by_sec.as_slice();
+        let next_idx = AtomicUsize::new(0);
+        let next_idx_ref = &next_idx;
+
+        let slots = std::thread::scope(|scope| {
+            let worker_count = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(2, 8)
+                .min(sec_count);
+
+            let mut handles = Vec::with_capacity(worker_count - 1);
+            for _ in 0..(worker_count - 1) {
+                handles.push(scope.spawn(move || {
+                    let mut local_results = Vec::new();
+                    loop {
+                        let i = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+                        if i >= sec_count {
+                            break;
+                        }
+                        let mut local_problems = Vec::new();
+                        validate_section_prechecked(
+                            &sections[i],
+                            index_sections.get(i).map(|sh| sh.id.as_str()),
+                            sec_is_dup_ref[i],
+                            &dup_units_ref[i],
+                            &dup_lessons_ref[i],
+                            vocab_ids_ref,
+                            expr_ids_ref,
+                            grammar_ids_ref,
+                            &mut local_problems,
+                        );
+                        local_results.push((i, local_problems));
+                    }
+                    local_results
+                }));
+            }
+
+            let mut slots: Vec<Option<Vec<Problem>>> = (0..sec_count).map(|_| None).collect();
+            loop {
+                let i = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+                if i >= sec_count {
+                    break;
+                }
+                let mut local_problems = Vec::new();
+                validate_section_prechecked(
+                    &sections[i],
+                    index_sections.get(i).map(|sh| sh.id.as_str()),
+                    sec_is_dup_ref[i],
+                    &dup_units_ref[i],
+                    &dup_lessons_ref[i],
+                    vocab_ids_ref,
+                    expr_ids_ref,
+                    grammar_ids_ref,
+                    &mut local_problems,
+                );
+                slots[i] = Some(local_problems);
+            }
+            for h in handles {
+                for (i, sec_problems) in h.join().expect("section validator panicked") {
+                    slots[i] = Some(sec_problems);
+                }
+            }
+            slots
+        });
+
+        for slot in slots {
+            problems.extend(slot.expect("every section index validated"));
         }
     }
 
@@ -413,6 +912,8 @@ fn validate_bundle_impl(bundle: &CourseBundle, problems: &mut Vec<Problem>) {
             }
         }
     }
+
+    (vocab_ids, expr_ids, grammar_ids)
 }
 
 fn validate_lesson(
@@ -431,7 +932,7 @@ fn validate_lesson(
     let template = lesson.template.as_deref().unwrap_or("legacy");
 
     // normalize_flat_lesson parity (`course_cli.py:184-213`):
-    // reject declaring both `stages` and `questions`; normalize flat `questions` into a stage.
+    // reject declaring both `stages` and `questions`; validate flat `questions` directly without cloning.
     let has_raw_stages = lesson.content.contains_key("stages");
     let has_raw_questions = lesson.content.contains_key("questions");
     if has_raw_stages && has_raw_questions {
@@ -442,13 +943,11 @@ fn validate_lesson(
         );
         return;
     }
-    let normalized_stages_owned: Option<Vec<Value>> = if !has_raw_stages && has_raw_questions {
-        match lesson.content.get("questions") {
-            Some(Value::Array(items)) => Some(vec![json!({
-                "id": format!("{lid}-stage"),
-                "name": lesson.name,
-                "items": items
-            })]),
+
+    let content = &lesson.content;
+    let stages_view: LessonStages<'_> = if !has_raw_stages && has_raw_questions {
+        match content.get("questions") {
+            Some(Value::Array(items)) => LessonStages::FlatQuestions(items.as_slice()),
             _ => {
                 err(
                     problems,
@@ -459,13 +958,12 @@ fn validate_lesson(
             }
         }
     } else {
-        None
+        match content.get("stages").and_then(Value::as_array) {
+            Some(st) => LessonStages::Stages(st.as_slice()),
+            None => LessonStages::None,
+        }
     };
 
-    let content = &lesson.content;
-    let stages_slice: Option<&[Value]> = normalized_stages_owned
-        .as_deref()
-        .or_else(|| content.get("stages").and_then(Value::as_array).map(Vec::as_slice));
     let sub_lessons = content.get("subLessons").and_then(Value::as_array);
     let listening_phases = content.get("listeningPhases").and_then(Value::as_array);
     let pages = content.get("pages").and_then(Value::as_array);
@@ -473,7 +971,7 @@ fn validate_lesson(
         .get("readingPassage")
         .or_else(|| content.get("passage"));
 
-    let has_stages = stages_slice.is_some_and(|a| !a.is_empty());
+    let has_stages = stages_view.has_stages();
     let has_sub_lessons = sub_lessons.is_some_and(|a| !a.is_empty());
     let has_listening = listening_phases.is_some_and(|a| !a.is_empty());
     let has_pages = pages.is_some_and(|a| !a.is_empty());
@@ -553,12 +1051,12 @@ fn validate_lesson(
                 );
                 return;
             }
-            if stages_slice.is_some_and(|s| s.len() > 1) {
+            let sc = stages_view.stage_count();
+            if sc > 1 {
                 err(
                     problems,
                     format!(
-                        "Lesson {lid} uses template mastery and should have a single stage, but has {}",
-                        stages_slice.unwrap().len()
+                        "Lesson {lid} uses template mastery and should have a single stage, but has {sc}"
                     ),
                     sec_path,
                 );
@@ -575,12 +1073,12 @@ fn validate_lesson(
         _ => {}
     }
 
-    // readingPassage validation (`course_cli.py:633-655`)
+    // readingPassage validation (`course_cli.py:633-655`) — zero-alloc on valid passages
     if let Some(rp) = reading_passage.and_then(Value::as_object) {
-        let mut rp_words = BTreeSet::new();
-        collect_word_ids_in_value(&Value::Object(rp.clone()), &mut rp_words);
-        for wid in rp_words {
-            if !vocab_ids.contains(wid.as_str()) {
+        let mut missing_rp_words = None;
+        check_missing_word_ids_in_map(rp, vocab_ids, &mut missing_rp_words);
+        if let Some(missing) = missing_rp_words {
+            for wid in missing {
                 err(
                     problems,
                     format!("Lesson {lid} readingPassage references missing wordId {wid}"),
@@ -606,8 +1104,26 @@ fn validate_lesson(
         }
     }
 
-    if let Some(st) = stages_slice.filter(|a| !a.is_empty()) {
-        validate_stages(lid, sec_path, st, vocab_ids, expr_ids, problems, "");
+    match stages_view {
+        LessonStages::None => {}
+        LessonStages::Stages(st) if !st.is_empty() => {
+            validate_stages(lid, sec_path, st, vocab_ids, expr_ids, problems, "");
+        }
+        LessonStages::Stages(_) => {}
+        LessonStages::FlatQuestions(items) => {
+            let stage_id = StageId::FlatOf(lid);
+            if items.is_empty() {
+                err(
+                    problems,
+                    format!("Stage {stage_id} in lesson {lid} has no items"),
+                    sec_path,
+                );
+            } else {
+                validate_items_in_container(
+                    lid, stage_id, sec_path, items, vocab_ids, expr_ids, problems, "",
+                );
+            }
+        }
     }
     if let Some(raw_pages) = content.get("pages") {
         if has_pages || template == "guide" {
@@ -621,10 +1137,14 @@ fn validate_lesson(
         validate_listening_phases(lid, sec_path, phs, vocab_ids, expr_ids, problems);
     }
 
-    // Grammar point links across lesson
-    let refs = lesson.collect_resource_refs();
-    for gid in refs.grammar_points {
-        if !grammar_ids.contains(gid.as_str()) {
+    // Grammar point links across lesson — zero-alloc borrowed visitor over content & extra
+    let mut missing_grammars = None;
+    check_missing_grammar_ids_in_map(&lesson.content, grammar_ids, &mut missing_grammars);
+    for val in lesson.extra.values() {
+        check_missing_grammar_ids_in_value(val, grammar_ids, &mut missing_grammars);
+    }
+    if let Some(missing) = missing_grammars {
+        for gid in missing {
             err(
                 problems,
                 format!("Lesson {lid} references missing grammarPointId {gid}"),
@@ -634,11 +1154,11 @@ fn validate_lesson(
     }
 
     if template == "dialogue" {
-        validate_dialogue_scene(lesson, stages_slice.unwrap_or(&[]), sec_path, problems);
+        validate_dialogue_scene(lesson, stages_view, sec_path, problems);
     }
     if let Some(policy) = content.get("reviewPolicy") {
         if !policy.is_null() {
-            validate_review_policy(lesson, stages_slice.unwrap_or(&[]), policy, sec_path, problems);
+            validate_review_policy(lesson, stages_view, policy, sec_path, problems);
         }
     }
 }
@@ -1036,9 +1556,9 @@ fn validate_guide_pages(
     }
 }
 
-fn validate_dialogue_scene(
-    lesson: &Lesson,
-    stages: &[Value],
+fn validate_dialogue_scene<'a>(
+    lesson: &'a Lesson,
+    stages: LessonStages<'a>,
     sec_path: &str,
     problems: &mut Vec<Problem>,
 ) {
@@ -1093,12 +1613,8 @@ fn validate_dialogue_scene(
         );
     }
 
-    let mut interactions: Vec<&Value> = Vec::new();
-    for st in stages {
-        if let Some(arr) = st.get("items").and_then(Value::as_array) {
-            interactions.extend(arr.iter());
-        }
-    }
+    let mut interactions: Vec<&'a Value> = Vec::new();
+    stages.for_each_item(|item| interactions.push(item));
     let mut interaction_by_id: HashMap<&str, &Value> = HashMap::new();
     for item in &interactions {
         let iid = item.get("id").and_then(Value::as_str).unwrap_or("");
@@ -1116,6 +1632,7 @@ fn validate_dialogue_scene(
 
     let mut turn_ids = HashSet::new();
     let mut referenced_ids: Vec<&str> = Vec::new();
+    let mut referenced_ids_set: HashSet<&str> = HashSet::new();
     let mut learner_turns = 0usize;
 
     for turn in turns {
@@ -1167,7 +1684,7 @@ fn validate_dialogue_scene(
 
         learner_turns += 1;
         let iid = inter_val.and_then(Value::as_str).unwrap_or("");
-        if referenced_ids.contains(&iid) {
+        if !referenced_ids_set.insert(iid) {
             err(
                 problems,
                 format!("Dialogue interaction {iid} is referenced by multiple turns"),
@@ -1203,7 +1720,7 @@ fn validate_dialogue_scene(
     }
     for item in &interactions {
         let iid = item.get("id").and_then(Value::as_str).unwrap_or("");
-        if !iid.is_empty() && !referenced_ids.contains(&iid) {
+        if !iid.is_empty() && !referenced_ids_set.contains(iid) {
             err(
                 problems,
                 format!("Dialogue interaction {iid} is not referenced by a turn"),
@@ -1224,10 +1741,10 @@ fn validate_dialogue_scene(
     }
 }
 
-fn validate_review_policy(
-    lesson: &Lesson,
-    stages: &[Value],
-    policy_val: &Value,
+fn validate_review_policy<'a>(
+    lesson: &'a Lesson,
+    stages: LessonStages<'a>,
+    policy_val: &'a Value,
     sec_path: &str,
     problems: &mut Vec<Problem>,
 ) {
@@ -1269,11 +1786,8 @@ fn validate_review_policy(
         );
     }
 
-    let pool: Vec<&Value> = stages
-        .iter()
-        .filter_map(|st| st.get("items").and_then(Value::as_array))
-        .flatten()
-        .collect();
+    let mut pool_len = 0usize;
+    stages.for_each_item(|_| pool_len += 1);
 
     let min_items = policy
         .get("minItems")
@@ -1293,17 +1807,14 @@ fn validate_review_policy(
             sec_path,
         );
     }
-    if max_items > pool.len() as i64 {
+    if max_items > pool_len as i64 {
         err(
             problems,
-            format!(
-                "Review lesson {lid} maxItems {max_items} exceeds pool size {}",
-                pool.len()
-            ),
+            format!("Review lesson {lid} maxItems {max_items} exceeds pool size {pool_len}"),
             sec_path,
         );
     }
-    for item in &pool {
+    stages.for_each_item(|item| {
         let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
         if !REVIEW_POOL_TYPES.contains(&rt) {
             let iid = item.get("id").and_then(Value::as_str).unwrap_or("");
@@ -1315,7 +1826,7 @@ fn validate_review_policy(
                 sec_path,
             );
         }
-    }
+    });
 
     if let Some(weights_val) = policy.get("typeWeights") {
         let Some(weights) = weights_val.as_object() else {
@@ -1400,24 +1911,20 @@ fn validate_stages(
     problems: &mut Vec<Problem>,
     context_prefix: &str,
 ) {
-    let prefix = if context_prefix.is_empty() {
-        String::new()
-    } else {
-        format!("{context_prefix} / ")
-    };
+    let pfx = PrefixFmt(context_prefix);
     let mut stage_ids = HashSet::new();
     for stage in stages {
         let sid = stage.get("id").and_then(Value::as_str).unwrap_or("");
         if sid.is_empty() {
             err(
                 problems,
-                format!("{prefix}Stage in lesson {lesson_id} has empty id"),
+                format!("{pfx}Stage in lesson {lesson_id} has empty id"),
                 sec_path,
             );
         } else if !stage_ids.insert(sid) {
             err(
                 problems,
-                format!("{prefix}Duplicate stage id {sid} in lesson {lesson_id}"),
+                format!("{pfx}Duplicate stage id {sid} in lesson {lesson_id}"),
                 sec_path,
             );
         }
@@ -1425,13 +1932,20 @@ fn validate_stages(
         let Some(items) = items.filter(|a| !a.is_empty()) else {
             err(
                 problems,
-                format!("{prefix}Stage {sid} in lesson {lesson_id} has no items"),
+                format!("{pfx}Stage {sid} in lesson {lesson_id} has no items"),
                 sec_path,
             );
             continue;
         };
         validate_items_in_container(
-            lesson_id, sid, sec_path, items, vocab_ids, expr_ids, problems, &prefix,
+            lesson_id,
+            StageId::Borrowed(sid),
+            sec_path,
+            items,
+            vocab_ids,
+            expr_ids,
+            problems,
+            context_prefix,
         );
     }
 }
@@ -1475,7 +1989,14 @@ fn validate_listening_phases(
         }
         if let Some(arr) = items {
             validate_items_in_container(
-                lesson_id, pid, sec_path, arr, vocab_ids, expr_ids, problems, "",
+                lesson_id,
+                StageId::Borrowed(pid),
+                sec_path,
+                arr,
+                vocab_ids,
+                expr_ids,
+                problems,
+                "",
             );
         }
     }
@@ -1484,17 +2005,18 @@ fn validate_listening_phases(
 #[allow(clippy::too_many_arguments)]
 fn validate_items_in_container(
     lesson_id: &str,
-    container_id: &str,
+    container_id: StageId<'_>,
     sec_path: &str,
     items: &[Value],
     vocab_ids: &HashSet<&str>,
     expr_ids: &HashSet<&str>,
     problems: &mut Vec<Problem>,
-    prefix: &str,
+    context_prefix: &str,
 ) {
-    let mut item_ids = HashSet::new();
+    let pfx = PrefixFmt(context_prefix);
+    let mut item_ids = HashSet::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
-        validate_interaction(lesson_id, container_id, sec_path, item, problems, prefix);
+        validate_interaction(lesson_id, container_id, sec_path, item, problems, pfx);
         let Some(obj) = item.as_object() else {
             continue;
         };
@@ -1503,7 +2025,7 @@ fn validate_items_in_container(
             err(
                 problems,
                 format!(
-                    "{prefix}Item #{i} in stage {container_id} (lesson {lesson_id}) has empty id"
+                    "{pfx}Item #{i} in stage {container_id} (lesson {lesson_id}) has empty id"
                 ),
                 sec_path,
             );
@@ -1511,7 +2033,7 @@ fn validate_items_in_container(
             err(
                 problems,
                 format!(
-                    "{prefix}Duplicate item id {item_id} in stage {container_id} (lesson {lesson_id})"
+                    "{pfx}Duplicate item id {item_id} in stage {container_id} (lesson {lesson_id})"
                 ),
                 sec_path,
             );
@@ -1523,7 +2045,7 @@ fn validate_items_in_container(
                     err(
                         problems,
                         format!(
-                            "{prefix}ShowWord {item_id} in stage {container_id} (lesson {lesson_id}) references missing wordId {wid}"
+                            "{pfx}ShowWord {item_id} in stage {container_id} (lesson {lesson_id}) references missing wordId {wid}"
                         ),
                         sec_path,
                     );
@@ -1534,7 +2056,7 @@ fn validate_items_in_container(
                     err(
                         problems,
                         format!(
-                            "{prefix}ShowWord {item_id} in stage {container_id} (lesson {lesson_id}) references missing expressionId {eid}"
+                            "{pfx}ShowWord {item_id} in stage {container_id} (lesson {lesson_id}) references missing expressionId {eid}"
                         ),
                         sec_path,
                     );
@@ -1631,16 +2153,16 @@ fn required_fields(rt: &str) -> Option<&'static [(&'static str, ValKind, bool)]>
 
 fn validate_interaction(
     lesson_id: &str,
-    stage_id: &str,
+    stage_id: StageId<'_>,
     sec_path: &str,
     item: &Value,
     problems: &mut Vec<Problem>,
-    prefix: &str,
+    pfx: PrefixFmt<'_>,
 ) {
     let Some(obj) = item.as_object() else {
         err(
             problems,
-            format!("{prefix}Item in stage {stage_id} (lesson {lesson_id}) must be an object"),
+            format!("{pfx}Item in stage {stage_id} (lesson {lesson_id}) must be an object"),
             sec_path,
         );
         return;
@@ -1650,33 +2172,31 @@ fn validate_interaction(
         .get("id")
         .and_then(Value::as_str)
         .unwrap_or("<missing id>");
-    let loc = format!(
-        "{prefix}{} {item_id} in stage {stage_id} (lesson {lesson_id})",
-        if rt.is_empty() { "Interaction" } else { rt }
-    );
+    let rt_label = if rt.is_empty() { "Interaction" } else { rt };
+    let loc = || format!("{pfx}{rt_label} {item_id} in stage {stage_id} (lesson {lesson_id})");
 
     let Some(reqs) = required_fields(rt) else {
         err(
             problems,
-            format!("{loc} has Unknown runtimeType {rt:?}"),
+            format!("{} has Unknown runtimeType {rt:?}", loc()),
             sec_path,
         );
         return;
     };
 
-    let req_names: HashSet<&str> = reqs.iter().map(|(n, _, _)| *n).collect();
+    let has_req = |field_name: &str| reqs.iter().any(|(n, _, _)| *n == field_name);
     for &(field, kind, non_empty) in reqs {
         match obj.get(field) {
             None => err(
                 problems,
-                format!("{loc} is missing required field {field}"),
+                format!("{} is missing required field {field}", loc()),
                 sec_path,
             ),
             Some(v) => {
                 if !value_matches(v, kind) {
                     err(
                         problems,
-                        format!("{loc} field {field} has wrong type"),
+                        format!("{} field {field} has wrong type", loc()),
                         sec_path,
                     );
                 } else if non_empty {
@@ -1688,7 +2208,7 @@ fn validate_interaction(
                     if empty {
                         err(
                             problems,
-                            format!("{loc} field {field} must not be empty"),
+                            format!("{} field {field} must not be empty", loc()),
                             sec_path,
                         );
                     }
@@ -1699,14 +2219,14 @@ fn validate_interaction(
 
     // Optional field type checks (`course_cli.py:1188-1193`)
     for (name, val) in obj {
-        if name == "runtimeType" || req_names.contains(name.as_str()) {
+        if name == "runtimeType" || has_req(name.as_str()) {
             continue;
         }
         if let Some(kind) = known_optional_field_kind(name) {
             if !value_matches(val, kind) {
                 err(
                     problems,
-                    format!("{loc} field {name} has wrong type"),
+                    format!("{} field {name} has wrong type", loc()),
                     sec_path,
                 );
             }
@@ -1714,10 +2234,13 @@ fn validate_interaction(
     }
 
     // Reject unsupported legacy `"correctAnswer"` on choice types (`course_cli.py:1195-1198`)
-    if obj.contains_key("correctAnswer") && req_names.contains("correctIndex") {
+    if obj.contains_key("correctAnswer") && has_req("correctIndex") {
         err(
             problems,
-            format!("{loc} uses unsupported correctAnswer; use correctIndex"),
+            format!(
+                "{} uses unsupported correctAnswer; use correctIndex",
+                loc()
+            ),
             sec_path,
         );
     }
@@ -1725,30 +2248,29 @@ fn validate_interaction(
     if matches!(rt, "multipleChoice" | "listenAndPick" | "readingMcq") {
         if let Some(opts) = obj.get("options").and_then(Value::as_array) {
             if opts.iter().all(Value::is_string) {
-                let strs: Vec<&str> = opts.iter().filter_map(Value::as_str).collect();
-                if strs.len() < 2 {
+                if opts.len() < 2 {
                     err(
                         problems,
-                        format!("{loc} needs at least two options"),
+                        format!("{} needs at least two options", loc()),
                         sec_path,
                     );
                 }
-                let uniq: HashSet<String> = strs
-                    .iter()
-                    .map(|s| crate::grading::fold_turkish(s.trim()))
-                    .collect();
-                if uniq.len() != strs.len() {
-                    err(problems, format!("{loc} has duplicate options"), sec_path);
+                if has_duplicate_folded_options(opts) {
+                    err(
+                        problems,
+                        format!("{} has duplicate options", loc()),
+                        sec_path,
+                    );
                 }
                 if let Some(ci) = obj
                     .get("correctIndex")
                     .filter(|v| is_json_strict_int(v))
                     .and_then(Value::as_i64)
                 {
-                    if ci < 0 || (ci as usize) >= strs.len() {
+                    if ci < 0 || (ci as usize) >= opts.len() {
                         err(
                             problems,
-                            format!("{loc} correctIndex is out of range"),
+                            format!("{} correctIndex is out of range", loc()),
                             sec_path,
                         );
                     }
@@ -1761,37 +2283,57 @@ fn validate_interaction(
     if rt == "multiSelect" {
         if let Some(opts) = obj.get("options").and_then(Value::as_array) {
             if opts.iter().all(Value::is_string) {
-                let strs: Vec<&str> = opts.iter().filter_map(Value::as_str).collect();
-                if strs.len() < 2 {
+                if opts.len() < 2 {
                     err(
                         problems,
-                        format!("{loc} needs at least two options"),
+                        format!("{} needs at least two options", loc()),
                         sec_path,
                     );
                 }
-                let uniq: HashSet<String> = strs
-                    .iter()
-                    .map(|s| crate::grading::fold_turkish(s.trim()))
-                    .collect();
-                if uniq.len() != strs.len() {
-                    err(problems, format!("{loc} has duplicate options"), sec_path);
+                if has_duplicate_folded_options(opts) {
+                    err(
+                        problems,
+                        format!("{} has duplicate options", loc()),
+                        sec_path,
+                    );
                 }
                 if let Some(indices_arr) = obj.get("correctIndices").and_then(Value::as_array) {
                     if indices_arr.iter().all(is_json_strict_int) {
-                        let indices: Vec<i64> =
-                            indices_arr.iter().filter_map(Value::as_i64).collect();
-                        let uniq_idx: HashSet<i64> = indices.iter().copied().collect();
-                        if uniq_idx.len() != indices.len() {
+                        let has_dup_idx = if indices_arr.len() <= 8 {
+                            let mut dup = false;
+                            'outer: for (i, a_val) in indices_arr.iter().enumerate() {
+                                let a = a_val.as_i64();
+                                for b_val in &indices_arr[i + 1..] {
+                                    if a == b_val.as_i64() {
+                                        dup = true;
+                                        break 'outer;
+                                    }
+                                }
+                            }
+                            dup
+                        } else {
+                            let mut uniq_idx: HashSet<i64> =
+                                HashSet::with_capacity(indices_arr.len());
+                            indices_arr
+                                .iter()
+                                .filter_map(Value::as_i64)
+                                .any(|v| !uniq_idx.insert(v))
+                        };
+                        if has_dup_idx {
                             err(
                                 problems,
-                                format!("{loc} correctIndices must be unique"),
+                                format!("{} correctIndices must be unique", loc()),
                                 sec_path,
                             );
                         }
-                        if indices.iter().any(|&i| i < 0 || (i as usize) >= strs.len()) {
+                        if indices_arr
+                            .iter()
+                            .filter_map(Value::as_i64)
+                            .any(|i| i < 0 || (i as usize) >= opts.len())
+                        {
                             err(
                                 problems,
-                                format!("{loc} correctIndices are out of range"),
+                                format!("{} correctIndices are out of range", loc()),
                                 sec_path,
                             );
                         }
@@ -1807,7 +2349,7 @@ fn validate_interaction(
                         if minimum < 1 {
                             err(
                                 problems,
-                                format!("{loc} minSelections must be at least 1"),
+                                format!("{} minSelections must be at least 1", loc()),
                                 sec_path,
                             );
                         }
@@ -1815,22 +2357,28 @@ fn validate_interaction(
                             if minimum > max_v {
                                 err(
                                     problems,
-                                    format!("{loc} minSelections exceeds maxSelections"),
+                                    format!("{} minSelections exceeds maxSelections", loc()),
                                     sec_path,
                                 );
                             }
-                            if (indices.len() as i64) > max_v {
+                            if (indices_arr.len() as i64) > max_v {
                                 err(
                                     problems,
-                                    format!("{loc} has more correct answers than maxSelections"),
+                                    format!(
+                                        "{} has more correct answers than maxSelections",
+                                        loc()
+                                    ),
                                     sec_path,
                                 );
                             }
                         }
-                        if (indices.len() as i64) < minimum {
+                        if (indices_arr.len() as i64) < minimum {
                             err(
                                 problems,
-                                format!("{loc} has fewer correct answers than minSelections"),
+                                format!(
+                                    "{} has fewer correct answers than minSelections",
+                                    loc()
+                                ),
                                 sec_path,
                             );
                         }
@@ -1861,7 +2409,7 @@ fn validate_interaction(
                 {
                     err(
                         problems,
-                        format!("{loc} correct tokens must be present in scrambled"),
+                        format!("{} correct tokens must be present in scrambled", loc()),
                         sec_path,
                     );
                 }
@@ -1877,7 +2425,8 @@ fn validate_interaction(
                                 err(
                                     problems,
                                     format!(
-                                        "{loc} acceptedAnswer must use the same word tokens as correct"
+                                        "{} acceptedAnswer must use the same word tokens as correct",
+                                        loc()
                                     ),
                                     sec_path,
                                 );
@@ -1894,6 +2443,139 @@ fn validate_interaction(
 // LINT (100% parity with tool/course_cli.py:cmd_lint)
 // =========================================================================
 
+struct LintLessonVisitor<'s, 'b> {
+    vocab_ids: &'s HashSet<&'b str>,
+    expr_ids: &'s HashSet<&'b str>,
+    grammar_ids: &'s HashSet<&'b str>,
+    referenced_words: &'s mut HashSet<&'b str>,
+    referenced_exprs: &'s mut HashSet<&'b str>,
+    referenced_grammars: &'s mut HashSet<&'b str>,
+    dangling_words: Option<BTreeSet<&'b str>>,
+    dangling_exprs: Option<BTreeSet<&'b str>>,
+    dangling_grammars: Option<BTreeSet<&'b str>>,
+    lesson_audio: &'s mut Vec<&'b str>,
+}
+
+impl<'b> LintLessonVisitor<'_, 'b> {
+    #[inline]
+    fn record_word(&mut self, id: &'b str) {
+        if !id.is_empty() {
+            if !self.vocab_ids.contains(id) {
+                self.dangling_words
+                    .get_or_insert_with(BTreeSet::new)
+                    .insert(id);
+            }
+            self.referenced_words.insert(id);
+        }
+    }
+
+    #[inline]
+    fn record_expr(&mut self, id: &'b str) {
+        if !id.is_empty() {
+            if !self.expr_ids.contains(id) {
+                self.dangling_exprs
+                    .get_or_insert_with(BTreeSet::new)
+                    .insert(id);
+            }
+            self.referenced_exprs.insert(id);
+        }
+    }
+
+    #[inline]
+    fn record_grammar(&mut self, id: &'b str) {
+        if !id.is_empty() {
+            if !self.grammar_ids.contains(id) {
+                self.dangling_grammars
+                    .get_or_insert_with(BTreeSet::new)
+                    .insert(id);
+            }
+            self.referenced_grammars.insert(id);
+        }
+    }
+
+    fn visit_map(&mut self, map: &'b Map<String, Value>, collect_audio: bool) {
+        let is_anki_html = map.get("runtimeType").and_then(Value::as_str) == Some("ankiHtmlCard");
+        if !is_anki_html {
+            if let Some(id) = map.get("wordId").and_then(Value::as_str) {
+                self.record_word(id);
+            }
+        }
+        if let Some(wfm) = map.get("wordFormMap").and_then(Value::as_object) {
+            for target in wfm.values() {
+                if let Some(id) = target.as_str() {
+                    self.record_word(id);
+                }
+            }
+        }
+        if let Some(id) = map.get("expressionId").and_then(Value::as_str) {
+            self.record_expr(id);
+        }
+        if let Some(id) = map.get("grammarPointId").and_then(Value::as_str) {
+            self.record_grammar(id);
+        }
+        for key in ["linkedWordIds", "targetWordIds"] {
+            if let Some(arr) = map.get(key).and_then(Value::as_array) {
+                for v in arr {
+                    if let Some(id) = v.as_str() {
+                        self.record_word(id);
+                    }
+                }
+            }
+        }
+        for key in ["linkedExpressionIds", "targetExpressionIds"] {
+            if let Some(arr) = map.get(key).and_then(Value::as_array) {
+                for v in arr {
+                    if let Some(id) = v.as_str() {
+                        self.record_expr(id);
+                    }
+                }
+            }
+        }
+        for key in ["linkedGrammarPointIds", "targetGrammarPointIds"] {
+            if let Some(arr) = map.get(key).and_then(Value::as_array) {
+                for v in arr {
+                    if let Some(id) = v.as_str() {
+                        self.record_grammar(id);
+                    }
+                }
+            }
+        }
+        if collect_audio {
+            if let Some(s) = map.get("audioAsset").and_then(Value::as_str) {
+                let t = s.trim();
+                if !t.is_empty() {
+                    self.lesson_audio.push(t);
+                }
+            }
+            for key in ["audioAssets", "frontAudioAssets", "backAudioAssets"] {
+                if let Some(arr) = map.get(key).and_then(Value::as_array) {
+                    for v in arr.iter().filter_map(Value::as_str) {
+                        let t = v.trim();
+                        if !t.is_empty() {
+                            self.lesson_audio.push(t);
+                        }
+                    }
+                }
+            }
+        }
+        for child in map.values() {
+            self.visit_value(child, collect_audio);
+        }
+    }
+
+    fn visit_value(&mut self, val: &'b Value, collect_audio: bool) {
+        match val {
+            Value::Object(map) => self.visit_map(map, collect_audio),
+            Value::Array(arr) => {
+                for child in arr {
+                    self.visit_value(child, collect_audio);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn lint_bundle_impl(
     bundle: &CourseBundle,
     course_dir: Option<&Path>,
@@ -1906,35 +2588,254 @@ fn lint_bundle_impl(
         .iter()
         .map(|g| g.id.as_str())
         .collect();
+    lint_bundle_impl_with_ids(
+        bundle,
+        course_dir,
+        &vocab_ids,
+        &expr_ids,
+        &grammar_ids,
+        problems,
+    );
+}
 
-    let mut referenced_words: HashSet<String> = HashSet::new();
-    let mut referenced_exprs: HashSet<String> = HashSet::new();
-    let mut referenced_grammars: HashSet<String> = HashSet::new();
-    let mut referenced_audio: BTreeMap<String, BTreeSet<(String, bool)>> = BTreeMap::new();
+struct SectionLintOut<'b> {
+    referenced_words: HashSet<&'b str>,
+    referenced_exprs: HashSet<&'b str>,
+    referenced_grammars: HashSet<&'b str>,
+    audio_refs: Vec<(&'b str, String, bool)>,
+    dangling_problems: Vec<Problem>,
+    pedagogy_problems: Vec<Problem>,
+}
 
-    for sec in &bundle.sections {
-        for unit in &sec.units {
-            for lesson in &unit.lessons {
-                let loc = format!("{}/{}/{}", sec.id, unit.id, lesson.id);
-                let refs = lesson.collect_resource_refs();
-                referenced_words.extend(refs.words);
-                referenced_exprs.extend(refs.expressions);
-                referenced_grammars.extend(refs.grammar_points);
+fn lint_single_section<'b>(
+    sec: &'b Section,
+    vocab_ids: &HashSet<&'b str>,
+    expr_ids: &HashSet<&'b str>,
+    grammar_ids: &HashSet<&'b str>,
+    role_map: &VocabRoleMap,
+) -> SectionLintOut<'b> {
+    let mut referenced_words: HashSet<&'b str> = HashSet::new();
+    let mut referenced_exprs: HashSet<&'b str> = HashSet::new();
+    let mut referenced_grammars: HashSet<&'b str> = HashSet::new();
+    let mut audio_refs: Vec<(&'b str, String, bool)> = Vec::new();
+    let mut dangling_problems: Vec<Problem> = Vec::new();
+    let mut pedagogy_problems: Vec<Problem> = Vec::new();
+    let mut lesson_audio: Vec<&'b str> = Vec::new();
 
+    let level = sec
+        .level
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("A1");
+
+    for unit in &sec.units {
+        for lesson in &unit.lessons {
+            lesson_audio.clear();
+            let mut visitor = LintLessonVisitor {
+                vocab_ids,
+                expr_ids,
+                grammar_ids,
+                referenced_words: &mut referenced_words,
+                referenced_exprs: &mut referenced_exprs,
+                referenced_grammars: &mut referenced_grammars,
+                dangling_words: None,
+                dangling_exprs: None,
+                dangling_grammars: None,
+                lesson_audio: &mut lesson_audio,
+            };
+            visitor.visit_map(&lesson.content, true);
+            for val in lesson.extra.values() {
+                visitor.visit_value(val, false);
+            }
+            let LintLessonVisitor {
+                dangling_words,
+                dangling_exprs,
+                dangling_grammars,
+                ..
+            } = visitor;
+
+            let has_dangling = dangling_words.is_some()
+                || dangling_exprs.is_some()
+                || dangling_grammars.is_some();
+            let mut loc_cache: Option<String> = None;
+
+            if has_dangling {
+                let loc = loc_cache
+                    .get_or_insert_with(|| format!("{}/{}/{}", sec.id, unit.id, lesson.id));
+                let path = format!("section:{}/unit:{}/lesson:{}", sec.id, unit.id, lesson.id);
+                if let Some(words) = dangling_words {
+                    for wid in words {
+                        err(
+                            &mut dangling_problems,
+                            format!("Dangling wordId {wid} in {loc}"),
+                            path.clone(),
+                        );
+                    }
+                }
+                if let Some(exprs) = dangling_exprs {
+                    for eid in exprs {
+                        err(
+                            &mut dangling_problems,
+                            format!("Dangling expressionId {eid} in {loc}"),
+                            path.clone(),
+                        );
+                    }
+                }
+                if let Some(grammars) = dangling_grammars {
+                    for gid in grammars {
+                        err(
+                            &mut dangling_problems,
+                            format!("Dangling grammarPointId {gid} in {loc}"),
+                            path.clone(),
+                        );
+                    }
+                }
+            }
+
+            if !lesson_audio.is_empty() {
                 let listening = is_listening_lesson(lesson);
-                let mut audio_refs = BTreeSet::new();
-                collect_audio_assets_in_value(
-                    &Value::Object(lesson.content.clone()),
-                    &mut audio_refs,
-                );
-                for asset in audio_refs {
-                    referenced_audio
-                        .entry(asset)
-                        .or_default()
-                        .insert((loc.clone(), listening));
+                let loc = loc_cache
+                    .get_or_insert_with(|| format!("{}/{}/{}", sec.id, unit.id, lesson.id));
+                for &asset in &lesson_audio {
+                    audio_refs.push((asset, loc.clone(), listening));
+                }
+            }
+
+            let findings = evaluate_lesson_pedagogy_with_roles(lesson, level, role_map);
+            if !findings.is_empty() {
+                let loc = loc_cache
+                    .get_or_insert_with(|| format!("{}/{}/{}", sec.id, unit.id, lesson.id));
+                for finding in findings {
+                    let level_enum = if finding.severity == "error" {
+                        ProblemLevel::Error
+                    } else {
+                        ProblemLevel::Warning
+                    };
+                    pedagogy_problems.push(Problem {
+                        level: level_enum,
+                        message: format!("{} [{loc}]", finding.message),
+                        path: format!(
+                            "section:{}/unit:{}/lesson:{}/{}",
+                            sec.id, unit.id, lesson.id, finding.code
+                        ),
+                    });
                 }
             }
         }
+    }
+
+    SectionLintOut {
+        referenced_words,
+        referenced_exprs,
+        referenced_grammars,
+        audio_refs,
+        dangling_problems,
+        pedagogy_problems,
+    }
+}
+
+fn lint_bundle_impl_with_ids<'b>(
+    bundle: &'b CourseBundle,
+    course_dir: Option<&Path>,
+    vocab_ids: &HashSet<&'b str>,
+    expr_ids: &HashSet<&'b str>,
+    grammar_ids: &HashSet<&'b str>,
+    problems: &mut Vec<Problem>,
+) {
+    let mut referenced_words: HashSet<&'b str> = HashSet::with_capacity(vocab_ids.len());
+    let mut referenced_exprs: HashSet<&'b str> = HashSet::with_capacity(expr_ids.len());
+    let mut referenced_grammars: HashSet<&'b str> = HashSet::with_capacity(grammar_ids.len());
+    let mut referenced_audio: BTreeMap<&'b str, BTreeSet<(String, bool)>> = BTreeMap::new();
+    let mut dangling_ref_problems: Vec<Problem> = Vec::new();
+    let mut pedagogy_problems: Vec<Problem> = Vec::new();
+    let role_map = build_vocab_role_map(&bundle.vocab);
+
+    let sec_count = bundle.sections.len();
+    let section_outputs: Vec<SectionLintOut<'b>> = if sec_count < 2 {
+        bundle
+            .sections
+            .iter()
+            .map(|sec| lint_single_section(sec, vocab_ids, expr_ids, grammar_ids, &role_map))
+            .collect()
+    } else {
+        let sections = bundle.sections.as_slice();
+        let role_map_ref = &role_map;
+        let next_idx = AtomicUsize::new(0);
+        let next_idx_ref = &next_idx;
+
+        let slots = std::thread::scope(|scope| {
+            let worker_count = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(2, 8)
+                .min(sec_count);
+
+            let mut handles = Vec::with_capacity(worker_count - 1);
+            for _ in 0..(worker_count - 1) {
+                handles.push(scope.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let i = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+                        if i >= sec_count {
+                            break;
+                        }
+                        local.push((
+                            i,
+                            lint_single_section(
+                                &sections[i],
+                                vocab_ids,
+                                expr_ids,
+                                grammar_ids,
+                                role_map_ref,
+                            ),
+                        ));
+                    }
+                    local
+                }));
+            }
+
+            let mut slots: Vec<Option<SectionLintOut<'b>>> =
+                (0..sec_count).map(|_| None).collect();
+            loop {
+                let i = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+                if i >= sec_count {
+                    break;
+                }
+                slots[i] = Some(lint_single_section(
+                    &sections[i],
+                    vocab_ids,
+                    expr_ids,
+                    grammar_ids,
+                    role_map_ref,
+                ));
+            }
+            for h in handles {
+                for (i, out) in h.join().expect("section linter panicked") {
+                    slots[i] = Some(out);
+                }
+            }
+            slots
+        });
+
+        slots
+            .into_iter()
+            .map(|s| s.expect("every section index linted"))
+            .collect()
+    };
+
+    for out in section_outputs {
+        referenced_words.extend(out.referenced_words);
+        referenced_exprs.extend(out.referenced_exprs);
+        referenced_grammars.extend(out.referenced_grammars);
+        for (asset, loc, listening) in out.audio_refs {
+            referenced_audio
+                .entry(asset)
+                .or_default()
+                .insert((loc, listening));
+        }
+        dangling_ref_problems.extend(out.dangling_problems);
+        pedagogy_problems.extend(out.pedagogy_problems);
     }
 
     // 1. Lint vocab & expressions (`_lint_entries`)
@@ -1984,7 +2885,7 @@ fn lint_bundle_impl(
                 "grammar_points.json",
             );
         }
-        if !g.id.is_empty() && !referenced_grammars.contains(&g.id) {
+        if !g.id.is_empty() && !referenced_grammars.contains(g.id.as_str()) {
             warn(
                 problems,
                 format!("grammar point {} is not referenced by any lesson", g.id),
@@ -2003,63 +2904,12 @@ fn lint_bundle_impl(
     }
 
     // 3. Per-lesson pedagogy & dangling references (`course_cli.py:1992-2032`)
-    for sec in &bundle.sections {
-        let level = sec
-            .level
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("A1");
-        for unit in &sec.units {
-            for lesson in &unit.lessons {
-                let loc = format!("{}/{}/{}", sec.id, unit.id, lesson.id);
-                for finding in evaluate_lesson_pedagogy(lesson, level, &bundle.vocab) {
-                    let level_enum = if finding.severity == "error" {
-                        ProblemLevel::Error
-                    } else {
-                        ProblemLevel::Warning
-                    };
-                    problems.push(Problem {
-                        level: level_enum,
-                        message: format!("{} [{loc}]", finding.message),
-                        path: format!("section:{}/unit:{}/lesson:{}/{}", sec.id, unit.id, lesson.id, finding.code),
-                    });
-                }
+    problems.extend(pedagogy_problems);
+    problems.extend(dangling_ref_problems);
 
-                let refs = lesson.collect_resource_refs();
-                for wid in refs.words {
-                    if !wid.is_empty() && !vocab_ids.contains(wid.as_str()) {
-                        err(
-                            problems,
-                            format!("Dangling wordId {wid} in {loc}"),
-                            format!("section:{}/unit:{}/lesson:{}", sec.id, unit.id, lesson.id),
-                        );
-                    }
-                }
-                for eid in refs.expressions {
-                    if !eid.is_empty() && !expr_ids.contains(eid.as_str()) {
-                        err(
-                            problems,
-                            format!("Dangling expressionId {eid} in {loc}"),
-                            format!("section:{}/unit:{}/lesson:{}", sec.id, unit.id, lesson.id),
-                        );
-                    }
-                }
-                for gid in refs.grammar_points {
-                    if !gid.is_empty() && !grammar_ids.contains(gid.as_str()) {
-                        err(
-                            problems,
-                            format!("Dangling grammarPointId {gid} in {loc}"),
-                            format!("section:{}/unit:{}/lesson:{}", sec.id, unit.id, lesson.id),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    // 4. Audio asset lint (`course_cli.py:2036-2085`)
-    for (asset, locations) in &referenced_audio {
+    // 4. Audio asset lint (`course_cli.py:2036-2085`) — uses cached CourseAssetResolver
+    let mut asset_resolver = course_dir.map(|d| CourseAssetResolver::new(d, &bundle.index.language));
+    for (&asset, locations) in &referenced_audio {
         if is_internal_media_uri(asset) {
             continue;
         }
@@ -2075,22 +2925,28 @@ fn lint_bundle_impl(
             );
             continue;
         }
-        if vocab_ids.contains(asset.as_str()) || expr_ids.contains(asset.as_str()) {
+        if vocab_ids.contains(asset) || expr_ids.contains(asset) {
             continue;
         }
-        let norm = asset.replace('\\', "/");
+        let norm: Cow<'_, str> = if asset.contains('\\') {
+            Cow::Owned(asset.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(asset)
+        };
         if norm.starts_with("media/") {
-            if let Some(dir) = course_dir {
-                if resolve_course_asset_path(dir, &bundle.index.language, &norm).is_none() {
-                    let locs: Vec<&str> = locations.iter().map(|(l, _)| l.as_str()).collect();
-                    warn(
-                        problems,
+            if let Some(resolver) = asset_resolver.as_mut() {
+                if !resolver.exists(&norm) {
+                    let msg = if locations.len() == 1 {
+                        let only = locations.iter().next().unwrap().0.as_str();
+                        format!("Missing audio file for listening asset '{asset}' (referenced in {only})")
+                    } else {
+                        let locs: Vec<&str> = locations.iter().map(|(l, _)| l.as_str()).collect();
                         format!(
                             "Missing audio file for listening asset '{asset}' (referenced in {})",
                             locs.join(", ")
-                        ),
-                        "",
-                    );
+                        )
+                    };
+                    warn(problems, msg, "");
                 }
             }
             continue;
@@ -2121,8 +2977,8 @@ fn lint_bundle_impl(
         if listening_locs.is_empty() {
             continue;
         }
-        if let Some(dir) = course_dir {
-            if resolve_course_asset_path(dir, &bundle.index.language, asset).is_none() {
+        if let Some(resolver) = asset_resolver.as_mut() {
+            if !resolver.exists(asset) {
                 warn(
                     problems,
                     format!(
@@ -2136,21 +2992,42 @@ fn lint_bundle_impl(
     }
 }
 
+enum OneOrMany<'a> {
+    One(&'a str),
+    Many(Vec<&'a str>),
+}
+
+impl<'a> OneOrMany<'a> {
+    #[inline]
+    fn push(&mut self, id: &'a str) {
+        match self {
+            Self::One(first) => {
+                let f = *first;
+                *self = Self::Many(vec![f, id]);
+            }
+            Self::Many(v) => v.push(id),
+        }
+    }
+}
+
 fn lint_vocab_or_expr_entries<'a>(
     entries: impl Iterator<Item = (&'a str, &'a str, &'a str, &'a [String], Option<&'a str>)>,
     kind: &str,
     path: &str,
-    referenced_ids: &HashSet<String>,
+    referenced_ids: &HashSet<&str>,
     problems: &mut Vec<Problem>,
 ) {
-    let mut terms: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    let mut translations: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut terms: BTreeMap<&'a str, OneOrMany<'a>> = BTreeMap::new();
+    let mut translations: BTreeMap<&'a str, OneOrMany<'a>> = BTreeMap::new();
 
     for (eid, term, translation, tags, pos_opt) in entries {
         if term.trim().is_empty() {
             err(problems, format!("{kind} {eid} has empty term"), path);
         } else {
-            terms.entry(term).or_default().push(eid);
+            terms
+                .entry(term)
+                .and_modify(|v| v.push(eid))
+                .or_insert(OneOrMany::One(eid));
         }
         if translation.trim().is_empty() {
             err(
@@ -2159,7 +3036,10 @@ fn lint_vocab_or_expr_entries<'a>(
                 path,
             );
         } else {
-            translations.entry(translation).or_default().push(eid);
+            translations
+                .entry(translation)
+                .and_modify(|v| v.push(eid))
+                .or_insert(OneOrMany::One(eid));
         }
         if kind == "word" {
             if let Some(pos) = pos_opt {
@@ -2197,7 +3077,7 @@ fn lint_vocab_or_expr_entries<'a>(
     }
 
     for (term, ids) in terms {
-        if ids.len() > 1 {
+        if let OneOrMany::Many(ids) = ids {
             warn(
                 problems,
                 format!("Duplicate {kind} term '{term}' across ids: {}", ids.join(", ")),
@@ -2206,7 +3086,7 @@ fn lint_vocab_or_expr_entries<'a>(
         }
     }
     for (tr, ids) in translations {
-        if ids.len() > 1 {
+        if let OneOrMany::Many(ids) = ids {
             warn(
                 problems,
                 format!(

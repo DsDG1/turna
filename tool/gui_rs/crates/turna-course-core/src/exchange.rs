@@ -453,15 +453,22 @@ pub fn import_grammar_csv(
     Ok((merged, touched))
 }
 
+#[derive(Serialize)]
+struct ResourcePackRef<'a> {
+    vocab: &'a [VocabEntry],
+    expressions: &'a [ExpressionEntry],
+    grammar_points: &'a [GrammarPoint],
+}
+
 /// Export all 3 resource tables as a unified JSON Resource Pack atomically.
 pub fn export_resource_pack(
     bundle: &CourseBundle,
     path: impl AsRef<Path>,
 ) -> Result<(), CourseError> {
-    let pack = ResourcePack {
-        vocab: bundle.vocab.clone(),
-        expressions: bundle.expressions.clone(),
-        grammar_points: bundle.grammar_points.clone(),
+    let pack = ResourcePackRef {
+        vocab: &bundle.vocab,
+        expressions: &bundle.expressions,
+        grammar_points: &bundle.grammar_points,
     };
     crate::io::write_json_atomic(path.as_ref(), &pack)
 }

@@ -107,6 +107,11 @@ pub fn safe_filename(raw: &str) -> String {
     }
 }
 
+fn file_matches_bytes(path: &Path, expected: &[u8]) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() == expected.len() as u64)
+        && std::fs::read(path).is_ok_and(|existing| existing == expected)
+}
+
 /// Copy an external file safely into `<course_dir>/media/[subdir/]<safe_name>`.
 /// Deduplicates byte-identical files and uses deterministic `-2..-999` collision suffixes.
 /// Returns the course-relative forward-slash path (e.g. `media/images/cat.png`).
@@ -167,7 +172,7 @@ pub fn copy_into_course_media(
     let mut target = dest_dir.join(&base_name);
     if target.exists() {
         // Reuse existing file if byte-identical.
-        if std::fs::read(&target).is_ok_and(|existing| existing == src_bytes) {
+        if file_matches_bytes(&target, &src_bytes) {
             let rel = target
                 .strip_prefix(course_dir)
                 .map_err(|_| "计算相对路径失败".to_string())?
@@ -188,7 +193,7 @@ pub fn copy_into_course_media(
                 found = Some(cand);
                 break;
             }
-            if std::fs::read(&cand).is_ok_and(|existing| existing == src_bytes) {
+            if file_matches_bytes(&cand, &src_bytes) {
                 let rel = cand
                     .strip_prefix(course_dir)
                     .map_err(|_| "计算相对路径失败".to_string())?
@@ -315,4 +320,185 @@ pub fn resolve_course_asset_path(
         }
     }
     None
+}
+
+/// Fast batched/cached course asset resolver that computes root directories once and
+/// pre-scans candidate directories to eliminate thousands of redundant `stat()` syscalls
+/// during lint passes or UI rendering.
+pub struct CourseAssetResolver {
+    roots: Vec<PathBuf>,
+    /// Precomputed, deduplicated candidate directories for bare listening audio IDs.
+    bare_id_dirs: Vec<PathBuf>,
+    /// Pre-indexed directory listings: `dir_path -> Some(exact filenames)` or `None` if dir missing.
+    dir_entries: std::collections::HashMap<PathBuf, Option<std::collections::HashSet<String>>>,
+    /// Memoized resolution cache: `asset_ref -> Option<PathBuf>`.
+    cache: std::collections::HashMap<String, Option<PathBuf>>,
+    /// Reusable scratch PathBuf to avoid per-asset `root.join(parent)` allocations.
+    scratch_dir: PathBuf,
+}
+
+impl CourseAssetResolver {
+    pub fn new(course_dir: &Path, language: &str) -> Self {
+        let mut roots: Vec<PathBuf> = vec![course_dir.to_path_buf()];
+        if let Some(parent) = course_dir.parent() {
+            if !roots.iter().any(|r| r == parent) {
+                roots.push(parent.to_path_buf());
+            }
+        }
+        if let Some(repo) = find_workspace_or_repo_root(course_dir) {
+            if !roots.iter().any(|r| r == &repo) {
+                roots.push(repo);
+            }
+        }
+        let lang_dir = language_sound_dir(language);
+        let raw_code = language
+            .trim()
+            .split(['-', '_'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let subdirs = [
+            format!("assets/sounds/{lang_dir}/listening"),
+            format!("assets/sounds/{raw_code}/listening"),
+            "assets/sounds/listening".to_string(),
+            "media/audio".to_string(),
+            "media".to_string(),
+        ];
+        let mut bare_id_dirs = Vec::with_capacity(roots.len() * subdirs.len());
+        for root in &roots {
+            for sub in &subdirs {
+                let full_dir = root.join(sub);
+                if !bare_id_dirs.iter().any(|d| d == &full_dir) {
+                    bare_id_dirs.push(full_dir);
+                }
+            }
+        }
+        Self {
+            roots,
+            bare_id_dirs,
+            dir_entries: std::collections::HashMap::new(),
+            cache: std::collections::HashMap::new(),
+            scratch_dir: PathBuf::new(),
+        }
+    }
+
+    fn dir_contains_file_in(
+        dir_entries: &mut std::collections::HashMap<
+            PathBuf,
+            Option<std::collections::HashSet<String>>,
+        >,
+        dir: &Path,
+        filename: &str,
+    ) -> bool {
+        if let Some(entry) = dir_entries.get(dir) {
+            return entry.as_ref().is_some_and(|set| set.contains(filename));
+        }
+        let scanned = std::fs::read_dir(dir).ok().map(|rd| {
+            let mut set = std::collections::HashSet::new();
+            for item in rd.flatten() {
+                if let Some(name) = item.file_name().to_str() {
+                    if item.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+                        set.insert(name.to_string());
+                    }
+                }
+            }
+            set
+        });
+        let hit = scanned.as_ref().is_some_and(|set| set.contains(filename));
+        dir_entries.insert(dir.to_path_buf(), scanned);
+        hit
+    }
+
+    /// Check whether `asset_ref` resolves to an existing file without cloning a `PathBuf`.
+    pub fn exists(&mut self, asset_ref: &str) -> bool {
+        let trimmed = asset_ref.trim();
+        if trimmed.is_empty() || is_internal_media_uri(trimmed) {
+            return false;
+        }
+        if let Some(cached) = self.cache.get(trimmed) {
+            return cached.is_some();
+        }
+        self.resolve(trimmed).is_some()
+    }
+
+    pub fn resolve(&mut self, asset_ref: &str) -> Option<PathBuf> {
+        let trimmed = asset_ref.trim();
+        if trimmed.is_empty() || is_internal_media_uri(trimmed) {
+            return None;
+        }
+        if let Some(cached) = self.cache.get(trimmed) {
+            return cached.clone();
+        }
+        if reject_unsafe_media_value(trimmed).is_err() {
+            self.cache.insert(trimmed.to_string(), None);
+            return None;
+        }
+        let norm: std::borrow::Cow<'_, str> = if trimmed.contains('\\') {
+            std::borrow::Cow::Owned(trimmed.replace('\\', "/"))
+        } else {
+            std::borrow::Cow::Borrowed(trimmed)
+        };
+        if norm.starts_with("media/media/") {
+            self.cache.insert(trimmed.to_string(), None);
+            return None;
+        }
+
+        let resolved = if norm.contains('/') {
+            let mut found = None;
+            let rel_path = Path::new(norm.as_ref());
+            let rel_parent = rel_path.parent();
+            let rel_fname = rel_path.file_name().and_then(|s| s.to_str());
+            for root in &self.roots {
+                if let (Some(p), Some(fname)) = (rel_parent, rel_fname) {
+                    if p.as_os_str().is_empty() {
+                        if Self::dir_contains_file_in(&mut self.dir_entries, root, fname) {
+                            found = Some(root.join(fname));
+                            break;
+                        }
+                    } else {
+                        self.scratch_dir.clear();
+                        self.scratch_dir.push(root);
+                        self.scratch_dir.push(p);
+                        if Self::dir_contains_file_in(
+                            &mut self.dir_entries,
+                            &self.scratch_dir,
+                            fname,
+                        ) {
+                            found = Some(self.scratch_dir.join(fname));
+                            break;
+                        }
+                    }
+                } else {
+                    let cand = root.join(norm.as_ref());
+                    if cand.is_file() {
+                        found = Some(cand);
+                        break;
+                    }
+                }
+            }
+            found
+        } else {
+            let filename: std::borrow::Cow<'_, str> = if norm.ends_with(".mp3")
+                || norm.ends_with(".wav")
+                || norm.ends_with(".ogg")
+                || norm.ends_with(".m4a")
+                || norm.ends_with(".opus")
+            {
+                std::borrow::Cow::Borrowed(norm.as_ref())
+            } else {
+                std::borrow::Cow::Owned(format!("{norm}.mp3"))
+            };
+            let mut found = None;
+            for full_dir in &self.bare_id_dirs {
+                if Self::dir_contains_file_in(&mut self.dir_entries, full_dir, &filename) {
+                    found = Some(full_dir.join(filename.as_ref()));
+                    break;
+                }
+            }
+            found
+        };
+
+        self.cache.insert(trimmed.to_string(), resolved.clone());
+        resolved
+    }
 }

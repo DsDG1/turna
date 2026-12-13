@@ -32,19 +32,20 @@ pub use grading::{
     K_READ_ALOUD_PASS_RATIO,
 };
 pub use health::{
-    action_title, audit_course, audit_course_summary, build_repair_plan,
-    compute_section_quality_mean, is_completion_finding, iter_lesson_interactions,
-    HealthAuditSummary, HealthFinding, HealthSeverity, RepairStep,
+    action_title, audit_course, audit_course_summary, audit_course_with_quality_means,
+    build_repair_plan, compute_section_quality_mean, compute_section_quality_mean_with_roles,
+    is_completion_finding, iter_lesson_interactions, HealthAuditSummary, HealthFinding,
+    HealthSeverity, RepairStep,
 };
 pub use io::{
-    decode_utf8_or_gbk, export_vocab_csv, import_vocab_csv, is_course_dir, load_course,
-    merge_vocab_csv_rows, parse_csv_tags, project_section_shells, write_files_to_dir,
-    write_json_atomic, CourseError,
+    clone_bundle_parallel, decode_utf8_or_gbk, export_vocab_csv, import_vocab_csv, is_course_dir,
+    load_course, merge_vocab_csv_rows, parse_csv_tags, project_section_shells, write_files_to_dir,
+    write_files_to_dir_fast, write_json_atomic, CourseError,
 };
 pub use media_service::{
     copy_into_course_media, find_workspace_or_repo_root, is_internal_media_uri, language_sound_dir,
-    reject_unsafe_media_value, resolve_course_asset_path, safe_filename, MediaKind,
-    ALLOWED_AUDIO_EXTENSIONS, ALLOWED_IMAGE_EXTENSIONS,
+    reject_unsafe_media_value, resolve_course_asset_path, safe_filename, CourseAssetResolver,
+    MediaKind, ALLOWED_AUDIO_EXTENSIONS, ALLOWED_IMAGE_EXTENSIONS,
 };
 pub use merge::{
     apply_bulk_import, apply_lessons_into_unit, apply_section_merge, apply_units_into_section,
@@ -54,14 +55,15 @@ pub use merge::{
     MergeItemAction, MergePreviewSummary, SectionMergePlan, UnitMergePlan,
 };
 pub use model::{
-    CourseBundle, CourseIndex, ExpressionEntry, GrammarPoint, ItemLocation, Lesson, ResourceKind,
-    ResourceRefs, Section, SectionShell, Unit, VocabEntry,
+    value_contains_str, CourseBundle, CourseIndex, ExpressionEntry, GrammarPoint, ItemLocation,
+    Lesson, ResourceKind, ResourceRefs, Section, SectionShell, Unit, VocabEntry,
 };
 pub use native_validator::NativeCourseValidator;
 pub use pedagogy::{
-    arrange_choice, distractor_rules_block, evaluate_lesson_pedagogy, is_valid_cefr_level,
-    language_pack_block, level_guide_block, level_rule, pedagogy_prompt_block,
-    phase_two_prompt_block, template_gradient_block, LevelRule, PedagogyFinding,
+    arrange_choice, build_vocab_role_map, distractor_rules_block, evaluate_lesson_pedagogy,
+    evaluate_lesson_pedagogy_with_roles, is_valid_cefr_level, language_pack_block,
+    level_guide_block, level_rule, pedagogy_prompt_block, phase_two_prompt_block,
+    template_gradient_block, LevelRule, PedagogyFinding, VocabRoleMap,
 };
 pub use presets::{
     apply_preset_to_lesson, apply_preset_to_lesson_with_vocab, build_intro_lesson,

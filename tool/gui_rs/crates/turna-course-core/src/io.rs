@@ -2,10 +2,12 @@
 //!
 //! Mirrors `tool/gui/src/backend/course_io.py` and `tool/course_cli.py` CSV exchange.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -73,6 +75,36 @@ struct GrammarPointsFile {
     extra: BTreeMap<String, Value>,
 }
 
+#[derive(Serialize)]
+struct VocabFileRef<'a> {
+    version: u32,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    language: &'a str,
+    words: &'a [VocabEntry],
+    #[serde(flatten)]
+    extra: &'a BTreeMap<String, Value>,
+}
+
+#[derive(Serialize)]
+struct ExpressionsFileRef<'a> {
+    version: u32,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    language: &'a str,
+    expressions: &'a [ExpressionEntry],
+    #[serde(flatten)]
+    extra: &'a BTreeMap<String, Value>,
+}
+
+#[derive(Serialize)]
+struct GrammarPointsFileRef<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<u32>,
+    #[serde(rename = "grammarPoints")]
+    grammar_points: &'a [GrammarPoint],
+    #[serde(flatten)]
+    extra: &'a BTreeMap<String, Value>,
+}
+
 fn default_one() -> u32 {
     1
 }
@@ -82,12 +114,12 @@ pub fn is_course_dir(path: &Path) -> bool {
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, CourseError> {
-    let text = fs::read_to_string(path).map_err(|source| CourseError::Io {
+    let bytes = fs::read(path).map_err(|source| CourseError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    serde_json::from_str(trimmed).map_err(|source| CourseError::JsonParse {
+    let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    serde_json::from_slice(slice).map_err(|source| CourseError::JsonParse {
         path: path.to_path_buf(),
         source,
     })
@@ -96,14 +128,41 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, CourseError
 /// Crash-durable atomic JSON write: sibling `.tmp` → flush + `sync_all()` → `rename`.
 /// Mirrors `tool/course_cli.py:save_json`.
 pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), CourseError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|source| CourseError::Io {
-            path: parent.to_path_buf(),
+    write_json_impl(path, value, true, true)
+}
+
+fn write_json_impl<T: Serialize>(
+    path: &Path,
+    value: &T,
+    sync_to_disk: bool,
+    ensure_parent_dir: bool,
+) -> Result<(), CourseError> {
+    if ensure_parent_dir {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|source| CourseError::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+    }
+
+    if !sync_to_disk {
+        let f = fs::File::create(path).map_err(|source| CourseError::Io {
+            path: path.to_path_buf(),
             source,
         })?;
+        let mut w = BufWriter::with_capacity(64 * 1024, f);
+        serde_json::to_writer_pretty(&mut w, value)?;
+        w.write_all(b"\n").map_err(|source| CourseError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        w.flush().map_err(|source| CourseError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        return Ok(());
     }
-    let mut text = serde_json::to_string_pretty(value)?;
-    text.push('\n');
 
     let tmp_name = format!(
         ".{}.{}.tmp",
@@ -116,13 +175,19 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), Cou
         .join(tmp_name);
 
     {
-        let mut f = fs::File::create(&tmp_path).map_err(|source| CourseError::Io {
+        let f = fs::File::create(&tmp_path).map_err(|source| CourseError::Io {
             path: tmp_path.clone(),
             source,
         })?;
-        f.write_all(text.as_bytes()).map_err(|source| CourseError::Io {
+        let mut w = BufWriter::with_capacity(64 * 1024, f);
+        serde_json::to_writer_pretty(&mut w, value)?;
+        w.write_all(b"\n").map_err(|source| CourseError::Io {
             path: tmp_path.clone(),
             source,
+        })?;
+        let f = w.into_inner().map_err(|e| CourseError::Io {
+            path: tmp_path.clone(),
+            source: e.into_error(),
         })?;
         f.sync_all().map_err(|source| CourseError::Io {
             path: tmp_path.clone(),
@@ -150,8 +215,9 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), Cou
 /// copy section body fields onto `index.sections` shells without wiping optional
 /// shell metadata (`level`, `prerequisiteSectionIds`) when omitted (`None`) on the body.
 pub fn project_section_shells(index: &mut CourseIndex, sections: &[Section]) {
+    let by_id: HashMap<&str, &Section> = sections.iter().map(|s| (s.id.as_str(), s)).collect();
     for shell in &mut index.sections {
-        if let Some(body) = sections.iter().find(|s| s.id == shell.id) {
+        if let Some(body) = by_id.get(shell.id.as_str()) {
             shell.name = body.name.clone();
             shell.description = body.description.clone();
             if let Some(prereqs) = &body.prerequisite_section_ids {
@@ -166,6 +232,48 @@ pub fn project_section_shells(index: &mut CourseIndex, sections: &[Section]) {
     }
 }
 
+fn shells_match_sections(index: &CourseIndex, sections: &[Section]) -> bool {
+    let by_id: HashMap<&str, &Section> = sections.iter().map(|s| (s.id.as_str(), s)).collect();
+    for shell in &index.sections {
+        if let Some(body) = by_id.get(shell.id.as_str()) {
+            if shell.name != body.name || shell.description != body.description {
+                return false;
+            }
+            if let Some(prereqs) = &body.prerequisite_section_ids {
+                if shell.prerequisite_section_ids.as_ref() != Some(prereqs) {
+                    return false;
+                }
+            }
+            match &body.level {
+                Some(l) if !l.trim().is_empty() => {
+                    if shell.level.as_deref() != Some(l.as_str()) {
+                        return false;
+                    }
+                }
+                Some(_) if shell.level.is_some() => return false,
+                _ => {}
+            }
+        }
+    }
+    true
+}
+
+fn load_single_section(
+    course_dir: &Path,
+    shell: &crate::model::SectionShell,
+) -> Result<Section, CourseError> {
+    let sec_path = course_dir.join(&shell.file);
+    let mut section: Section = read_json(&sec_path)?;
+    // Preserve shell level / prerequisites if omitted in section body so projection doesn't strip them.
+    if section.level.is_none() && shell.level.is_some() {
+        section.level = shell.level.clone();
+    }
+    if section.prerequisite_section_ids.is_none() && shell.prerequisite_section_ids.is_some() {
+        section.prerequisite_section_ids = shell.prerequisite_section_ids.clone();
+    }
+    Ok(section)
+}
+
 pub fn load_course(course_dir: &Path) -> Result<CourseBundle, CourseError> {
     if !is_course_dir(course_dir) {
         return Err(CourseError::InvalidCourseDir(format!(
@@ -175,43 +283,122 @@ pub fn load_course(course_dir: &Path) -> Result<CourseBundle, CourseError> {
     }
     let index: CourseIndex = read_json(&course_dir.join("index.json"))?;
 
-    let mut sections = Vec::with_capacity(index.sections.len());
-    for shell in &index.sections {
-        let sec_path = course_dir.join(&shell.file);
-        let mut section: Section = read_json(&sec_path)?;
-        // Preserve shell level / prerequisites if omitted in section body so projection doesn't strip them.
-        if section.level.is_none() && shell.level.is_some() {
-            section.level = shell.level.clone();
-        }
-        if section.prerequisite_section_ids.is_none() && shell.prerequisite_section_ids.is_some() {
-            section.prerequisite_section_ids = shell.prerequisite_section_ids.clone();
-        }
-        sections.push(section);
-    }
+    let shells = index.sections.as_slice();
+    let sec_count = shells.len();
+    let next_idx = AtomicUsize::new(0);
+    let next_idx_ref = &next_idx;
 
-    let vocab_path = course_dir.join("vocab.json");
-    let (vocab, vocab_version, vocab_extra) = if vocab_path.is_file() {
-        let vf: VocabFile = read_json(&vocab_path)?;
-        (vf.words, vf.version, vf.extra)
-    } else {
-        (Vec::new(), 1, BTreeMap::new())
-    };
+    type VocabLoadRes = Result<(Vec<VocabEntry>, u32, BTreeMap<String, Value>), CourseError>;
+    type ExprLoadRes = Result<(Vec<ExpressionEntry>, u32, BTreeMap<String, Value>), CourseError>;
+    type GrammarLoadRes =
+        Result<(Vec<GrammarPoint>, Option<u32>, BTreeMap<String, Value>), CourseError>;
 
-    let expr_path = course_dir.join("expressions.json");
-    let (expressions, expressions_version, expressions_extra) = if expr_path.is_file() {
-        let ef: ExpressionsFile = read_json(&expr_path)?;
-        (ef.expressions, ef.version, ef.extra)
-    } else {
-        (Vec::new(), 1, BTreeMap::new())
-    };
+    let (sections_res, vocab_res, expr_res, gp_res) = std::thread::scope(|scope| {
+        let vocab_handle = scope.spawn(|| -> VocabLoadRes {
+            let vocab_path = course_dir.join("vocab.json");
+            if vocab_path.is_file() {
+                let vf: VocabFile = read_json(&vocab_path)?;
+                Ok((vf.words, vf.version, vf.extra))
+            } else {
+                Ok((Vec::new(), 1, BTreeMap::new()))
+            }
+        });
 
-    let gp_path = course_dir.join("grammar_points.json");
-    let (grammar_points, grammar_version, grammar_extra) = if gp_path.is_file() {
-        let gf: GrammarPointsFile = read_json(&gp_path)?;
-        (gf.grammar_points, gf.version, gf.extra)
-    } else {
-        (Vec::new(), Some(1), BTreeMap::new())
-    };
+        let expr_handle = scope.spawn(|| -> ExprLoadRes {
+            let expr_path = course_dir.join("expressions.json");
+            if expr_path.is_file() {
+                let ef: ExpressionsFile = read_json(&expr_path)?;
+                Ok((ef.expressions, ef.version, ef.extra))
+            } else {
+                Ok((Vec::new(), 1, BTreeMap::new()))
+            }
+        });
+
+        let gp_handle = scope.spawn(|| -> GrammarLoadRes {
+            let gp_path = course_dir.join("grammar_points.json");
+            if gp_path.is_file() {
+                let gf: GrammarPointsFile = read_json(&gp_path)?;
+                Ok((gf.grammar_points, gf.version, gf.extra))
+            } else {
+                Ok((Vec::new(), Some(1), BTreeMap::new()))
+            }
+        });
+
+        let sections_res: Result<Vec<Section>, CourseError> = if sec_count <= 1 {
+            shells
+                .iter()
+                .map(|shell| load_single_section(course_dir, shell))
+                .collect()
+        } else {
+            let worker_count = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(2, 8)
+                .min(sec_count);
+
+            let mut handles = Vec::with_capacity(worker_count - 1);
+            for _ in 0..(worker_count - 1) {
+                handles.push(scope.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let i = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+                        if i >= sec_count {
+                            break;
+                        }
+                        local.push((i, load_single_section(course_dir, &shells[i])));
+                    }
+                    local
+                }));
+            }
+
+            let mut slots: Vec<Option<Result<Section, CourseError>>> =
+                (0..sec_count).map(|_| None).collect();
+            loop {
+                let i = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+                if i >= sec_count {
+                    break;
+                }
+                slots[i] = Some(load_single_section(course_dir, &shells[i]));
+            }
+            for h in handles {
+                for (i, res) in h.join().expect("section loader panicked") {
+                    slots[i] = Some(res);
+                }
+            }
+            let mut ordered = Vec::with_capacity(sec_count);
+            let mut first_err = None;
+            for slot in slots {
+                match slot.expect("every section index processed") {
+                    Ok(sec) => {
+                        if first_err.is_none() {
+                            ordered.push(sec);
+                        }
+                    }
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+            }
+            match first_err {
+                Some(e) => Err(e),
+                None => Ok(ordered),
+            }
+        };
+
+        (
+            sections_res,
+            vocab_handle.join().expect("vocab loader panicked"),
+            expr_handle.join().expect("expressions loader panicked"),
+            gp_handle.join().expect("grammar loader panicked"),
+        )
+    });
+
+    let sections = sections_res?;
+    let (vocab, vocab_version, vocab_extra) = vocab_res?;
+    let (expressions, expressions_version, expressions_extra) = expr_res?;
+    let (grammar_points, grammar_version, grammar_extra) = gp_res?;
 
     Ok(CourseBundle {
         index,
@@ -228,95 +415,596 @@ pub fn load_course(course_dir: &Path) -> Result<CourseBundle, CourseError> {
     })
 }
 
+/// Deep-clone a `CourseBundle` in parallel across CPU cores when it has `>= 2` sections,
+/// preserving exact section ordering while concurrently cloning index and resource tables.
+pub fn clone_bundle_parallel(bundle: &CourseBundle) -> CourseBundle {
+    let sec_count = bundle.sections.len();
+    if sec_count < 2 {
+        return bundle.clone();
+    }
+
+    let sections_slice = bundle.sections.as_slice();
+    let next_idx = AtomicUsize::new(0);
+    let next_idx_ref = &next_idx;
+
+    let (
+        sections,
+        (
+            index,
+            vocab,
+            expressions,
+            grammar_points,
+            vocab_extra,
+            expressions_extra,
+            grammar_extra,
+        ),
+    ) = std::thread::scope(|scope| {
+        let meta_handle = scope.spawn(|| {
+            (
+                bundle.index.clone(),
+                bundle.vocab.clone(),
+                bundle.expressions.clone(),
+                bundle.grammar_points.clone(),
+                bundle.vocab_extra.clone(),
+                bundle.expressions_extra.clone(),
+                bundle.grammar_extra.clone(),
+            )
+        });
+
+        let worker_count = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(2, 8)
+            .min(sec_count);
+
+        let mut handles = Vec::with_capacity(worker_count - 1);
+        for _ in 0..(worker_count - 1) {
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let i = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+                    if i >= sec_count {
+                        break;
+                    }
+                    local.push((i, sections_slice[i].clone()));
+                }
+                local
+            }));
+        }
+
+        let mut slots: Vec<Option<Section>> = (0..sec_count).map(|_| None).collect();
+        loop {
+            let i = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+            if i >= sec_count {
+                break;
+            }
+            slots[i] = Some(sections_slice[i].clone());
+        }
+        for h in handles {
+            for (i, sec) in h.join().expect("section cloner panicked") {
+                slots[i] = Some(sec);
+            }
+        }
+        let sections: Vec<Section> = slots
+            .into_iter()
+            .map(|s| s.expect("every section index cloned"))
+            .collect();
+        let meta = meta_handle.join().expect("bundle metadata cloner panicked");
+        (sections, meta)
+    });
+
+    CourseBundle {
+        index,
+        sections,
+        vocab,
+        expressions,
+        grammar_points,
+        vocab_version: bundle.vocab_version,
+        expressions_version: bundle.expressions_version,
+        grammar_version: bundle.grammar_version,
+        vocab_extra,
+        expressions_extra,
+        grammar_extra,
+    }
+}
+
 pub fn write_files_to_dir(bundle: &CourseBundle, target_dir: &Path) -> Result<(), CourseError> {
-    fs::create_dir_all(target_dir.join("sections")).map_err(|source| CourseError::Io {
-        path: target_dir.join("sections"),
+    write_files_to_dir_impl(bundle, target_dir, true)
+}
+
+/// Fast staged write for ephemeral temp directories (skips per-file `sync_all` & `.tmp` double-rename
+/// since the entire staging dir is atomically swapped into place afterwards).
+pub fn write_files_to_dir_fast(
+    bundle: &CourseBundle,
+    target_dir: &Path,
+) -> Result<(), CourseError> {
+    write_files_to_dir_impl(bundle, target_dir, false)
+}
+
+fn write_files_to_dir_impl(
+    bundle: &CourseBundle,
+    target_dir: &Path,
+    atomic_sync: bool,
+) -> Result<(), CourseError> {
+    let sections_dir = target_dir.join("sections");
+    fs::create_dir_all(&sections_dir).map_err(|source| CourseError::Io {
+        path: sections_dir,
         source,
     })?;
 
-    let mut index_copy = bundle.index.clone();
-    project_section_shells(&mut index_copy, &bundle.sections);
+    let index_ref: Cow<'_, CourseIndex> = if shells_match_sections(&bundle.index, &bundle.sections) {
+        Cow::Borrowed(&bundle.index)
+    } else {
+        let mut index_copy = bundle.index.clone();
+        project_section_shells(&mut index_copy, &bundle.sections);
+        Cow::Owned(index_copy)
+    };
+    let file_by_id: HashMap<&str, &str> = index_ref
+        .sections
+        .iter()
+        .map(|s| (s.id.as_str(), s.file.as_str()))
+        .collect();
 
-    write_json_atomic(&target_dir.join("index.json"), &index_copy)?;
+    write_json_impl(&target_dir.join("index.json"), index_ref.as_ref(), atomic_sync, false)?;
 
     for section in &bundle.sections {
-        let rel = bundle
-            .section_file_rel(&section.id)
+        let rel = file_by_id
+            .get(section.id.as_str())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(format!("sections/{}.json", section.id)));
-        write_json_atomic(&target_dir.join(rel), section)?;
+        let needs_mkdir = rel.parent() != Some(Path::new("sections"));
+        write_json_impl(&target_dir.join(&rel), section, atomic_sync, needs_mkdir)?;
     }
 
-    let language = index_copy.language.clone();
-    write_json_atomic(
-        &target_dir.join("vocab.json"),
-        &VocabFile {
-            version: bundle.vocab_version.max(1),
-            language: language.clone(),
-            words: bundle.vocab.clone(),
-            extra: bundle.vocab_extra.clone(),
-        },
-    )?;
-    write_json_atomic(
-        &target_dir.join("expressions.json"),
-        &ExpressionsFile {
-            version: bundle.expressions_version.max(1),
-            language,
-            expressions: bundle.expressions.clone(),
-            extra: bundle.expressions_extra.clone(),
-        },
-    )?;
-    write_json_atomic(
-        &target_dir.join("grammar_points.json"),
-        &GrammarPointsFile {
-            version: bundle.grammar_version,
-            grammar_points: bundle.grammar_points.clone(),
-            extra: bundle.grammar_extra.clone(),
-        },
-    )?;
+    let language = index_ref.language.as_str();
+    let vocab_ref = VocabFileRef {
+        version: bundle.vocab_version.max(1),
+        language,
+        words: &bundle.vocab,
+        extra: &bundle.vocab_extra,
+    };
+    let expr_ref = ExpressionsFileRef {
+        version: bundle.expressions_version.max(1),
+        language,
+        expressions: &bundle.expressions,
+        extra: &bundle.expressions_extra,
+    };
+    let gp_ref = GrammarPointsFileRef {
+        version: bundle.grammar_version,
+        grammar_points: &bundle.grammar_points,
+        extra: &bundle.grammar_extra,
+    };
+    write_json_impl(&target_dir.join("vocab.json"), &vocab_ref, atomic_sync, false)?;
+    write_json_impl(&target_dir.join("expressions.json"), &expr_ref, atomic_sync, false)?;
+    write_json_impl(&target_dir.join("grammar_points.json"), &gp_ref, atomic_sync, false)?;
 
     Ok(())
 }
 
-/// Copy all non-hidden `.json` files under `src` into `dst`, then prune old backups.
+/// Plan describing which course JSON files actually changed compared to the last saved snapshot.
+#[derive(Debug, Default, Clone)]
+pub struct CourseDirtyPlan {
+    pub index_changed: bool,
+    pub vocab_changed: bool,
+    pub expressions_changed: bool,
+    pub grammar_changed: bool,
+    pub changed_sections: Vec<(usize, PathBuf)>,
+    pub removed_files: Vec<PathBuf>,
+}
+
+impl CourseDirtyPlan {
+    pub fn is_empty(&self) -> bool {
+        !self.index_changed
+            && !self.vocab_changed
+            && !self.expressions_changed
+            && !self.grammar_changed
+            && self.changed_sections.is_empty()
+            && self.removed_files.is_empty()
+    }
+
+    pub fn backup_rel_paths(&self) -> Vec<PathBuf> {
+        let mut out = Vec::with_capacity(
+            4 + self.changed_sections.len() + self.removed_files.len(),
+        );
+        if self.index_changed {
+            out.push(PathBuf::from("index.json"));
+        }
+        if self.vocab_changed {
+            out.push(PathBuf::from("vocab.json"));
+        }
+        if self.expressions_changed {
+            out.push(PathBuf::from("expressions.json"));
+        }
+        if self.grammar_changed {
+            out.push(PathBuf::from("grammar_points.json"));
+        }
+        for (_, rel) in &self.changed_sections {
+            out.push(rel.clone());
+        }
+        for rel in &self.removed_files {
+            if !out.contains(rel) {
+                out.push(rel.clone());
+            }
+        }
+        out
+    }
+}
+
+/// Compute which course JSON files differ between `saved` and `current` (or are missing on disk).
+/// Expects `current.index` shells to already be projected from `current.sections`.
+pub fn compute_dirty_files(
+    saved: &CourseBundle,
+    current: &CourseBundle,
+    course_dir: &Path,
+) -> CourseDirtyPlan {
+    let lang_changed = current.index.language != saved.index.language;
+    let index_changed = current.index != saved.index || !course_dir.join("index.json").is_file();
+    let vocab_changed = lang_changed
+        || current.vocab != saved.vocab
+        || current.vocab_version != saved.vocab_version
+        || current.vocab_extra != saved.vocab_extra
+        || !course_dir.join("vocab.json").is_file();
+    let expressions_changed = lang_changed
+        || current.expressions != saved.expressions
+        || current.expressions_version != saved.expressions_version
+        || current.expressions_extra != saved.expressions_extra
+        || !course_dir.join("expressions.json").is_file();
+    let grammar_changed = current.grammar_points != saved.grammar_points
+        || current.grammar_version != saved.grammar_version
+        || current.grammar_extra != saved.grammar_extra
+        || !course_dir.join("grammar_points.json").is_file();
+
+    let saved_by_id: HashMap<&str, &Section> =
+        saved.sections.iter().map(|s| (s.id.as_str(), s)).collect();
+    let saved_file_by_id: HashMap<&str, &str> = saved
+        .index
+        .sections
+        .iter()
+        .map(|s| (s.id.as_str(), s.file.as_str()))
+        .collect();
+    let cur_file_by_id: HashMap<&str, &str> = current
+        .index
+        .sections
+        .iter()
+        .map(|s| (s.id.as_str(), s.file.as_str()))
+        .collect();
+
+    let mut changed_sections = Vec::new();
+    let mut keep_rel: HashSet<PathBuf> = HashSet::with_capacity(current.sections.len());
+
+    for (idx, sec) in current.sections.iter().enumerate() {
+        let rel_str = cur_file_by_id.get(sec.id.as_str()).copied();
+        let rel = rel_str
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(format!("sections/{}.json", sec.id)));
+        let sec_changed = match saved_by_id.get(sec.id.as_str()) {
+            None => true,
+            Some(old) => {
+                *old != sec
+                    || saved_file_by_id.get(sec.id.as_str()).copied()
+                        != Some(rel.to_string_lossy().as_ref())
+                    || !course_dir.join(&rel).is_file()
+            }
+        };
+        if sec_changed {
+            changed_sections.push((idx, rel.clone()));
+        }
+        keep_rel.insert(rel);
+    }
+
+    let mut removed_files = Vec::new();
+    let sections_dir = course_dir.join("sections");
+    if let Ok(entries) = fs::read_dir(&sections_dir) {
+        for entry in entries.flatten() {
+            let is_file = entry.file_type().map(|ft| ft.is_file()).unwrap_or(false);
+            if !is_file {
+                continue;
+            }
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Ok(rel) = path.strip_prefix(course_dir) {
+                    if !keep_rel.contains(rel) {
+                        removed_files.push(rel.to_path_buf());
+                    }
+                }
+            }
+        }
+    }
+
+    CourseDirtyPlan {
+        index_changed,
+        vocab_changed,
+        expressions_changed,
+        grammar_changed,
+        changed_sections,
+        removed_files,
+    }
+}
+
+enum DirtyWriteJob<'a> {
+    Index,
+    Section(usize, &'a Path),
+    Vocab,
+    Expressions,
+    Grammar,
+}
+
+fn run_dirty_write_job(
+    job: &DirtyWriteJob<'_>,
+    bundle: &CourseBundle,
+    target_dir: &Path,
+) -> Result<(), CourseError> {
+    let language = bundle.index.language.as_str();
+    match job {
+        DirtyWriteJob::Index => {
+            write_json_impl(&target_dir.join("index.json"), &bundle.index, false, false)
+        }
+        DirtyWriteJob::Section(sec_idx, rel) => {
+            if let Some(section) = bundle.sections.get(*sec_idx) {
+                write_json_impl(&target_dir.join(rel), section, false, false)
+            } else {
+                Ok(())
+            }
+        }
+        DirtyWriteJob::Vocab => {
+            let vocab_ref = VocabFileRef {
+                version: bundle.vocab_version.max(1),
+                language,
+                words: &bundle.vocab,
+                extra: &bundle.vocab_extra,
+            };
+            write_json_impl(&target_dir.join("vocab.json"), &vocab_ref, false, false)
+        }
+        DirtyWriteJob::Expressions => {
+            let expr_ref = ExpressionsFileRef {
+                version: bundle.expressions_version.max(1),
+                language,
+                expressions: &bundle.expressions,
+                extra: &bundle.expressions_extra,
+            };
+            write_json_impl(&target_dir.join("expressions.json"), &expr_ref, false, false)
+        }
+        DirtyWriteJob::Grammar => {
+            let gp_ref = GrammarPointsFileRef {
+                version: bundle.grammar_version,
+                grammar_points: &bundle.grammar_points,
+                extra: &bundle.grammar_extra,
+            };
+            write_json_impl(&target_dir.join("grammar_points.json"), &gp_ref, false, false)
+        }
+    }
+}
+
+/// Fast staged write of ONLY the changed course JSON files into `target_dir`.
+/// Expects `bundle.index` shells to already be projected.
+pub fn write_changed_files_to_dir_fast(
+    bundle: &CourseBundle,
+    plan: &CourseDirtyPlan,
+    target_dir: &Path,
+) -> Result<(), CourseError> {
+    if !plan.changed_sections.is_empty() {
+        let sections_dir = target_dir.join("sections");
+        fs::create_dir_all(&sections_dir).map_err(|source| CourseError::Io {
+            path: sections_dir,
+            source,
+        })?;
+        for (_, rel) in &plan.changed_sections {
+            if rel.parent() != Some(Path::new("sections")) {
+                if let Some(parent) = target_dir.join(rel).parent() {
+                    fs::create_dir_all(parent).map_err(|source| CourseError::Io {
+                        path: parent.to_path_buf(),
+                        source,
+                    })?;
+                }
+            }
+        }
+    } else if plan.index_changed
+        || plan.vocab_changed
+        || plan.expressions_changed
+        || plan.grammar_changed
+    {
+        fs::create_dir_all(target_dir).map_err(|source| CourseError::Io {
+            path: target_dir.to_path_buf(),
+            source,
+        })?;
+    }
+
+    let mut jobs: Vec<DirtyWriteJob<'_>> = Vec::with_capacity(4 + plan.changed_sections.len());
+    if plan.index_changed {
+        jobs.push(DirtyWriteJob::Index);
+    }
+    for (sec_idx, rel) in &plan.changed_sections {
+        if bundle.sections.get(*sec_idx).is_some() {
+            jobs.push(DirtyWriteJob::Section(*sec_idx, rel.as_path()));
+        }
+    }
+    if plan.vocab_changed {
+        jobs.push(DirtyWriteJob::Vocab);
+    }
+    if plan.expressions_changed {
+        jobs.push(DirtyWriteJob::Expressions);
+    }
+    if plan.grammar_changed {
+        jobs.push(DirtyWriteJob::Grammar);
+    }
+
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    if jobs.len() == 1 {
+        return run_dirty_write_job(&jobs[0], bundle, target_dir);
+    }
+
+    let job_count = jobs.len();
+    let jobs_slice = jobs.as_slice();
+    let next_idx = AtomicUsize::new(0);
+    let next_idx_ref = &next_idx;
+
+    let slots = std::thread::scope(|scope| {
+        let worker_count = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(2, 8)
+            .min(job_count);
+
+        let mut handles = Vec::with_capacity(worker_count - 1);
+        for _ in 0..(worker_count - 1) {
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let i = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+                    if i >= job_count {
+                        break;
+                    }
+                    local.push((i, run_dirty_write_job(&jobs_slice[i], bundle, target_dir)));
+                }
+                local
+            }));
+        }
+
+        let mut slots: Vec<Option<Result<(), CourseError>>> =
+            (0..job_count).map(|_| None).collect();
+        loop {
+            let i = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+            if i >= job_count {
+                break;
+            }
+            slots[i] = Some(run_dirty_write_job(&jobs_slice[i], bundle, target_dir));
+        }
+        for h in handles {
+            for (i, res) in h.join().expect("dirty file writer panicked") {
+                slots[i] = Some(res);
+            }
+        }
+        slots
+    });
+
+    for slot in slots {
+        slot.expect("every write job processed")?;
+    }
+    Ok(())
+}
+
+/// Copy ONLY the known course JSON files (`index.json`, `vocab.json`, `expressions.json`,
+/// `grammar_points.json`, and `sections/*.json`) under `src` into `dst`, then prune old backups.
+/// Never descends into `media/` or arbitrary subdirectories.
 pub fn backup_json_files(src: &Path, dst: &Path, keep: usize) -> Result<(), CourseError> {
-    copy_json_recursive(src, src, dst)?;
+    const ROOT_FILES: &[&str] = &[
+        "index.json",
+        "vocab.json",
+        "expressions.json",
+        "grammar_points.json",
+    ];
+    let mut created_dst = false;
+    for name in ROOT_FILES {
+        let path = src.join(name);
+        if path.is_file() {
+            if !created_dst {
+                fs::create_dir_all(dst).map_err(|source| CourseError::Io {
+                    path: dst.to_path_buf(),
+                    source,
+                })?;
+                created_dst = true;
+            }
+            let target = dst.join(name);
+            fs::copy(&path, &target).map_err(|source| CourseError::Io {
+                path: target,
+                source,
+            })?;
+        }
+    }
+
+    let src_sections = src.join("sections");
+    if let Ok(entries) = fs::read_dir(&src_sections) {
+        let dst_sections = dst.join("sections");
+        let mut created_sections = false;
+        for entry in entries {
+            let entry = entry.map_err(|source| CourseError::Io {
+                path: src_sections.clone(),
+                source,
+            })?;
+            let is_file = entry.file_type().map(|ft| ft.is_file()).unwrap_or(false);
+            if !is_file {
+                continue;
+            }
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if !created_sections {
+                    fs::create_dir_all(&dst_sections).map_err(|source| CourseError::Io {
+                        path: dst_sections.clone(),
+                        source,
+                    })?;
+                    created_sections = true;
+                }
+                let target = dst_sections.join(&name);
+                fs::copy(&path, &target).map_err(|source| CourseError::Io {
+                    path: target,
+                    source,
+                })?;
+            }
+        }
+    }
+
     if let Some(backup_root) = dst.parent() {
         prune_old_backups(backup_root, keep);
     }
     Ok(())
 }
 
-fn copy_json_recursive(root: &Path, current: &Path, dst_root: &Path) -> Result<(), CourseError> {
-    let entries = fs::read_dir(current).map_err(|source| CourseError::Io {
-        path: current.to_path_buf(),
-        source,
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|source| CourseError::Io {
-            path: current.to_path_buf(),
-            source,
-        })?;
-        let path = entry.path();
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with('.') {
+/// Copy only the specified relative course JSON paths that currently exist in `src` into `dst`,
+/// then prune old backups.
+pub fn backup_selected_json_files(
+    src: &Path,
+    dst: &Path,
+    rel_paths: &[PathBuf],
+    keep: usize,
+) -> Result<(), CourseError> {
+    let mut created_dst = false;
+    let mut created_sections = false;
+    let mut copied_any = false;
+    for rel in rel_paths {
+        let src_path = src.join(rel);
+        if !src_path.is_file() {
             continue;
         }
-        if path.is_dir() {
-            copy_json_recursive(root, &path, dst_root)?;
-        } else if path.extension().and_then(|e| e.to_str()) == Some("json") {
-            let rel = path.strip_prefix(root).unwrap_or(&path);
-            let target = dst_root.join(rel);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|source| CourseError::Io {
-                    path: parent.to_path_buf(),
+        let target = dst.join(rel);
+        if rel.parent() == Some(Path::new("sections")) {
+            if !created_sections {
+                let dst_sections = dst.join("sections");
+                fs::create_dir_all(&dst_sections).map_err(|source| CourseError::Io {
+                    path: dst_sections,
                     source,
                 })?;
+                created_sections = true;
+                created_dst = true;
             }
-            fs::copy(&path, &target).map_err(|source| CourseError::Io {
-                path: target,
+        } else if rel.parent().is_none_or(|p| p.as_os_str().is_empty()) {
+            if !created_dst {
+                fs::create_dir_all(dst).map_err(|source| CourseError::Io {
+                    path: dst.to_path_buf(),
+                    source,
+                })?;
+                created_dst = true;
+            }
+        } else if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|source| CourseError::Io {
+                path: parent.to_path_buf(),
                 source,
             })?;
+        }
+        fs::copy(&src_path, &target).map_err(|source| CourseError::Io {
+            path: target,
+            source,
+        })?;
+        copied_any = true;
+    }
+    if copied_any {
+        if let Some(backup_root) = dst.parent() {
+            prune_old_backups(backup_root, keep);
         }
     }
     Ok(())
@@ -331,14 +1019,11 @@ pub fn prune_old_backups(backup_root: &Path, keep: usize) {
     };
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_dir()
-                && !p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().starts_with('.'))
-                    .unwrap_or(true)
+        .filter(|e| {
+            e.file_type().map(|ft| ft.is_dir()).unwrap_or(false)
+                && !e.file_name().to_string_lossy().starts_with('.')
         })
+        .map(|e| e.path())
         .collect();
     if dirs.len() <= keep {
         return;
@@ -356,19 +1041,36 @@ pub fn replace_course_files_with(tmp_dir: &Path, course_dir: &Path) -> Result<()
     move_json_recursive(tmp_dir, tmp_dir, course_dir, &mut written_rel)?;
 
     let sections_dir = course_dir.join("sections");
-    if sections_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&sections_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                    if let Ok(rel) = path.strip_prefix(course_dir) {
-                        if !written_rel.contains(rel) {
-                            let _ = fs::remove_file(&path);
-                        }
+    if let Ok(entries) = fs::read_dir(&sections_dir) {
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+                continue;
+            }
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Ok(rel) = path.strip_prefix(course_dir) {
+                    if !written_rel.contains(rel) {
+                        let _ = fs::remove_file(&path);
                     }
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// Atomically swap ONLY staged changed `.json` files from `tmp_dir` into `course_dir`
+/// and remove explicitly deleted section files in `removed_files`.
+pub fn replace_changed_course_files(
+    tmp_dir: &Path,
+    course_dir: &Path,
+    removed_files: &[PathBuf],
+) -> Result<(), CourseError> {
+    let mut written_rel = BTreeSet::new();
+    move_json_recursive(tmp_dir, tmp_dir, course_dir, &mut written_rel)?;
+    for rel in removed_files {
+        let target = course_dir.join(rel);
+        let _ = fs::remove_file(&target);
     }
     Ok(())
 }
@@ -397,22 +1099,30 @@ fn move_json_recursive(
         path: current.to_path_buf(),
         source,
     })?;
+    let mut ensured_dir = false;
     for entry in entries {
         let entry = entry.map_err(|source| CourseError::Io {
             path: current.to_path_buf(),
             source,
         })?;
+        let ft = entry.file_type().map_err(|source| CourseError::Io {
+            path: entry.path(),
+            source,
+        })?;
         let path = entry.path();
-        if path.is_dir() {
+        if ft.is_dir() {
             move_json_recursive(tmp_root, &path, course_dir, written_rel)?;
-        } else if path.extension().and_then(|e| e.to_str()) == Some("json") {
+        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
             let rel = path.strip_prefix(tmp_root).unwrap_or(&path).to_path_buf();
             let target = course_dir.join(&rel);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|source| CourseError::Io {
-                    path: parent.to_path_buf(),
-                    source,
-                })?;
+            if !ensured_dir {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(|source| CourseError::Io {
+                        path: parent.to_path_buf(),
+                        source,
+                    })?;
+                }
+                ensured_dir = true;
             }
             if fs::rename(&path, &target).is_err() {
                 fs::copy(&path, &target).map_err(|source| CourseError::Io {
@@ -619,9 +1329,7 @@ pub fn merge_vocab_csv_rows(
             ex.level = row.level;
             ex.tags = row.tags;
             for key in ["audioAsset", "pos"] {
-                if let Some(val) = row.extra.get(key) {
-                    ex.extra.insert(key.to_string(), val.clone());
-                } else {
+                if !row.extra.contains_key(key) {
                     ex.extra.remove(key);
                 }
             }

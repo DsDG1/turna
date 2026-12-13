@@ -414,6 +414,24 @@ pub fn default_guide_page(title: &str) -> Value {
     })
 }
 
+fn take_stages_from_content(old_content: &mut Map<String, Value>) -> Vec<Value> {
+    if let Some(Value::Array(arr)) = old_content.remove("stages") {
+        return arr;
+    }
+    if let Some(Value::Array(subs)) = old_content.remove("subLessons") {
+        let mut stages = Vec::new();
+        for mut sl in subs {
+            if let Some(Value::Array(sl_stages)) =
+                sl.as_object_mut().and_then(|o| o.remove("stages"))
+            {
+                stages.extend(sl_stages);
+            }
+        }
+        return stages;
+    }
+    Vec::new()
+}
+
 /// Switch a lesson's template, preserving `linkedGrammarPointIds` and migrating existing items
 /// into the new template's primary container whenever structurally compatible.
 pub fn switch_template(lesson: &mut Lesson, new_template: TemplateType) {
@@ -422,75 +440,82 @@ pub fn switch_template(lesson: &mut Lesson, new_template: TemplateType) {
         return;
     }
 
-    let linked_gp = lesson.content.get("linkedGrammarPointIds").cloned();
-    // Collect any existing flat stages or subLesson items so switching templates does not silently
-    // discard authored work unless switching to Guide.
-    let existing_stages: Vec<Value> = if let Some(arr) = lesson.content.get("stages").and_then(Value::as_array) {
-        arr.clone()
-    } else if let Some(subs) = lesson.content.get("subLessons").and_then(Value::as_array) {
-        subs.iter()
-            .filter_map(|sl| sl.get("stages").and_then(Value::as_array))
-            .flatten()
-            .cloned()
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let existing_sub_lessons = lesson.content.get("subLessons").and_then(Value::as_array).cloned();
-    let existing_listening = lesson.content.get("listeningPhases").and_then(Value::as_array).cloned();
-    let existing_reading = lesson.content.get("readingPassage").cloned();
-    let existing_dialogue = lesson.content.get("dialogueScene").cloned();
-    let existing_pages = lesson.content.get("pages").and_then(Value::as_array).cloned();
+    let mut old_content = std::mem::take(&mut lesson.content);
+    let linked_gp = old_content.remove("linkedGrammarPointIds");
 
     let mut content = new_template.default_content();
     match new_template {
         TemplateType::Guide => {
-            if let Some(pages) = existing_pages.filter(|p| !p.is_empty()) {
-                content.insert("pages".to_string(), Value::Array(pages));
+            if let Some(Value::Array(pages)) = old_content.remove("pages") {
+                if !pages.is_empty() {
+                    content.insert("pages".to_string(), Value::Array(pages));
+                }
             }
         }
         TemplateType::Intro | TemplateType::Practice | TemplateType::Review => {
-            if let Some(subs) = existing_sub_lessons.filter(|s| !s.is_empty()) {
-                content.insert("subLessons".to_string(), Value::Array(subs));
-            } else if !existing_stages.is_empty() {
-                content.insert(
-                    "subLessons".to_string(),
-                    json!([{
-                        "id": CourseBundle::next_short_id("sl"),
-                        "name": "小课 1",
-                        "stages": existing_stages
-                    }]),
-                );
+            if let Some(Value::Array(subs)) = old_content.remove("subLessons") {
+                if !subs.is_empty() {
+                    content.insert("subLessons".to_string(), Value::Array(subs));
+                } else if let Some(Value::Array(stages)) = old_content.remove("stages") {
+                    if !stages.is_empty() {
+                        content.insert(
+                            "subLessons".to_string(),
+                            json!([{
+                                "id": CourseBundle::next_short_id("sl"),
+                                "name": "小课 1",
+                                "stages": stages
+                            }]),
+                        );
+                    }
+                }
+            } else if let Some(Value::Array(stages)) = old_content.remove("stages") {
+                if !stages.is_empty() {
+                    content.insert(
+                        "subLessons".to_string(),
+                        json!([{
+                            "id": CourseBundle::next_short_id("sl"),
+                            "name": "小课 1",
+                            "stages": stages
+                        }]),
+                    );
+                }
             }
         }
         TemplateType::Listening => {
-            if let Some(phases) = existing_listening.filter(|p| !p.is_empty()) {
-                content.insert("listeningPhases".to_string(), Value::Array(phases));
+            if let Some(Value::Array(phases)) = old_content.remove("listeningPhases") {
+                if !phases.is_empty() {
+                    content.insert("listeningPhases".to_string(), Value::Array(phases));
+                }
             }
         }
         TemplateType::Dialogue => {
-            if let Some(scene) = existing_dialogue.filter(|v| v.is_object()) {
+            if let Some(scene) = old_content.remove("dialogueScene").filter(Value::is_object) {
                 content.insert("dialogueScene".to_string(), scene);
             }
+            let existing_stages = take_stages_from_content(&mut old_content);
             if !existing_stages.is_empty() {
                 content.insert("stages".to_string(), Value::Array(existing_stages));
             }
         }
         TemplateType::Reading => {
-            if let Some(rp) = existing_reading.filter(|v| v.is_object()) {
+            if let Some(rp) = old_content.remove("readingPassage").filter(Value::is_object) {
                 content.insert("readingPassage".to_string(), rp);
             }
+            let existing_stages = take_stages_from_content(&mut old_content);
             if !existing_stages.is_empty() {
                 content.insert("stages".to_string(), Value::Array(existing_stages));
             }
         }
         TemplateType::Mastery => {
+            let existing_stages = take_stages_from_content(&mut old_content);
             if !existing_stages.is_empty() {
                 // Mastery requires a single stage: merge all items into stage 0.
                 let mut merged_items = Vec::new();
-                for st in &existing_stages {
-                    if let Some(items) = st.get("items").and_then(Value::as_array) {
-                        merged_items.extend(items.iter().cloned());
+                for mut st in existing_stages {
+                    if let Some(Value::Array(items)) =
+                        st.as_object_mut().and_then(|o| o.remove("items"))
+                    {
+                        merged_items.extend(items);
                     }
                 }
                 if !merged_items.is_empty() {
@@ -506,6 +531,7 @@ pub fn switch_template(lesson: &mut Lesson, new_template: TemplateType) {
             }
         }
         TemplateType::Legacy => {
+            let existing_stages = take_stages_from_content(&mut old_content);
             if !existing_stages.is_empty() {
                 content.insert("stages".to_string(), Value::Array(existing_stages));
             }
@@ -515,7 +541,7 @@ pub fn switch_template(lesson: &mut Lesson, new_template: TemplateType) {
     if let Some(gp) = linked_gp {
         content.insert("linkedGrammarPointIds".to_string(), gp);
     }
-    // Preserve `reviewPolicy` (for review/mastery/legacy) and any unknown/custom keys
+    // Preserve `reviewPolicy` (for review) and any unknown/custom keys
     // inside `lesson.content` rather than silently stripping user-authored metadata.
     const STRUCTURAL_KEYS: &[&str] = &[
         "pages",
@@ -526,12 +552,12 @@ pub fn switch_template(lesson: &mut Lesson, new_template: TemplateType) {
         "dialogueScene",
         "linkedGrammarPointIds",
     ];
-    for (k, v) in &lesson.content {
-        if !STRUCTURAL_KEYS.contains(&k.as_str()) && !content.contains_key(k) {
+    for (k, v) in old_content {
+        if !STRUCTURAL_KEYS.contains(&k.as_str()) && !content.contains_key(&k) {
             if k == "reviewPolicy" && new_template != TemplateType::Review {
                 continue;
             }
-            content.insert(k.clone(), v.clone());
+            content.insert(k, v);
         }
     }
 
@@ -547,18 +573,19 @@ pub fn normalize_item(item: &mut Value) {
     let Some(obj) = item.as_object_mut() else {
         return;
     };
-    let rt_str = obj
+    let Some(it) = obj
         .get("runtimeType")
         .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let Some(it) = InteractionType::from_str_opt(&rt_str) else {
+        .and_then(InteractionType::from_str_opt)
+    else {
         return;
     };
     // Migrate legacy `correctAnswer` into `answer` / `expected` if needed.
     if let Some(legacy_ans) = obj.remove("correctAnswer") {
         let target_key = match it {
-            InteractionType::TranslateSentence | InteractionType::TypeTheWord | InteractionType::Dictation => "expected",
+            InteractionType::TranslateSentence
+            | InteractionType::TypeTheWord
+            | InteractionType::Dictation => "expected",
             InteractionType::ImageRecall => "answerText",
             InteractionType::ReadingShortAnswer => "expectedAnswer",
             _ => "answer",
@@ -567,17 +594,30 @@ pub fn normalize_item(item: &mut Value) {
             obj.insert(target_key.to_string(), legacy_ans);
         }
     }
-    let defaults = it.default_item_json();
-    if let Some(def_map) = defaults.as_object() {
-        for (k, v) in def_map {
-            let missing_or_empty_id = k == "id"
-                && obj
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(|s| s.trim().is_empty())
-                    .unwrap_or(true);
-            if missing_or_empty_id || !obj.contains_key(k) {
-                obj.insert(k.clone(), v.clone());
+    let needs_id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true);
+    let needs_any_default = needs_id
+        || it
+            .field_specs()
+            .iter()
+            .any(|spec| spec.required && !obj.contains_key(spec.name))
+        || match it {
+            InteractionType::MultiSelect => {
+                !obj.contains_key("minSelections") || !obj.contains_key("maxSelections")
+            }
+            InteractionType::ListenOnly | InteractionType::ReadAloud => !obj.contains_key("prompt"),
+            _ => false,
+        };
+    if needs_any_default {
+        if let Value::Object(def_map) = it.default_item_json() {
+            for (k, v) in def_map {
+                let missing_or_empty_id = k == "id" && needs_id;
+                if missing_or_empty_id || !obj.contains_key(&k) {
+                    obj.insert(k, v);
+                }
             }
         }
     }
@@ -700,7 +740,26 @@ impl InteractionType {
     }
 
     pub fn from_str_opt(s: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|t| t.as_str() == s)
+        match s {
+            "showWord" => Some(InteractionType::ShowWord),
+            "multipleChoice" => Some(InteractionType::MultipleChoice),
+            "multiSelect" => Some(InteractionType::MultiSelect),
+            "fillBlank" => Some(InteractionType::FillBlank),
+            "translateSentence" => Some(InteractionType::TranslateSentence),
+            "listenAndPick" => Some(InteractionType::ListenAndPick),
+            "typeTheWord" => Some(InteractionType::TypeTheWord),
+            "listenOnly" => Some(InteractionType::ListenOnly),
+            "reorderSentence" => Some(InteractionType::ReorderSentence),
+            "readingMcq" => Some(InteractionType::ReadingMcq),
+            "readingTrueFalse" => Some(InteractionType::ReadingTrueFalse),
+            "readingShortAnswer" => Some(InteractionType::ReadingShortAnswer),
+            "ankiCard" => Some(InteractionType::AnkiCard),
+            "ankiHtmlCard" => Some(InteractionType::AnkiHtmlCard),
+            "readAloud" => Some(InteractionType::ReadAloud),
+            "imageRecall" => Some(InteractionType::ImageRecall),
+            "dictation" => Some(InteractionType::Dictation),
+            _ => None,
+        }
     }
 
     pub fn label(self) -> &'static str {

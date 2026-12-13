@@ -36,15 +36,15 @@ fn is_ignored_punctuation(ch: char) -> bool {
     )
 }
 
-fn number_to_turkish_word(s: &str) -> Option<&'static str> {
+fn number_to_folded_turkish_word(s: &str) -> Option<&'static str> {
     match s {
-        "0" => Some("sıfır"),
+        "0" => Some("sifir"),
         "1" => Some("bir"),
         "2" => Some("iki"),
         "3" => Some("üç"),
         "4" => Some("dört"),
         "5" => Some("beş"),
-        "6" => Some("altı"),
+        "6" => Some("alti"),
         "7" => Some("yedi"),
         "8" => Some("sekiz"),
         "9" => Some("dokuz"),
@@ -156,48 +156,62 @@ fn normalize_folded_token(token: &str) -> String {
 }
 
 fn tokenize_read_aloud(text: &str) -> Vec<ReadAloudToken> {
-    let cleaned: String = text
-        .chars()
-        .map(|ch| if is_word_rune(ch) { ch } else { ' ' })
-        .collect();
-    cleaned
-        .split_whitespace()
-        .filter(|w| !w.is_empty())
-        .map(|w| ReadAloudToken {
+    let mut tokens = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in text.char_indices() {
+        if is_word_rune(ch) {
+            if start.is_none() {
+                start = Some(idx);
+            }
+        } else if let Some(s) = start.take() {
+            let w = &text[s..idx];
+            tokens.push(ReadAloudToken {
+                raw: w.to_string(),
+                folded: normalize_folded_token(w),
+            });
+        }
+    }
+    if let Some(s) = start {
+        let w = &text[s..];
+        tokens.push(ReadAloudToken {
             raw: w.to_string(),
             folded: normalize_folded_token(w),
-        })
-        .collect()
+        });
+    }
+    tokens
 }
 
 fn edit_distance_at_most_1(a: &str, b: &str) -> bool {
-    let ac: Vec<char> = a.chars().collect();
-    let bc: Vec<char> = b.chars().collect();
-    if ac.len().abs_diff(bc.len()) > 1 {
-        return false;
+    let mut ac = a.chars();
+    let mut bc = b.chars();
+    loop {
+        match (ac.clone().next(), bc.clone().next()) {
+            (None, None) => return true,
+            (Some(ca), Some(cb)) if ca == cb => {
+                ac.next();
+                bc.next();
+            }
+            _ => {
+                let mut a_sub = ac.clone();
+                let mut b_sub = bc.clone();
+                if a_sub.next().is_some()
+                    && b_sub.next().is_some()
+                    && a_sub.as_str() == b_sub.as_str()
+                {
+                    return true;
+                }
+                let mut b_del = bc.clone();
+                if b_del.next().is_some() && ac.as_str() == b_del.as_str() {
+                    return true;
+                }
+                let mut a_del = ac;
+                if a_del.next().is_some() && a_del.as_str() == bc.as_str() {
+                    return true;
+                }
+                return false;
+            }
+        }
     }
-    let (mut i, mut j, mut edits) = (0usize, 0usize, 0usize);
-    while i < ac.len() && j < bc.len() {
-        if ac[i] == bc[j] {
-            i += 1;
-            j += 1;
-            continue;
-        }
-        edits += 1;
-        if edits > 1 {
-            return false;
-        }
-        if ac.len() == bc.len() {
-            i += 1;
-            j += 1;
-        } else if ac.len() < bc.len() {
-            j += 1;
-        } else {
-            i += 1;
-        }
-    }
-    edits += (ac.len() - i) + (bc.len() - j);
-    edits <= 1
 }
 
 /// Fuzzy word-level equality mirroring `matchesWord` in `read_aloud_scoring.dart`.
@@ -205,8 +219,8 @@ pub fn matches_read_aloud_word(reference: &str, heard: &str) -> bool {
     if reference == heard {
         return true;
     }
-    if number_to_turkish_word(reference).is_some_and(|w| fold_turkish(w) == heard)
-        || number_to_turkish_word(heard).is_some_and(|w| fold_turkish(w) == reference)
+    if number_to_folded_turkish_word(reference) == Some(heard)
+        || number_to_folded_turkish_word(heard) == Some(reference)
     {
         return true;
     }
@@ -223,6 +237,9 @@ pub fn matches_read_aloud_word(reference: &str, heard: &str) -> bool {
     if short_len >= 4 && long.starts_with(short) {
         return true;
     }
+    if r_len.abs_diff(h_len) > 1 {
+        return false;
+    }
     edit_distance_at_most_1(reference, heard)
 }
 
@@ -232,26 +249,31 @@ pub fn score_read_aloud(reference: &str, transcript: &str) -> ReadAloudScore {
     let heard_words = tokenize_read_aloud(transcript);
     let n = ref_words.len();
     let m = heard_words.len();
+    let stride = m + 1;
 
-    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    let mut dp = vec![0usize; (n + 1) * stride];
     for i in (0..n).rev() {
+        let row = i * stride;
+        let next_row = (i + 1) * stride;
         for j in (0..m).rev() {
-            let skip = dp[i + 1][j].max(dp[i][j + 1]);
+            let skip = dp[next_row + j].max(dp[row + j + 1]);
             let pair = if matches_read_aloud_word(&ref_words[i].folded, &heard_words[j].folded) {
-                1 + dp[i + 1][j + 1]
+                1 + dp[next_row + j + 1]
             } else {
                 0
             };
-            dp[i][j] = pair.max(skip);
+            dp[row + j] = pair.max(skip);
         }
     }
 
     let mut outcomes = Vec::with_capacity(n);
     let (mut i, mut j) = (0usize, 0usize);
     while i < n {
+        let cur = dp[i * stride + j];
+        let next_row = (i + 1) * stride;
         if j < m
             && matches_read_aloud_word(&ref_words[i].folded, &heard_words[j].folded)
-            && 1 + dp[i + 1][j + 1] == dp[i][j]
+            && 1 + dp[next_row + j + 1] == cur
         {
             outcomes.push(ReadAloudWordOutcome {
                 word: ref_words[i].raw.clone(),
@@ -260,7 +282,7 @@ pub fn score_read_aloud(reference: &str, transcript: &str) -> ReadAloudScore {
             });
             i += 1;
             j += 1;
-        } else if dp[i + 1][j] == dp[i][j] {
+        } else if dp[next_row + j] == cur {
             outcomes.push(ReadAloudWordOutcome {
                 word: ref_words[i].raw.clone(),
                 matched: false,
@@ -360,28 +382,30 @@ pub fn sample_review_pool(
     let target = items.len().min(rng.next_range(min_items, max_items));
     let raw_weights = policy.get("typeWeights").and_then(Value::as_object);
 
-    let mut remaining = items.to_vec();
-    let mut selected = Vec::with_capacity(target);
-
-    for _ in 0..target {
-        let mut weights = Vec::with_capacity(remaining.len());
-        for item in &remaining {
+    let mut remaining: Vec<(usize, f64)> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
             let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
             let w = raw_weights
                 .and_then(|m| m.get(rt))
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite() && *v > 0.0)
                 .unwrap_or(1.0);
-            weights.push(w);
-        }
-        let total: f64 = weights.iter().sum();
-        let idx = if total <= 0.0 {
+            (i, w)
+        })
+        .collect();
+    let mut selected = Vec::with_capacity(target);
+
+    for _ in 0..target {
+        let total: f64 = remaining.iter().map(|(_, w)| *w).sum();
+        let pos = if total <= 0.0 {
             rng.next_range(0, remaining.len().saturating_sub(1))
         } else {
             let pick = rng.next_f64() * total;
             let mut acc = 0.0;
             let mut chosen = remaining.len() - 1;
-            for (cand_idx, w) in weights.iter().enumerate() {
+            for (cand_idx, (_, w)) in remaining.iter().enumerate() {
                 acc += *w;
                 if pick <= acc {
                     chosen = cand_idx;
@@ -390,7 +414,8 @@ pub fn sample_review_pool(
             }
             chosen
         };
-        selected.push(remaining.remove(idx));
+        let (orig_idx, _) = remaining.remove(pos);
+        selected.push(items[orig_idx].clone());
     }
 
     selected

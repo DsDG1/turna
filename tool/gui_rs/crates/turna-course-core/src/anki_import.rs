@@ -5,9 +5,10 @@
 //! queries decks/models/notes/cards via bundled SQLite (`rusqlite`),
 //! and builds valid `Section` structs containing `ankiCard` interactions ready for `merge.rs`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::Read;
+use std::io;
 use std::path::Path;
 
 use regex::Regex;
@@ -66,33 +67,64 @@ pub struct AnkiCollection {
     pub media: HashMap<String, String>,
 }
 
+use std::sync::OnceLock;
+
 /// Strip basic HTML tags and common entities from Anki card field content.
 /// Mirrors `anki_import.py:_strip_html`.
 pub fn strip_html(html: &str) -> String {
-    let br_re = Regex::new(r"(?i)<br\s*/?>").expect("valid regex");
-    let sound_re = Regex::new(r"\[sound:[^\]]+\]").expect("valid regex");
-    let tag_re = Regex::new(r"<[^>]+>").expect("valid regex");
-    let step1 = br_re.replace_all(html, "\n");
-    let step2 = sound_re.replace_all(&step1, "");
-    let step3 = tag_re.replace_all(&step2, "");
-    step3
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .trim()
-        .to_string()
+    if !html.bytes().any(|b| matches!(b, b'<' | b'[' | b'&')) {
+        return html.trim().to_string();
+    }
+    static BR_RE: OnceLock<Regex> = OnceLock::new();
+    static SOUND_RE: OnceLock<Regex> = OnceLock::new();
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+
+    let mut cur: Cow<'_, str> = Cow::Borrowed(html);
+    if cur.contains('<') {
+        let br_re = BR_RE.get_or_init(|| Regex::new(r"(?i)<br\s*/?>").expect("valid regex"));
+        if let Cow::Owned(replaced) = br_re.replace_all(&cur, "\n") {
+            cur = Cow::Owned(replaced);
+        }
+    }
+    if cur.contains('[') {
+        let sound_re =
+            SOUND_RE.get_or_init(|| Regex::new(r"\[sound:[^\]]+\]").expect("valid regex"));
+        if let Cow::Owned(replaced) = sound_re.replace_all(&cur, "") {
+            cur = Cow::Owned(replaced);
+        }
+    }
+    if cur.contains('<') {
+        let tag_re = TAG_RE.get_or_init(|| Regex::new(r"<[^>]+>").expect("valid regex"));
+        if let Cow::Owned(replaced) = tag_re.replace_all(&cur, "") {
+            cur = Cow::Owned(replaced);
+        }
+    }
+    if cur.contains('&') {
+        return cur
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .trim()
+            .to_string();
+    }
+    cur.trim().to_string()
 }
 
 fn extract_anki_media_refs(
     fields: &[String],
     known_media: &std::collections::HashSet<&str>,
 ) -> (Vec<String>, Vec<String>) {
-    let sound_re = Regex::new(r"\[sound:([^\]]+)\]").expect("valid regex");
-    let img_re = Regex::new(r#"(?i)<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))"#)
-        .expect("valid regex");
+    static SOUND_CAP_RE: OnceLock<Regex> = OnceLock::new();
+    static IMG_CAP_RE: OnceLock<Regex> = OnceLock::new();
+    let sound_re =
+        SOUND_CAP_RE.get_or_init(|| Regex::new(r"\[sound:([^\]]+)\]").expect("valid regex"));
+    let img_re = IMG_CAP_RE.get_or_init(|| {
+        Regex::new(r#"(?i)<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))"#)
+            .expect("valid regex")
+    });
     let mut audio_assets = Vec::new();
     let mut image_assets = Vec::new();
     for field in fields {
@@ -218,30 +250,22 @@ pub fn parse_apkg(apkg_path: &Path) -> Result<AnkiCollection, String> {
 
     let tmp_dir = tempfile::tempdir().map_err(|e| format!("创建临时目录失败: {e}"))?;
     let mut db_path = None;
-    let mut media_map: HashMap<String, String> = HashMap::new();
-
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| format!("读取 ZIP 条目失败: {e}"))?;
-        let name = entry.name().to_string();
-        if name == "collection.anki21" || (name == "collection.anki2" && db_path.is_none()) {
-            let out = tmp_dir.path().join(&name);
-            let mut bytes = Vec::new();
-            entry
-                .read_to_end(&mut bytes)
-                .map_err(|e| format!("解压 {name} 失败: {e}"))?;
-            fs::write(&out, &bytes).map_err(|e| format!("写入临时库失败: {e}"))?;
+    for candidate in ["collection.anki21", "collection.anki2"] {
+        if let Ok(mut entry) = archive.by_name(candidate) {
+            let out = tmp_dir.path().join(candidate);
+            let mut out_file =
+                fs::File::create(&out).map_err(|e| format!("写入临时库失败: {e}"))?;
+            io::copy(&mut entry, &mut out_file)
+                .map_err(|e| format!("解压 {candidate} 失败: {e}"))?;
             db_path = Some(out);
-        } else if name == "media" {
-            let mut raw = String::new();
-            if entry.read_to_string(&mut raw).is_ok() {
-                if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&raw) {
-                    media_map = map;
-                }
-            }
+            break;
         }
     }
+
+    let media_map: HashMap<String, String> = match archive.by_name("media") {
+        Ok(entry) => serde_json::from_reader(entry).unwrap_or_default(),
+        Err(_) => HashMap::new(),
+    };
 
     let db_path = db_path
         .ok_or_else(|| "归档中未找到 collection.anki21 或 collection.anki2 数据库".to_string())?;
@@ -418,19 +442,21 @@ pub fn convert_apkg_to_sections(
         top_decks = collection.decks.values().collect();
     }
 
+    let mut children_by_parent: HashMap<i64, Vec<&AnkiDeck>> = HashMap::new();
+    for d in collection.decks.values() {
+        if d.parent_id != 0 && d.parent_id != d.id {
+            children_by_parent.entry(d.parent_id).or_default().push(d);
+        }
+    }
+
     let mut sections = Vec::new();
     for deck in top_decks {
         if deck.id == 1 && deck.name == "Default" && !cards_by_deck.contains_key(&deck.id) {
             continue;
         }
-        let child_decks: Vec<&AnkiDeck> = collection
-            .decks
-            .values()
-            .filter(|d| d.parent_id == deck.id && d.id != deck.id)
-            .collect();
 
         let mut units = Vec::new();
-        if !child_decks.is_empty() {
+        if let Some(child_decks) = children_by_parent.get(&deck.id) {
             for child in child_decks {
                 if let Some(cc) = cards_by_deck.get(&child.id) {
                     if let Some(u) = build_anki_unit(

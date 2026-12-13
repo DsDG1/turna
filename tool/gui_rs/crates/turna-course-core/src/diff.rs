@@ -57,7 +57,7 @@ impl StructuralDiffReport {
     }
 }
 
-fn extract_embedded_map<'a>(sec: &'a Section, key: &str) -> BTreeMap<String, &'a Value> {
+fn extract_embedded_map<'a>(sec: &'a Section, key: &str) -> BTreeMap<&'a str, &'a Value> {
     sec.extra
         .get(key)
         .and_then(Value::as_array)
@@ -68,7 +68,7 @@ fn extract_embedded_map<'a>(sec: &'a Section, key: &str) -> BTreeMap<String, &'a
                     if id.is_empty() {
                         None
                     } else {
-                        Some((id.to_string(), v))
+                        Some((id, v))
                     }
                 })
                 .collect()
@@ -87,31 +87,40 @@ fn diff_embedded_resource_array(
     let b_map = extract_embedded_map(before, key);
     let a_map = extract_embedded_map(after, key);
 
-    for (id, av) in &a_map {
-        let label = av
-            .get(label_field)
-            .and_then(Value::as_str)
-            .unwrap_or(id)
-            .to_string();
+    for (&id, av) in &a_map {
         match b_map.get(id) {
-            None => entries.push(StructuralDiffEntry {
-                kind: DiffKind::Added,
-                category: category.to_string(),
-                id: id.clone(),
-                label,
-                detail: format!("新增内嵌 {category}"),
-            }),
-            Some(bv) if *bv != *av => entries.push(StructuralDiffEntry {
-                kind: DiffKind::Modified,
-                category: category.to_string(),
-                id: id.clone(),
-                label,
-                detail: format!("修改内嵌 {category}"),
-            }),
+            None => {
+                let label = av
+                    .get(label_field)
+                    .and_then(Value::as_str)
+                    .unwrap_or(id)
+                    .to_string();
+                entries.push(StructuralDiffEntry {
+                    kind: DiffKind::Added,
+                    category: category.to_string(),
+                    id: id.to_string(),
+                    label,
+                    detail: format!("新增内嵌 {category}"),
+                });
+            }
+            Some(bv) if *bv != *av => {
+                let label = av
+                    .get(label_field)
+                    .and_then(Value::as_str)
+                    .unwrap_or(id)
+                    .to_string();
+                entries.push(StructuralDiffEntry {
+                    kind: DiffKind::Modified,
+                    category: category.to_string(),
+                    id: id.to_string(),
+                    label,
+                    detail: format!("修改内嵌 {category}"),
+                });
+            }
             _ => {}
         }
     }
-    for (id, bv) in &b_map {
+    for (&id, bv) in &b_map {
         if !a_map.contains_key(id) {
             let label = bv
                 .get(label_field)
@@ -121,7 +130,7 @@ fn diff_embedded_resource_array(
             entries.push(StructuralDiffEntry {
                 kind: DiffKind::Removed,
                 category: category.to_string(),
-                id: id.clone(),
+                id: id.to_string(),
                 label,
                 detail: format!("删除内嵌 {category}"),
             });
@@ -232,7 +241,9 @@ pub fn diff_sections(before: &Section, after: &Section) -> StructuralDiffReport 
                     ),
                 }),
                 Some(bl) if *bl != *al => {
-                    let delta = al.item_count() as isize - bl.item_count() as isize;
+                    let before_count = bl.item_count();
+                    let after_count = al.item_count();
+                    let delta = after_count as isize - before_count as isize;
                     let delta_str = if delta > 0 {
                         format!("+{delta} 题/页")
                     } else if delta < 0 {
@@ -249,8 +260,8 @@ pub fn diff_sections(before: &Section, after: &Section) -> StructuralDiffReport 
                             "[{}] {}（{} → {}）",
                             al.template_type().label(),
                             delta_str,
-                            bl.item_count(),
-                            al.item_count()
+                            before_count,
+                            after_count
                         ),
                     });
                 }
