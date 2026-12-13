@@ -6,10 +6,10 @@
 //!
 //! Mirrors `tool/gui/src/teacher/*`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use egui::{Color32, RichText, ScrollArea, TextEdit, Ui, Vec2};
+use egui::{RichText, ScrollArea, TextEdit, Ui, Vec2};
 use serde_json::{json, Value};
 use turna_course_core::{
     arrange_choice, export_vocab_csv, import_vocab_csv, iter_lesson_interactions,
@@ -20,8 +20,14 @@ use turna_course_core::{
 
 use crate::icons::Icon;
 use crate::media_player::{show_audio_preview_bar_for_lang, show_image_preview_for_lang};
-use crate::theme::{palette, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
-use crate::ui_kit::{elevated_card, pill_badge, secondary_button, segmented_tabs};
+use crate::theme::{
+    interaction_category_color, palette, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER,
+};
+use crate::ui_kit::{
+    accent_card, clamped_field_width, clamped_width, icon_only_button, inset_panel, pane_header,
+    progress_bar_styled, responsive_action_row, secondary_button, segmented_tabs, soft_badge,
+    stat_pill, surface_card,
+};
 use crate::views::blueprint::show_lesson_blueprint;
 use crate::views::SelectedNode;
 
@@ -45,6 +51,56 @@ pub enum TeacherAction {
         item_index: usize,
         instruction: String,
     },
+}
+
+enum PendingTeacherUndo {
+    Lesson {
+        section_id: String,
+        unit_id: String,
+        lesson_id: String,
+        before: Lesson,
+        prev_rev: u64,
+    },
+    VocabRow {
+        idx: usize,
+        before: VocabEntry,
+        prev_rev: u64,
+    },
+}
+
+fn has_edit_input_events(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::Text(_)
+                    | egui::Event::Key { .. }
+                    | egui::Event::Paste(_)
+                    | egui::Event::Cut
+                    | egui::Event::PointerButton { .. }
+            )
+        })
+    })
+}
+
+fn teacher_vocab_haystack(v: &VocabEntry) -> String {
+    let mut s = String::with_capacity(v.term.len() + v.translation.len() + 24);
+    s.push_str(&v.term);
+    s.push('\n');
+    s.push_str(&v.translation);
+    for t in &v.tags {
+        s.push('\n');
+        s.push_str(t);
+    }
+    s.to_lowercase()
+}
+
+struct CachedLessonChoice {
+    section_id: String,
+    unit_id: String,
+    lesson_id: String,
+    label: String,
+    search_low: String,
 }
 
 pub struct TeacherViewState {
@@ -82,8 +138,32 @@ pub struct TeacherViewState {
     pub freeform_ai_instruction: String,
     pub teacher_vocab_search: String,
     pub teacher_vocab_notice: Option<(String, bool)>,
-    undo_pending_base: Option<CourseBundle>,
+    undo_pending: Option<PendingTeacherUndo>,
     undo_last_touch: Option<Instant>,
+    inline_lesson_base: Option<(String, String, String, u64, Lesson)>,
+    // Resource options & O(1) lookup maps keyed by store.resources_revision()
+    opts_cache_rev: Option<u64>,
+    cached_vocab_opts: Vec<(String, String)>,
+    cached_expr_opts: Vec<(String, String)>,
+    cached_grammar_opts: Vec<(String, String)>,
+    vocab_id_index: HashMap<String, usize>,
+    expr_id_index: HashMap<String, usize>,
+    grammar_id_index: HashMap<String, usize>,
+    // Pre-lowercased vocab search haystacks & cached filters (teacher vocab table + word picker)
+    vocab_haystacks_rev: Option<u64>,
+    vocab_haystacks: Vec<String>,
+    cached_vocab_filter: Option<(u64, String, Vec<usize>)>,
+    word_picker_filter_cache: Option<(u64, String, Vec<usize>)>,
+    // Searchable virtualized lesson picker cache keyed by store.structure_revision()
+    lesson_picker_search: String,
+    lesson_choices_rev: Option<u64>,
+    cached_lesson_choices: Vec<CachedLessonChoice>,
+    lesson_picker_filtered: Option<(u64, String, Vec<usize>)>,
+    // Tryout items + dialogue char info + interactionId index cache keyed by content_revision()
+    cached_tryout_key: Option<(u64, String, u64)>,
+    cached_tryout_items: Vec<Value>,
+    cached_tryout_id_map: HashMap<String, usize>,
+    cached_dialogue_chars: HashMap<String, (String, Option<String>)>,
 }
 
 impl Default for TeacherViewState {
@@ -121,8 +201,28 @@ impl Default for TeacherViewState {
             freeform_ai_instruction: String::new(),
             teacher_vocab_search: String::new(),
             teacher_vocab_notice: None,
-            undo_pending_base: None,
+            undo_pending: None,
             undo_last_touch: None,
+            inline_lesson_base: None,
+            opts_cache_rev: None,
+            cached_vocab_opts: Vec::new(),
+            cached_expr_opts: Vec::new(),
+            cached_grammar_opts: Vec::new(),
+            vocab_id_index: HashMap::new(),
+            expr_id_index: HashMap::new(),
+            grammar_id_index: HashMap::new(),
+            vocab_haystacks_rev: None,
+            vocab_haystacks: Vec::new(),
+            cached_vocab_filter: None,
+            word_picker_filter_cache: None,
+            lesson_picker_search: String::new(),
+            lesson_choices_rev: None,
+            cached_lesson_choices: Vec::new(),
+            lesson_picker_filtered: None,
+            cached_tryout_key: None,
+            cached_tryout_items: Vec::new(),
+            cached_tryout_id_map: HashMap::new(),
+            cached_dialogue_chars: HashMap::new(),
         }
     }
 }
@@ -133,31 +233,205 @@ impl TeacherViewState {
         self.reset_lesson("");
         self.word_picker_selected.clear();
         self.teacher_vocab_notice = None;
-        self.undo_pending_base = None;
+        self.undo_pending = None;
         self.undo_last_touch = None;
+        self.inline_lesson_base = None;
+        self.opts_cache_rev = None;
+        self.cached_vocab_opts.clear();
+        self.cached_expr_opts.clear();
+        self.cached_grammar_opts.clear();
+        self.vocab_id_index.clear();
+        self.expr_id_index.clear();
+        self.grammar_id_index.clear();
+        self.vocab_haystacks_rev = None;
+        self.vocab_haystacks.clear();
+        self.cached_vocab_filter = None;
+        self.word_picker_filter_cache = None;
+        self.lesson_picker_search.clear();
+        self.lesson_choices_rev = None;
+        self.cached_lesson_choices.clear();
+        self.lesson_picker_filtered = None;
+        self.cached_tryout_key = None;
+        self.cached_tryout_items.clear();
+        self.cached_tryout_id_map.clear();
+        self.cached_dialogue_chars.clear();
     }
 
     pub fn flush_pending_undo(&mut self, store: &mut CourseStore) {
-        if let Some(base) = self.undo_pending_base.take() {
-            self.undo_last_touch = None;
-            store.push_undo_if_changed(base);
-        }
-    }
-
-    fn record_debounced_undo(&mut self, store: &mut CourseStore, before: CourseBundle) {
-        if store.bundle != before {
-            if self.undo_pending_base.is_none() {
-                self.undo_pending_base = Some(before);
-            }
-            self.undo_last_touch = Some(Instant::now());
-        } else if let Some(last) = self.undo_last_touch {
-            if last.elapsed() >= Duration::from_millis(800) {
-                if let Some(base) = self.undo_pending_base.take() {
-                    self.undo_last_touch = None;
-                    store.push_undo_if_changed(base);
+        self.undo_last_touch = None;
+        if let Some(pending) = self.undo_pending.take() {
+            match pending {
+                PendingTeacherUndo::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                    before,
+                    prev_rev,
+                } => {
+                    store.push_lesson_undo(section_id, unit_id, lesson_id, before, Some(prev_rev));
+                }
+                PendingTeacherUndo::VocabRow {
+                    idx,
+                    before,
+                    prev_rev,
+                } => {
+                    store.push_vocab_row_undo(idx, before, Some(prev_rev));
                 }
             }
         }
+    }
+
+    fn flush_debounced_undo_if_idle(&mut self, store: &mut CourseStore) {
+        if let Some(last) = self.undo_last_touch {
+            if last.elapsed() >= Duration::from_millis(800) {
+                self.flush_pending_undo(store);
+            }
+        }
+    }
+
+    fn ensure_resource_opts(&mut self, store: &CourseStore) {
+        let rev = store.resources_revision();
+        if self.opts_cache_rev == Some(rev) {
+            return;
+        }
+        self.cached_vocab_opts = store
+            .bundle
+            .vocab
+            .iter()
+            .map(|v| (v.id.clone(), format!("{} — {} ({})", v.term, v.translation, v.id)))
+            .collect();
+        self.cached_expr_opts = store
+            .bundle
+            .expressions
+            .iter()
+            .map(|e| (e.id.clone(), format!("{} — {} ({})", e.term, e.translation, e.id)))
+            .collect();
+        self.cached_grammar_opts = store
+            .bundle
+            .grammar_points
+            .iter()
+            .map(|g| (g.id.clone(), format!("{} ({})", g.title, g.id)))
+            .collect();
+        self.vocab_id_index = store
+            .bundle
+            .vocab
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (v.id.clone(), i))
+            .collect();
+        self.expr_id_index = store
+            .bundle
+            .expressions
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id.clone(), i))
+            .collect();
+        self.grammar_id_index = store
+            .bundle
+            .grammar_points
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (g.id.clone(), i))
+            .collect();
+        self.opts_cache_rev = Some(rev);
+    }
+
+    fn ensure_vocab_haystacks(&mut self, store: &CourseStore) {
+        let rev = store.resources_revision();
+        if self.vocab_haystacks_rev == Some(rev)
+            && self.vocab_haystacks.len() == store.bundle.vocab.len()
+        {
+            return;
+        }
+        self.vocab_haystacks = store
+            .bundle
+            .vocab
+            .iter()
+            .map(teacher_vocab_haystack)
+            .collect();
+        self.vocab_haystacks_rev = Some(rev);
+    }
+
+    fn ensure_vocab_filter(&mut self, store: &CourseStore, query: &str) {
+        let rev = store.resources_revision();
+        if let Some((c_rev, ref c_q, _)) = self.cached_vocab_filter {
+            if c_rev == rev && c_q == query {
+                return;
+            }
+        }
+        let indices: Vec<usize> = if query.is_empty() {
+            (0..store.bundle.vocab.len()).collect()
+        } else {
+            self.ensure_vocab_haystacks(store);
+            self.vocab_haystacks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, hay)| hay.contains(query).then_some(i))
+                .collect()
+        };
+        self.cached_vocab_filter = Some((rev, query.to_string(), indices));
+    }
+
+    fn ensure_word_picker_filter(&mut self, store: &CourseStore) {
+        let rev = store.resources_revision();
+        if let Some((c_rev, ref c_raw, _)) = self.word_picker_filter_cache {
+            if c_rev == rev && c_raw == &self.word_picker_search {
+                return;
+            }
+        }
+        let q = self.word_picker_search.trim().to_lowercase();
+        let indices: Vec<usize> = if q.is_empty() {
+            (0..store.bundle.vocab.len()).collect()
+        } else {
+            self.ensure_vocab_haystacks(store);
+            self.vocab_haystacks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, hay)| hay.contains(&q).then_some(i))
+                .collect()
+        };
+        self.word_picker_filter_cache = Some((rev, self.word_picker_search.clone(), indices));
+    }
+
+    fn ensure_lesson_picker_choices(&mut self, store: &CourseStore) {
+        let srev = store.structure_revision();
+        if self.lesson_choices_rev != Some(srev) {
+            let mut choices = Vec::new();
+            for s in &store.bundle.sections {
+                for u in &s.units {
+                    for l in &u.lessons {
+                        let label = format!("{} / {} / {}", s.name, u.name, l.name);
+                        let search_low = format!("{label} {}", l.id).to_lowercase();
+                        choices.push(CachedLessonChoice {
+                            section_id: s.id.clone(),
+                            unit_id: u.id.clone(),
+                            lesson_id: l.id.clone(),
+                            label,
+                            search_low,
+                        });
+                    }
+                }
+            }
+            self.cached_lesson_choices = choices;
+            self.lesson_choices_rev = Some(srev);
+            self.lesson_picker_filtered = None;
+        }
+        if let Some((f_rev, ref f_raw, _)) = self.lesson_picker_filtered {
+            if f_rev == srev && f_raw == &self.lesson_picker_search {
+                return;
+            }
+        }
+        let q = self.lesson_picker_search.trim().to_lowercase();
+        let filtered: Vec<usize> = if q.is_empty() {
+            (0..self.cached_lesson_choices.len()).collect()
+        } else {
+            self.cached_lesson_choices
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| c.search_low.contains(&q).then_some(i))
+                .collect()
+        };
+        self.lesson_picker_filtered = Some((srev, self.lesson_picker_search.clone(), filtered));
     }
     fn reset_item(&mut self) {
         self.typed_answer.clear();
@@ -209,60 +483,85 @@ pub fn show_teacher_view(
     let mut next_selected: Option<SelectedNode> = None;
 
     let p = palette(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.add(Icon::GraduationCap.widget(20.0, p.accent_text));
-        ui.heading("教师工作台");
-        ui.add_space(6.0);
-        segmented_tabs(
-            ui,
-            &mut state.sub_mode,
-            &[
-                (TeacherSubMode::Tryout, Some(Icon::Play), "试做预览"),
-                (TeacherSubMode::InlineAuthor, Some(Icon::Pencil), "内联出题"),
-                (TeacherSubMode::VocabTable, Some(Icon::BookOpen), "教师词库"),
-            ],
-        );
-        ui.separator();
-
-        if state.sub_mode != TeacherSubMode::VocabTable {
-            let cur_label = resolved_ids
-                .as_ref()
-                .and_then(|(sid, uid, lid)| find_lesson(store, sid, uid, lid))
-                .map(|l| format!("{} ({})", l.name, l.template_type().label()))
-                .unwrap_or_else(|| "请选择课时".to_string());
-            egui::ComboBox::from_id_salt("teacher_lesson_picker")
-                .selected_text(cur_label)
-                .width(260.0)
-                .show_ui(ui, |ui| {
-                    for s in &store.bundle.sections {
-                        for u in &s.units {
-                            for l in &u.lessons {
-                                let label = format!("{} / {} / {}", s.name, u.name, l.name);
-                                let is_cur = cur_lesson_id == l.id;
-                                if ui.selectable_label(is_cur, label).clicked() {
-                                    next_selected = Some(SelectedNode::Lesson {
-                                        section_id: s.id.clone(),
-                                        unit_id: u.id.clone(),
-                                        lesson_id: l.id.clone(),
-                                    });
-                                }
-                            }
-                        }
-                    }
-                });
+    let is_dark = p.bg.r() < 128;
+    pane_header(
+        ui,
+        p.domain_teacher,
+        Icon::GraduationCap,
+        "教师工作台",
+        Some("课堂沉浸试做、内联出题与词库核对"),
+        |ui| {
             if state.sub_mode == TeacherSubMode::Tryout
                 && !cur_lesson_id.is_empty()
                 && secondary_button(ui, Some(Icon::RefreshCw), "重新试做").clicked()
             {
                 state.reset_lesson(&cur_lesson_id);
             }
-        }
-    });
+
+            if state.sub_mode != TeacherSubMode::VocabTable {
+                let cur_label = resolved_ids
+                    .as_ref()
+                    .and_then(|(sid, uid, lid)| find_lesson(store, sid, uid, lid))
+                    .map(|l| format!("{} ({}) ▾", l.name, l.template_type().label()))
+                    .unwrap_or_else(|| "请选择课时 ▾".to_string());
+                ui.menu_button(cur_label, |ui| {
+                    ui.set_min_width(300.0);
+                    ui.add(
+                        TextEdit::singleline(&mut state.lesson_picker_search)
+                            .hint_text("搜索章节 / 单元 / 课时...")
+                            .desired_width(280.0),
+                    );
+                    state.ensure_lesson_picker_choices(store);
+                    let total_choices = state
+                        .lesson_picker_filtered
+                        .as_ref()
+                        .map(|(_, _, v)| v.len())
+                        .unwrap_or(0);
+                    ui.add_space(4.0);
+                    ScrollArea::vertical()
+                        .id_salt("teacher_lesson_picker_scroll")
+                        .max_height(280.0)
+                        .show_rows(ui, 22.0, total_choices, |ui, range| {
+                            let Some((_, _, ref filtered)) = state.lesson_picker_filtered else {
+                                return;
+                            };
+                            for row_i in range {
+                                let c_idx = filtered[row_i];
+                                let Some(ch) = state.cached_lesson_choices.get(c_idx) else {
+                                    continue;
+                                };
+                                ui.push_id(c_idx, |ui| {
+                                    let is_cur = cur_lesson_id == ch.lesson_id;
+                                    if ui.selectable_label(is_cur, &ch.label).clicked() {
+                                        next_selected = Some(SelectedNode::Lesson {
+                                            section_id: ch.section_id.clone(),
+                                            unit_id: ch.unit_id.clone(),
+                                            lesson_id: ch.lesson_id.clone(),
+                                        });
+                                        ui.close_menu();
+                                    }
+                                });
+                            }
+                        });
+                });
+            }
+
+            segmented_tabs(
+                ui,
+                &mut state.sub_mode,
+                &[
+                    (TeacherSubMode::Tryout, Some(Icon::Play), "试做预览"),
+                    (TeacherSubMode::InlineAuthor, Some(Icon::Pencil), "内联出题"),
+                    (TeacherSubMode::VocabTable, Some(Icon::BookOpen), "教师词库"),
+                ],
+            );
+        },
+    );
     if let Some(ns) = next_selected {
         state.flush_pending_undo(store);
         *selected = ns;
     }
-    ui.separator();
+    ui.add_space(6.0);
 
     match state.sub_mode {
         TeacherSubMode::VocabTable => {
@@ -284,14 +583,15 @@ pub fn show_teacher_view(
         show_pick_lesson_context_prompt(ui, store, selected);
         return action;
     };
-    let Some(lesson) = find_lesson(store, &sid, &uid, &lid).cloned() else {
+
+    if state.current_lesson_id != lid {
+        state.flush_pending_undo(store);
+        state.reset_lesson(&lid);
+    }
+
+    let Some(lesson) = find_lesson(store, &sid, &uid, &lid) else {
         return action;
     };
-
-    if state.current_lesson_id != lesson.id {
-        state.flush_pending_undo(store);
-        state.reset_lesson(&lesson.id);
-    }
 
     let course_dir = store.course_dir.clone();
     let lang = store.bundle.index.language.clone();
@@ -304,27 +604,65 @@ pub fn show_teacher_view(
         }
     }
 
-    // Build item list (supporting `reviewPolicy` weighted pool sampling)
-    let raw_items: Vec<Value> = iter_lesson_interactions(&lesson)
-        .into_iter()
-        .cloned()
-        .collect();
-    let sampled_items: Vec<Value> = if let Some(rp) = lesson.content.get("reviewPolicy") {
-        let pool = if !raw_items.is_empty() {
-            raw_items.clone()
+    // Build / cache item list, interactionId index, & dialogue character info
+    let content_rev = store.content_revision();
+    let tryout_cache_hit = matches!(
+        &state.cached_tryout_key,
+        Some((cr, cl, cs)) if *cr == content_rev && cl == &lid && *cs == state.review_pool_seed
+    );
+    if !tryout_cache_hit {
+        let raw_items: Vec<Value> = iter_lesson_interactions(lesson)
+            .into_iter()
+            .cloned()
+            .collect();
+        state.cached_tryout_items = if let Some(rp) = lesson.content.get("reviewPolicy") {
+            let pool = if !raw_items.is_empty() {
+                raw_items
+            } else {
+                collect_review_pool_from_store(store, &sid, &uid, rp)
+            };
+            sample_review_pool(&pool, Some(rp), Some(state.review_pool_seed))
         } else {
-            collect_review_pool_from_store(store, &sid, &uid, rp)
+            raw_items
         };
-        sample_review_pool(&pool, Some(rp), Some(state.review_pool_seed))
-    } else {
-        raw_items
-    };
+        state.cached_tryout_id_map.clear();
+        for (i, it) in state.cached_tryout_items.iter().enumerate() {
+            if let Some(id) = it.get("id").and_then(Value::as_str) {
+                state.cached_tryout_id_map.insert(id.to_string(), i);
+            }
+        }
+        state.cached_dialogue_chars.clear();
+        if let Some(chars) = lesson
+            .content
+            .get("dialogueScene")
+            .and_then(|s| s.get("characters"))
+            .and_then(Value::as_array)
+        {
+            for c in chars {
+                if let (Some(cid), Some(cname)) = (
+                    c.get("id").and_then(Value::as_str),
+                    c.get("name").and_then(Value::as_str),
+                ) {
+                    state.cached_dialogue_chars.insert(
+                        cid.to_string(),
+                        (
+                            cname.to_string(),
+                            c.get("imageAsset").and_then(Value::as_str).map(str::to_string),
+                        ),
+                    );
+                }
+            }
+        }
+        state.cached_tryout_key = Some((content_rev, lid.clone(), state.review_pool_seed));
+    }
+    state.ensure_resource_opts(store);
+    let sampled_items_len = state.cached_tryout_items.len();
 
     if lesson.content.contains_key("reviewPolicy") {
         ui.horizontal(|ui| {
             ui.colored_label(
                 BRAND_TEAL,
-                format!("复习加权抽题池：已抽 {} 题 (seed={})", sampled_items.len(), state.review_pool_seed),
+                format!("复习加权抽题池：已抽 {} 题 (seed={})", sampled_items_len, state.review_pool_seed),
             );
             if ui.small_button("重新随机抽题").clicked() {
                 state.review_pool_seed = state.review_pool_seed.wrapping_add(1);
@@ -338,141 +676,140 @@ pub fn show_teacher_view(
     // 2. Reading passage header (with image preview using unified language resolver)
     if let Some(passage) = lesson.content.get("readingPassage") {
         let title = passage.get("title").and_then(Value::as_str).unwrap_or("阅读材料");
-        egui::CollapsingHeader::new(format!("阅读篇章：{title}"))
-            .default_open(true)
-            .show(ui, |ui| {
-                if let Some(img) = passage.get("imageAsset").and_then(Value::as_str) {
-                    show_image_preview_for_lang(
-                        ui,
-                        course_dir.as_deref(),
-                        &lang,
-                        img,
-                        Vec2::new(360.0, 200.0),
-                    );
-                }
-                if let Some(alt) = passage.get("imageAlt").and_then(Value::as_str) {
-                    if !alt.trim().is_empty() {
-                        ui.label(RichText::new(format!("插图说明：{alt}")).small().weak());
+        surface_card(ui, |ui| {
+            egui::CollapsingHeader::new(format!("阅读篇章：{title}"))
+                .default_open(true)
+                .show(ui, |ui| {
+                    if let Some(img) = passage.get("imageAsset").and_then(Value::as_str) {
+                        show_image_preview_for_lang(
+                            ui,
+                            course_dir.as_deref(),
+                            &lang,
+                            img,
+                            Vec2::new(360.0, 200.0),
+                        );
                     }
-                }
-                if let Some(paras) = passage.get("paragraphs").and_then(Value::as_array) {
-                    for p in paras.iter().filter_map(Value::as_str) {
-                        ui.label(p);
-                        ui.add_space(4.0);
+                    if let Some(alt) = passage.get("imageAlt").and_then(Value::as_str) {
+                        if !alt.trim().is_empty() {
+                            ui.label(RichText::new(format!("插图说明：{alt}")).small().weak());
+                        }
                     }
-                }
-            });
-        ui.separator();
+                    if let Some(paras) = passage.get("paragraphs").and_then(Value::as_array) {
+                        for p in paras.iter().filter_map(Value::as_str) {
+                            ui.label(p);
+                            ui.add_space(4.0);
+                        }
+                    }
+                });
+        });
+        ui.add_space(6.0);
     }
 
     // 3. Dialogue scene header (character avatars + interleaved interactive turn links)
     if let Some(scene) = lesson.content.get("dialogueScene") {
         let title = scene.get("title").and_then(Value::as_str).unwrap_or("情景对话");
-        let char_info: BTreeMap<&str, (&str, Option<&str>)> = scene
-            .get("characters")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|c| {
-                        Some((
-                            c.get("id")?.as_str()?,
-                            (
-                                c.get("name")?.as_str()?,
-                                c.get("imageAsset").and_then(Value::as_str),
-                            ),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        egui::CollapsingHeader::new(format!("情景对话：{title}"))
-            .default_open(true)
-            .show(ui, |ui| {
-                if let Some(turns) = scene.get("turns").and_then(Value::as_array) {
-                    for t in turns {
-                        let spk_id = t.get("speakerId").and_then(Value::as_str).unwrap_or("");
-                        let (spk, avatar) = char_info
-                            .get(spk_id)
-                            .copied()
-                            .unwrap_or((spk_id, None));
-                        ui.horizontal(|ui| {
-                            if let Some(av) = avatar {
-                                if !av.trim().is_empty() {
-                                    show_image_preview_for_lang(
-                                        ui,
-                                        course_dir.as_deref(),
-                                        &lang,
-                                        av,
-                                        Vec2::new(28.0, 28.0),
-                                    );
-                                }
-                            }
-                            ui.colored_label(BRAND_TEAL, RichText::new(format!("{spk}:")).strong());
-                            if let Some(iid) = t.get("interactionId").and_then(Value::as_str) {
-                                let linked_idx = sampled_items.iter().position(|it| {
-                                    it.get("id").and_then(Value::as_str) == Some(iid)
-                                });
-                                if let Some(target_idx) = linked_idx {
-                                    let is_cur = state.item_index == target_idx;
-                                    if ui
-                                        .selectable_label(
-                                            is_cur,
-                                            format!("[互动回应题 #{}: {iid}]", target_idx + 1),
-                                        )
-                                        .clicked()
-                                    {
-                                        state.item_index = target_idx;
-                                        state.reset_item();
+        let mut jump_to_item: Option<usize> = None;
+        surface_card(ui, |ui| {
+            egui::CollapsingHeader::new(format!("情景对话：{title}"))
+                .default_open(true)
+                .show(ui, |ui| {
+                    if let Some(turns) = scene.get("turns").and_then(Value::as_array) {
+                        for t in turns {
+                            let spk_id = t.get("speakerId").and_then(Value::as_str).unwrap_or("");
+                            let (spk, avatar) = state
+                                .cached_dialogue_chars
+                                .get(spk_id)
+                                .map(|(n, av)| (n.as_str(), av.as_deref()))
+                                .unwrap_or((spk_id, None));
+                            ui.horizontal(|ui| {
+                                if let Some(av) = avatar {
+                                    if !av.trim().is_empty() {
+                                        show_image_preview_for_lang(
+                                            ui,
+                                            course_dir.as_deref(),
+                                            &lang,
+                                            av,
+                                            Vec2::new(28.0, 28.0),
+                                        );
                                     }
-                                } else {
-                                    ui.colored_label(WARN_AMBER, format!("[未找到互动题: {iid}]"));
                                 }
-                            } else if let Some(txt) = t.get("text").and_then(Value::as_str) {
-                                ui.label(txt);
-                            }
-                        });
+                                soft_badge(ui, spk, p.domain_teacher);
+                                if let Some(iid) = t.get("interactionId").and_then(Value::as_str) {
+                                    if let Some(&target_idx) = state.cached_tryout_id_map.get(iid) {
+                                        let is_cur = state.item_index == target_idx;
+                                        if ui
+                                            .selectable_label(
+                                                is_cur,
+                                                format!("[互动回应题 #{}: {iid}]", target_idx + 1),
+                                            )
+                                            .clicked()
+                                        {
+                                            jump_to_item = Some(target_idx);
+                                        }
+                                    } else {
+                                        ui.colored_label(
+                                            WARN_AMBER,
+                                            format!("[未找到互动题: {iid}]"),
+                                        );
+                                    }
+                                } else if let Some(txt) = t.get("text").and_then(Value::as_str) {
+                                    ui.label(txt);
+                                }
+                            });
+                        }
                     }
-                }
-            });
-        ui.separator();
+                });
+        });
+        if let Some(target_idx) = jump_to_item {
+            state.item_index = target_idx;
+            state.reset_item();
+        }
+        ui.add_space(6.0);
     }
 
     // 4. Listening phases header (audio playback + transcript)
     if let Some(phases) = lesson.content.get("listeningPhases").and_then(Value::as_array) {
         if !phases.is_empty() {
-            egui::CollapsingHeader::new(format!("听力阶段音频 ({} 段)", phases.len()))
-                .default_open(true)
-                .show(ui, |ui| {
-                    for (idx, ph) in phases.iter().enumerate() {
-                        let pname = ph
-                            .get("name")
-                            .or_else(|| ph.get("title"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("听力阶段");
-                        ui.horizontal(|ui| {
-                            ui.strong(format!("#{} {pname}", idx + 1));
-                            if let Some(audio) = ph.get("audioAsset").and_then(Value::as_str) {
-                                show_audio_preview_bar_for_lang(ui, course_dir.as_deref(), &lang, audio);
-                            }
-                        });
-                        if let Some(tr) = ph.get("transcript").and_then(Value::as_str) {
-                            if !tr.trim().is_empty() {
-                                egui::CollapsingHeader::new("查看原文")
-                                    .id_salt(format!("teacher_lp_tr_{idx}"))
-                                    .default_open(false)
-                                    .show(ui, |ui| {
-                                        ui.label(tr);
-                                    });
+            surface_card(ui, |ui| {
+                egui::CollapsingHeader::new(format!("听力阶段音频 ({} 段)", phases.len()))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for (idx, ph) in phases.iter().enumerate() {
+                            let pname = ph
+                                .get("name")
+                                .or_else(|| ph.get("title"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("听力阶段");
+                            ui.horizontal(|ui| {
+                                soft_badge(ui, &format!("#{}", idx + 1), p.domain_copilot);
+                                ui.strong(pname);
+                                if let Some(audio) = ph.get("audioAsset").and_then(Value::as_str) {
+                                    show_audio_preview_bar_for_lang(
+                                        ui,
+                                        course_dir.as_deref(),
+                                        &lang,
+                                        audio,
+                                    );
+                                }
+                            });
+                            if let Some(tr) = ph.get("transcript").and_then(Value::as_str) {
+                                if !tr.trim().is_empty() {
+                                    egui::CollapsingHeader::new("查看原文")
+                                        .id_salt(format!("teacher_lp_tr_{idx}"))
+                                        .default_open(false)
+                                        .show(ui, |ui| {
+                                            ui.label(tr);
+                                        });
+                                }
                             }
                         }
-                    }
-                });
-            ui.separator();
+                    });
+            });
+            ui.add_space(6.0);
         }
     }
 
-    let items = &sampled_items;
-    if items.is_empty() {
+    if state.cached_tryout_items.is_empty() {
         ui.colored_label(
             WARN_AMBER,
             "该课时为空（无互动题项），可切换至「内联出题」或编辑视图添加题目。",
@@ -480,47 +817,91 @@ pub fn show_teacher_view(
         return action;
     }
 
-    if state.item_index >= items.len() {
-        state.item_index = items.len() - 1;
+    if state.item_index >= state.cached_tryout_items.len() {
+        state.item_index = state.cached_tryout_items.len() - 1;
     }
 
-    // Progress header
-    let progress = (state.item_index + 1) as f32 / items.len() as f32;
-    ui.horizontal(|ui| {
-        ui.label(format!("进度：第 {} / {} 题", state.item_index + 1, items.len()));
-        ui.add(egui::ProgressBar::new(progress).desired_width(240.0));
-        ui.weak(format!(
-            "已答 {} 题 · 正确 {} 题",
-            state.answered_count, state.correct_count
-        ));
+    let items_len = state.cached_tryout_items.len();
+    // Progress header with styled bar + live accuracy stat pill
+    let progress = (state.item_index + 1) as f32 / items_len as f32;
+    let acc_pct = if state.answered_count == 0 {
+        100.0
+    } else {
+        (state.correct_count as f32 / state.answered_count as f32) * 100.0
+    };
+    let acc_color = if state.answered_count == 0 {
+        p.domain_teacher
+    } else if acc_pct >= 80.0 {
+        p.success
+    } else if acc_pct >= 50.0 {
+        p.warn
+    } else {
+        p.danger
+    };
+    ui.horizontal_wrapped(|ui| {
+        progress_bar_styled(
+            ui,
+            progress,
+            p.domain_teacher,
+            &format!("第 {} / {} 题", state.item_index + 1, items_len),
+            220.0,
+        );
+        stat_pill(
+            ui,
+            acc_color,
+            "正确率",
+            &format!("{}/{} ({:.0}%)", state.correct_count, state.answered_count, acc_pct),
+        );
     });
     ui.add_space(8.0);
 
-    let item = &items[state.item_index];
+    let item_index_val = state.item_index;
+    let preview_fix_suggest_enabled = state.preview_fix_suggest_enabled;
+    let item = &state.cached_tryout_items[item_index_val];
+    let vocab_id_index = &state.vocab_id_index;
+    let expr_id_index = &state.expr_id_index;
+    let grammar_id_index = &state.grammar_id_index;
+    let selected_option = &mut state.selected_option;
+    let selected_multi = &mut state.selected_multi;
+    let selected_bool = &mut state.selected_bool;
+    let reorder_picked = &mut state.reorder_picked;
+    let card_flipped = &mut state.card_flipped;
+    let show_translate_hints = &mut state.show_translate_hints;
+    let typed_answer = &mut state.typed_answer;
+    let feedback = &mut state.feedback;
+    let correct_count = &mut state.correct_count;
+    let answered_count = &mut state.answered_count;
     let rt = item
         .get("runtimeType")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
+    let item_accent = InteractionType::from_str_opt(rt)
+        .map(|it| interaction_category_color(it, is_dark))
+        .unwrap_or(p.domain_teacher);
 
     ScrollArea::vertical()
         .id_salt("teacher_tryout_card_scroll")
         .show(ui, |ui| {
             let card_w = ui.available_width().min(680.0);
             ui.allocate_ui(Vec2::new(card_w, 0.0), |ui| {
-                elevated_card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let label = InteractionType::from_str_opt(rt)
-                            .map(|t| t.label())
-                            .unwrap_or(rt);
-                        pill_badge(ui, label, p.accent, Color32::WHITE);
-                        ui.label(RichText::new(rt).monospace().size(11.5).color(p.text_muted));
-                        if let Some(id) = item.get("id").and_then(Value::as_str) {
-                            ui.label(RichText::new(id).monospace().size(11.5).color(p.text_muted));
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(p.soft_surface(item_accent))
+                    .stroke(egui::Stroke::new(1.0_f32, p.border_subtle))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::symmetric(16, 14))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let label = InteractionType::from_str_opt(rt)
+                                .map(|t| t.label())
+                                .unwrap_or(rt);
+                            soft_badge(ui, label, item_accent);
+                            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                                ui.label(RichText::new(id).monospace().size(11.0).color(p.text_muted));
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(4.0);
 
                 // Common media preview on the item (singular + plural audioAssets/imageAssets)
                 if let Some(audio) = item.get("audioAsset").and_then(Value::as_str) {
@@ -557,7 +938,9 @@ pub fn show_teacher_view(
                 match rt {
                     "showWord" => {
                         let word_id = item.get("wordId").and_then(Value::as_str).unwrap_or("");
-                        let vocab_entry = store.bundle.vocab.iter().find(|v| v.id == word_id);
+                        let vocab_entry = vocab_id_index
+                            .get(word_id)
+                            .and_then(|&i| store.bundle.vocab.get(i));
                         let term = item
                             .get("term")
                             .and_then(Value::as_str)
@@ -613,7 +996,9 @@ pub fn show_teacher_view(
                     }
                     "showExpression" => {
                         let expr_id = item.get("expressionId").and_then(Value::as_str).unwrap_or("");
-                        let expr_entry = store.bundle.expressions.iter().find(|e| e.id == expr_id);
+                        let expr_entry = expr_id_index
+                            .get(expr_id)
+                            .and_then(|&i| store.bundle.expressions.get(i));
                         let term = item
                             .get("term")
                             .and_then(Value::as_str)
@@ -632,7 +1017,9 @@ pub fn show_teacher_view(
                     }
                     "grammarTip" => {
                         let gp_id = item.get("grammarPointId").and_then(Value::as_str).unwrap_or("");
-                        let gp_entry = store.bundle.grammar_points.iter().find(|g| g.id == gp_id);
+                        let gp_entry = grammar_id_index
+                            .get(gp_id)
+                            .and_then(|&i| store.bundle.grammar_points.get(i));
                         let title = item
                             .get("title")
                             .and_then(Value::as_str)
@@ -663,9 +1050,9 @@ pub fn show_teacher_view(
                             .map(|a| a.iter().filter_map(Value::as_str).collect())
                             .unwrap_or_default();
                         for (i, opt) in options.iter().enumerate() {
-                            let chosen = state.selected_option == Some(i);
+                            let chosen = *selected_option == Some(i);
                             if ui.selectable_label(chosen, format!("{}. {opt}", i + 1)).clicked() {
-                                state.selected_option = Some(i);
+                                *selected_option = Some(i);
                             }
                         }
                         ui.add_space(8.0);
@@ -674,14 +1061,14 @@ pub fn show_teacher_view(
                                 .get("correctIndex")
                                 .and_then(Value::as_u64)
                                 .unwrap_or(0) as usize;
-                            let ok = state.selected_option == Some(correct_idx);
-                            state.answered_count += 1;
+                            let ok = *selected_option == Some(correct_idx);
+                            *answered_count += 1;
                             if ok {
-                                state.correct_count += 1;
-                                state.feedback = Some((true, "回答正确！".to_string()));
+                                *correct_count += 1;
+                                *feedback = Some((true, "回答正确！".to_string()));
                             } else {
                                 let right = options.get(correct_idx).copied().unwrap_or("?");
-                                state.feedback = Some((false, format!("正确答案：{right}")));
+                                *feedback = Some((false, format!("正确答案：{right}")));
                             }
                         }
                     }
@@ -698,12 +1085,12 @@ pub fn show_teacher_view(
                             .map(|a| a.iter().filter_map(Value::as_str).collect())
                             .unwrap_or_default();
                         for (i, opt) in options.iter().enumerate() {
-                            let mut checked = state.selected_multi.contains(&i);
+                            let mut checked = selected_multi.contains(&i);
                             if ui.checkbox(&mut checked, format!("{}. {opt}", i + 1)).changed() {
                                 if checked {
-                                    state.selected_multi.insert(i);
+                                    selected_multi.insert(i);
                                 } else {
-                                    state.selected_multi.remove(&i);
+                                    selected_multi.remove(&i);
                                 }
                             }
                         }
@@ -722,23 +1109,23 @@ pub fn show_teacher_view(
                                 "选择约束：最少 {} 项 / 最多 {} 项（当前已选 {} 项）",
                                 min_sel.map(|n| n.to_string()).unwrap_or_else(|| "不限".to_string()),
                                 max_sel.map(|n| n.to_string()).unwrap_or_else(|| "不限".to_string()),
-                                state.selected_multi.len()
+                                selected_multi.len()
                             ));
                         }
                         ui.add_space(8.0);
                         if ui.button("✓ 提交多选判定").clicked() {
                             if let Some(mn) = min_sel {
-                                if state.selected_multi.len() < mn {
-                                    state.feedback = Some((false, format!("请至少选择 {mn} 项")));
+                                if selected_multi.len() < mn {
+                                    *feedback = Some((false, format!("请至少选择 {mn} 项")));
                                 }
                             }
                             if let Some(mx) = max_sel {
-                                if state.selected_multi.len() > mx {
-                                    state.feedback = Some((false, format!("最多只能选择 {mx} 项")));
+                                if selected_multi.len() > mx {
+                                    *feedback = Some((false, format!("最多只能选择 {mx} 项")));
                                 }
                             }
-                            let bounds_ok = min_sel.is_none_or(|mn| state.selected_multi.len() >= mn)
-                                && max_sel.is_none_or(|mx| state.selected_multi.len() <= mx);
+                            let bounds_ok = min_sel.is_none_or(|mn| selected_multi.len() >= mn)
+                                && max_sel.is_none_or(|mx| selected_multi.len() <= mx);
                             if bounds_ok {
                                 let expected: BTreeSet<usize> = item
                                     .get("correctIndices")
@@ -750,17 +1137,17 @@ pub fn show_teacher_view(
                                             .collect()
                                     })
                                     .unwrap_or_default();
-                                let ok = state.selected_multi == expected;
-                                state.answered_count += 1;
+                                let ok = *selected_multi == expected;
+                                *answered_count += 1;
                                 if ok {
-                                    state.correct_count += 1;
-                                    state.feedback = Some((true, "多选完全正确！".to_string()));
+                                    *correct_count += 1;
+                                    *feedback = Some((true, "多选完全正确！".to_string()));
                                 } else {
                                     let labels: Vec<&str> = expected
                                         .iter()
                                         .filter_map(|i| options.get(*i).copied())
                                         .collect();
-                                    state.feedback =
+                                    *feedback =
                                         Some((false, format!("正确答案：{}", labels.join(" / "))));
                                 }
                             }
@@ -782,9 +1169,9 @@ pub fn show_teacher_view(
                             }
                         }
                         if ui.button("✓ 已听完").clicked() {
-                            state.answered_count += 1;
-                            state.correct_count += 1;
-                            state.feedback = Some((true, "已完成聆听".to_string()));
+                            *answered_count += 1;
+                            *correct_count += 1;
+                            *feedback = Some((true, "已完成聆听".to_string()));
                         }
                     }
                     "ankiCard" | "ankiHtmlCard" => {
@@ -827,9 +1214,9 @@ pub fn show_teacher_view(
                             }
                         }
                         ui.add_space(8.0);
-                        if !state.card_flipped {
+                        if !*card_flipped {
                             if ui.button("🔄 翻面查看答案").clicked() {
-                                state.card_flipped = true;
+                                *card_flipped = true;
                             }
                         } else {
                             ui.separator();
@@ -854,13 +1241,13 @@ pub fn show_teacher_view(
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 if ui.button("✅ 已记住 (Good)").clicked() {
-                                    state.answered_count += 1;
-                                    state.correct_count += 1;
-                                    state.feedback = Some((true, "标记为已掌握".to_string()));
+                                    *answered_count += 1;
+                                    *correct_count += 1;
+                                    *feedback = Some((true, "标记为已掌握".to_string()));
                                 }
                                 if ui.button("🔁 再来一次 (Again)").clicked() {
-                                    state.answered_count += 1;
-                                    state.feedback = Some((false, "标记为需加强记忆".to_string()));
+                                    *answered_count += 1;
+                                    *feedback = Some((false, "标记为需加强记忆".to_string()));
                                 }
                             });
                         }
@@ -871,28 +1258,28 @@ pub fn show_teacher_view(
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             if ui
-                                .selectable_label(state.selected_bool == Some(true), "✓ 正确 (True)")
+                                .selectable_label(*selected_bool == Some(true), "✓ 正确 (True)")
                                 .clicked()
                             {
-                                state.selected_bool = Some(true);
+                                *selected_bool = Some(true);
                             }
                             if ui
-                                .selectable_label(state.selected_bool == Some(false), "✕ 错误 (False)")
+                                .selectable_label(*selected_bool == Some(false), "✕ 错误 (False)")
                                 .clicked()
                             {
-                                state.selected_bool = Some(false);
+                                *selected_bool = Some(false);
                             }
                         });
                         ui.add_space(8.0);
                         if ui.button("✓ 提交判定").clicked() {
                             let ans = item.get("answer").and_then(Value::as_bool).unwrap_or(true);
-                            let ok = state.selected_bool == Some(ans);
-                            state.answered_count += 1;
+                            let ok = *selected_bool == Some(ans);
+                            *answered_count += 1;
                             if ok {
-                                state.correct_count += 1;
-                                state.feedback = Some((true, "判断正确！".to_string()));
+                                *correct_count += 1;
+                                *feedback = Some((true, "判断正确！".to_string()));
                             } else {
-                                state.feedback = Some((
+                                *feedback = Some((
                                     false,
                                     format!(
                                         "正确答案：{}",
@@ -925,20 +1312,20 @@ pub fn show_teacher_view(
                         if let Some(hints_arr) = item.get("hints").and_then(Value::as_array) {
                             let h_list: Vec<&str> = hints_arr.iter().filter_map(Value::as_str).collect();
                             if !h_list.is_empty() {
-                                if ui.small_button(if state.show_translate_hints { "隐藏提示词" } else { "查看提示词" }).clicked() {
-                                    state.show_translate_hints = !state.show_translate_hints;
+                                if ui.small_button(if *show_translate_hints { "隐藏提示词" } else { "查看提示词" }).clicked() {
+                                    *show_translate_hints = !*show_translate_hints;
                                 }
-                                if state.show_translate_hints {
+                                if *show_translate_hints {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.weak("点击提示词追加:");
                                         for h in h_list {
                                             if ui.small_button(h).clicked() {
-                                                if !state.typed_answer.is_empty()
-                                                    && !state.typed_answer.ends_with(' ')
+                                                if !typed_answer.is_empty()
+                                                    && !typed_answer.ends_with(' ')
                                                 {
-                                                    state.typed_answer.push(' ');
+                                                    typed_answer.push(' ');
                                                 }
-                                                state.typed_answer.push_str(h);
+                                                typed_answer.push_str(h);
                                             }
                                         }
                                     });
@@ -959,7 +1346,7 @@ pub fn show_teacher_view(
                                         ui.weak("词块快选:");
                                         for opt in opt_strs {
                                             if ui.button(opt).clicked() {
-                                                state.typed_answer = opt.to_string();
+                                                *typed_answer = opt.to_string();
                                             }
                                         }
                                     });
@@ -970,9 +1357,9 @@ pub fn show_teacher_view(
                         if rt == "imageRecall" {
                             if let Some(ans_text) = item.get("answerText").and_then(Value::as_str) {
                                 if !ans_text.trim().is_empty() {
-                                    if !state.card_flipped {
+                                    if !*card_flipped {
                                         if ui.small_button("翻面查看答案卡").clicked() {
-                                            state.card_flipped = true;
+                                            *card_flipped = true;
                                         }
                                     } else {
                                         ui.colored_label(BRAND_TEAL, format!("看图参考答案：{ans_text}"));
@@ -981,12 +1368,13 @@ pub fn show_teacher_view(
                             }
                         }
                         ui.add_space(6.0);
+                        let ans_w = clamped_width(ui, 380.0, 140.0);
                         ui.add(
-                            TextEdit::singleline(&mut state.typed_answer)
+                            TextEdit::singleline(typed_answer)
                                 .hint_text("输入答案（支持土耳其语 İ/ı 大小写与标点容错）...")
-                                .desired_width(380.0),
+                                .desired_width(ans_w),
                         );
-                        show_turkish_char_bar(ui, &mut state.typed_answer);
+                        show_turkish_char_bar(ui, typed_answer);
                         ui.add_space(8.0);
                         if ui.button("✓ 提交判定").clicked() {
                             let canonical = item
@@ -1002,13 +1390,13 @@ pub fn show_teacher_view(
                                 .and_then(Value::as_array)
                                 .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
                                 .unwrap_or_default();
-                            let ok = matches_course_answer(&state.typed_answer, canonical, &accepted);
-                            state.answered_count += 1;
+                            let ok = matches_course_answer(typed_answer, canonical, &accepted);
+                            *answered_count += 1;
                             if ok {
-                                state.correct_count += 1;
-                                state.feedback = Some((true, format!("正确！（标准答案：{canonical}）")));
+                                *correct_count += 1;
+                                *feedback = Some((true, format!("正确！（标准答案：{canonical}）")));
                             } else {
-                                state.feedback = Some((false, format!("未匹配，参考答案：{canonical}")));
+                                *feedback = Some((false, format!("未匹配，参考答案：{canonical}")));
                             }
                         }
                     }
@@ -1031,8 +1419,7 @@ pub fn show_teacher_view(
                             .map(|a| a.iter().filter_map(Value::as_str).collect())
                             .unwrap_or_default();
                         ui.add_space(6.0);
-                        let built: String = state
-                            .reorder_picked
+                        let built: String = reorder_picked
                             .iter()
                             .filter_map(|&i| scrambled.get(i).copied())
                             .collect::<Vec<_>>()
@@ -1040,18 +1427,18 @@ pub fn show_teacher_view(
                         ui.label(RichText::new(format!("已拼接：{built}")).strong());
                         ui.horizontal_wrapped(|ui| {
                             for (i, tok) in scrambled.iter().enumerate() {
-                                let used = state.reorder_picked.contains(&i);
+                                let used = reorder_picked.contains(&i);
                                 if ui.add_enabled(!used, egui::Button::new(*tok)).clicked() {
-                                    state.reorder_picked.push(i);
+                                    reorder_picked.push(i);
                                 }
                             }
-                            if !state.reorder_picked.is_empty()
+                            if !reorder_picked.is_empty()
                                 && ui.small_button("撤回一词").clicked()
                             {
-                                state.reorder_picked.pop();
+                                reorder_picked.pop();
                             }
                             if ui.small_button("重置").clicked() {
-                                state.reorder_picked.clear();
+                                reorder_picked.clear();
                             }
                         });
                         ui.add_space(8.0);
@@ -1067,12 +1454,12 @@ pub fn show_teacher_view(
                                 })
                                 .unwrap_or_default();
                             let ok = matches_course_answer(&built, &expected, &accepted);
-                            state.answered_count += 1;
+                            *answered_count += 1;
                             if ok {
-                                state.correct_count += 1;
-                                state.feedback = Some((true, "语序完全正确！".to_string()));
+                                *correct_count += 1;
+                                *feedback = Some((true, "语序完全正确！".to_string()));
                             } else {
-                                state.feedback = Some((false, format!("参考语序：{expected}")));
+                                *feedback = Some((false, format!("参考语序：{expected}")));
                             }
                         }
                     }
@@ -1085,27 +1472,28 @@ pub fn show_teacher_view(
                         ui.heading(target);
                         ui.weak(prompt);
                         ui.add_space(8.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let rw = clamped_field_width(ui, 320.0, 96.0);
                             ui.add(
-                                TextEdit::singleline(&mut state.typed_answer)
+                                TextEdit::singleline(typed_answer)
                                     .hint_text("输入模拟听写文本（如 merhaba nasilsiniz）...")
-                                    .desired_width(320.0),
+                                    .desired_width(rw),
                             );
                             if ui
                                 .small_button("填入目标句")
                                 .on_hover_text("快速填入目标朗读句以验证 100% 评分")
                                 .clicked()
                             {
-                                state.typed_answer = target.to_string();
+                                *typed_answer = target.to_string();
                             }
                         });
-                        show_turkish_char_bar(ui, &mut state.typed_answer);
+                        show_turkish_char_bar(ui, typed_answer);
                         ui.add_space(8.0);
                         if ui.button("🎙 评分 (LCS)").clicked() {
-                            let score = score_read_aloud(target, &state.typed_answer);
-                            state.answered_count += 1;
+                            let score = score_read_aloud(target, typed_answer);
+                            *answered_count += 1;
                             if score.passed {
-                                state.correct_count += 1;
+                                *correct_count += 1;
                             }
                             let pct = (score.ratio * 100.0).round() as i32;
                             let words_summary: String = score
@@ -1120,7 +1508,7 @@ pub fn show_teacher_view(
                                 })
                                 .collect::<Vec<_>>()
                                 .join(" ");
-                            state.feedback = Some((
+                            *feedback = Some((
                                 score.passed,
                                 format!("命中率 {pct}%（阈值 60%）· {words_summary}"),
                             ));
@@ -1132,41 +1520,38 @@ pub fn show_teacher_view(
                     }
                 }
 
-                if let Some((ok, msg)) = &state.feedback {
+                if let Some((ok, msg)) = feedback.as_ref() {
                     ui.add_space(10.0);
-                    let (bg, fg) = if *ok {
-                        (p.success_subtle, p.success)
+                    let fg = if *ok { p.success } else { p.danger };
+                    let fb_icon = if *ok {
+                        Icon::CheckCircle
                     } else {
-                        (p.danger_subtle, p.danger)
+                        Icon::AlertCircle
                     };
-                    egui::Frame::new()
-                        .fill(bg)
-                        .stroke(egui::Stroke::new(1.0_f32, fg))
-                        .corner_radius(egui::CornerRadius::same(8))
-                        .inner_margin(egui::Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.colored_label(fg, RichText::new(msg).strong());
-                                if !*ok
-                                    && state.preview_fix_suggest_enabled
-                                    && secondary_button(
-                                        ui,
-                                        Some(Icon::Sparkles),
-                                        "AI 优化歧义题干/干扰项",
-                                    )
-                                    .clicked()
-                                {
-                                    action = TeacherAction::RequestItemAiRewrite {
-                                        section_id: sid.clone(),
-                                        unit_id: uid.clone(),
-                                        lesson_id: lid.clone(),
-                                        item_index: state.item_index,
-                                        instruction: "优化该题题干清晰度与干扰项合理性，避免歧义"
-                                            .to_string(),
-                                    };
-                                }
-                            });
+                    accent_card(ui, fg, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(fb_icon.widget(15.5, fg));
+                            ui.colored_label(fg, RichText::new(msg).strong());
+                            if !*ok
+                                && preview_fix_suggest_enabled
+                                && secondary_button(
+                                    ui,
+                                    Some(Icon::Sparkles),
+                                    "AI 优化歧义题干/干扰项",
+                                )
+                                .clicked()
+                            {
+                                action = TeacherAction::RequestItemAiRewrite {
+                                    section_id: sid.clone(),
+                                    unit_id: uid.clone(),
+                                    lesson_id: lid.clone(),
+                                    item_index: item_index_val,
+                                    instruction: "优化该题题干清晰度与干扰项合理性，避免歧义"
+                                        .to_string(),
+                                };
+                            }
                         });
+                    });
                 }
                 });
             });
@@ -1182,7 +1567,7 @@ pub fn show_teacher_view(
             state.reset_item();
         }
         if ui
-            .add_enabled(state.item_index + 1 < items.len(), egui::Button::new("下一题 ➡"))
+            .add_enabled(state.item_index + 1 < items_len, egui::Button::new("下一题 ➡"))
             .clicked()
         {
             state.item_index += 1;
@@ -1491,14 +1876,11 @@ fn show_interactive_guide_preview(ui: &mut Ui, pages: &[Value], state: &mut Teac
                             ui.checkbox(hide_opt, opt_lbl);
                         });
                         if let Some(toks) = block.get("tokens").and_then(Value::as_array) {
+                            let p_tok = palette(ui.ctx());
                             ui.horizontal_wrapped(|ui| {
                                 for tok in toks {
                                     if let Some(s) = tok.as_str() {
-                                        ui.label(
-                                            RichText::new(format!(" {s} "))
-                                                .color(Color32::WHITE)
-                                                .background_color(BRAND_TEAL),
-                                        );
+                                        soft_badge(ui, s, p_tok.domain_editor);
                                     } else if let Some(to) = tok.as_object() {
                                         let is_opt = to
                                             .get("optional")
@@ -1512,14 +1894,14 @@ fn show_interactive_guide_preview(ui: &mut Ui, pages: &[Value], state: &mut Teac
                                         let meaning =
                                             to.get("meaning").and_then(Value::as_str).unwrap_or("");
                                         ui.vertical(|ui| {
-                                            ui.label(
-                                                RichText::new(format!(" {txt} "))
-                                                    .color(Color32::WHITE)
-                                                    .background_color(if is_opt {
-                                                        WARN_AMBER
-                                                    } else {
-                                                        BRAND_TEAL
-                                                    }),
+                                            soft_badge(
+                                                ui,
+                                                txt,
+                                                if is_opt {
+                                                    p_tok.warn
+                                                } else {
+                                                    p_tok.domain_editor
+                                                },
                                             );
                                             if !role.is_empty() || !meaning.is_empty() {
                                                 ui.weak(format!("{role} {meaning}").trim());
@@ -1558,7 +1940,20 @@ fn show_teacher_inline_author(
     state: &mut TeacherViewState,
 ) -> TeacherAction {
     let mut action = TeacherAction::None;
-    let before = store.bundle.clone();
+    let rev = store.revision();
+    let needs_base_refresh = match &state.inline_lesson_base {
+        Some((cs, cu, cl, crev, _)) => cs != sid || cu != uid || cl != lid || *crev != rev,
+        None => true,
+    };
+    if needs_base_refresh {
+        state.flush_pending_undo(store);
+        let cur_rev = store.revision();
+        state.inline_lesson_base = find_lesson(store, sid, uid, lid)
+            .cloned()
+            .map(|l| (sid.to_string(), uid.to_string(), lid.to_string(), cur_rev, l));
+    }
+    let has_input_events = has_edit_input_events(ui.ctx());
+    let mut explicit_mut = false;
 
     // Default word-picker checkboxes enabled on first open
     if !state.word_picker_gen_show_word
@@ -1594,6 +1989,7 @@ fn show_teacher_inline_author(
             if let Some(lesson) = find_lesson_mut(store, sid, uid, lid) {
                 if let Some(items) = first_writable_items_mut(lesson) {
                     items.push(state.inline_add_type.default_item_json());
+                    explicit_mut = true;
                 }
             }
         }
@@ -1621,6 +2017,7 @@ fn show_teacher_inline_author(
                             "items": []
                         }]
                     }));
+                    explicit_mut = true;
                 }
             }
         }
@@ -1634,17 +2031,18 @@ fn show_teacher_inline_author(
         ui.weak("支持完整 17 题型原地编辑、教学环节管理、选词生成与单题 AI 改写芯片。");
     });
 
-    ui.horizontal(|ui| {
-        ui.weak("自由指令 AI 改写 (Inline Rewrite):");
+    ui.horizontal_wrapped(|ui| {
+        ui.weak("自由指令 AI 改写:");
+        let iw = clamped_field_width(ui, 320.0, 120.0);
         ui.add(
             TextEdit::singleline(&mut state.freeform_ai_instruction)
                 .hint_text("输入自定义要求（如：换成旅行对话场景 / 降低语法难度）...")
-                .desired_width(320.0),
+                .desired_width(iw),
         );
         if ui
             .add_enabled(
                 !state.freeform_ai_instruction.trim().is_empty(),
-                egui::Button::new("✨ 改写当前题"),
+                egui::Button::new("改写当前题"),
             )
             .clicked()
         {
@@ -1659,7 +2057,7 @@ fn show_teacher_inline_author(
     });
 
     if state.word_picker_open {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        inset_panel(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("题型组合:");
                 ui.checkbox(&mut state.word_picker_gen_show_word, "展示新词");
@@ -1757,21 +2155,28 @@ fn show_teacher_inline_author(
                     }
                     state.word_picker_selected.clear();
                     state.word_picker_open = false;
+                    explicit_mut = true;
                 }
             });
-            let q = state.word_picker_search.trim().to_lowercase();
+            state.ensure_word_picker_filter(store);
+            let wp_total = state
+                .word_picker_filter_cache
+                .as_ref()
+                .map(|(_, _, v)| v.len())
+                .unwrap_or(0);
             ScrollArea::vertical()
                 .id_salt("teacher_word_picker_scroll")
                 .max_height(140.0)
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for v in store.bundle.vocab.iter().take(120) {
-                            if !q.is_empty()
-                                && !v.term.to_lowercase().contains(&q)
-                                && !v.translation.to_lowercase().contains(&q)
-                            {
-                                continue;
-                            }
+                .show_rows(ui, 22.0, wp_total, |ui, range| {
+                    let Some((_, _, ref indices)) = state.word_picker_filter_cache else {
+                        return;
+                    };
+                    for row_i in range {
+                        let v_idx = indices[row_i];
+                        let Some(v) = store.bundle.vocab.get(v_idx) else {
+                            continue;
+                        };
+                        ui.push_id(v_idx, |ui| {
                             let mut checked = state.word_picker_selected.contains(&v.id);
                             if ui
                                 .checkbox(&mut checked, format!("{} ({})", v.term, v.translation))
@@ -1783,45 +2188,31 @@ fn show_teacher_inline_author(
                                     state.word_picker_selected.remove(&v.id);
                                 }
                             }
-                        }
-                    });
+                        });
+                    }
                 });
         });
     }
 
     ui.add_space(6.0);
-    let vocab_opts: Vec<(String, String)> = store
-        .bundle
-        .vocab
-        .iter()
-        .map(|v| (v.id.clone(), format!("{} — {} ({})", v.term, v.translation, v.id)))
-        .collect();
-    let expr_opts: Vec<(String, String)> = store
-        .bundle
-        .expressions
-        .iter()
-        .map(|e| (e.id.clone(), format!("{} — {} ({})", e.term, e.translation, e.id)))
-        .collect();
-    let grammar_opts: Vec<(String, String)> = store
-        .bundle
-        .grammar_points
-        .iter()
-        .map(|g| (g.id.clone(), format!("{} ({})", g.title, g.id)))
-        .collect();
+    state.ensure_resource_opts(store);
     let course_dir = store.course_dir.clone();
     let mut media_err: Option<String> = None;
 
     if state.show_template_blueprint_inline {
         if let Some(lesson) = find_lesson_mut(store, sid, uid, lid) {
-            let (_, err) = show_lesson_blueprint(
+            let (bp_changed, err) = show_lesson_blueprint(
                 ui,
                 lesson,
                 course_dir.as_deref(),
                 &mut state.inline_add_type,
-                &vocab_opts,
-                &expr_opts,
-                &grammar_opts,
+                &state.cached_vocab_opts,
+                &state.cached_expr_opts,
+                &state.cached_grammar_opts,
             );
+            if bp_changed {
+                explicit_mut = true;
+            }
             if err.is_some() {
                 media_err = err;
             }
@@ -1829,7 +2220,7 @@ fn show_teacher_inline_author(
         if let Some(err) = media_err {
             state.teacher_vocab_notice = Some((err, true));
         }
-        state.record_debounced_undo(store, before);
+        commit_inline_lesson_undo(store, sid, uid, lid, state, explicit_mut || has_input_events);
         return action;
     }
 
@@ -1856,6 +2247,7 @@ fn show_teacher_inline_author(
                         if ui.add(TextEdit::singleline(&mut sl_name).desired_width(180.0)).changed() {
                             if let Some(so) = sl.as_object_mut() {
                                 so.insert("name".to_string(), Value::String(sl_name));
+                                explicit_mut = true;
                             }
                         }
                         if sl_i > 0 && ui.small_button("↑").clicked() {
@@ -1871,7 +2263,7 @@ fn show_teacher_inline_author(
                     if let Some(stages) = sl.get_mut("stages").and_then(Value::as_array_mut) {
                         for (st_i, stage) in stages.iter_mut().enumerate() {
                             if let Some(items) = stage.get_mut("items").and_then(Value::as_array_mut) {
-                                render_inline_card_list(
+                                if render_inline_card_list(
                                     ui,
                                     items,
                                     sid,
@@ -1880,29 +2272,33 @@ fn show_teacher_inline_author(
                                     &format!("sl{sl_i}_st{st_i}"),
                                     &mut global_idx,
                                     &mut action,
-                                    &vocab_opts,
-                                    &expr_opts,
-                                    &grammar_opts,
+                                    &state.cached_vocab_opts,
+                                    &state.cached_expr_opts,
+                                    &state.cached_grammar_opts,
                                     course_dir.as_deref(),
                                     &mut media_err,
                                     !state.show_technical_fields,
                                     &state.freeform_ai_instruction,
-                                );
+                                ) {
+                                    explicit_mut = true;
+                                }
                             }
                         }
                     }
                 }
                 if let Some((a, b)) = sl_swap {
                     subs.swap(a, b);
+                    explicit_mut = true;
                 } else if let Some(i) = sl_rm {
                     subs.remove(i);
+                    explicit_mut = true;
                 }
             }
             for key in ["stages", "listeningPhases"] {
                 if let Some(arr) = lesson.content.get_mut(key).and_then(Value::as_array_mut) {
                     for (ci, stage) in arr.iter_mut().enumerate() {
                         if let Some(items) = stage.get_mut("items").and_then(Value::as_array_mut) {
-                            render_inline_card_list(
+                            if render_inline_card_list(
                                 ui,
                                 items,
                                 sid,
@@ -1911,14 +2307,16 @@ fn show_teacher_inline_author(
                                 &format!("{key}_{ci}"),
                                 &mut global_idx,
                                 &mut action,
-                                &vocab_opts,
-                                &expr_opts,
-                                &grammar_opts,
+                                &state.cached_vocab_opts,
+                                &state.cached_expr_opts,
+                                &state.cached_grammar_opts,
                                 course_dir.as_deref(),
                                 &mut media_err,
                                 !state.show_technical_fields,
                                 &state.freeform_ai_instruction,
-                            );
+                            ) {
+                                explicit_mut = true;
+                            }
                         }
                     }
                 }
@@ -1931,8 +2329,45 @@ fn show_teacher_inline_author(
     if let Some(err) = media_err {
         state.teacher_vocab_notice = Some((err, true));
     }
-    state.record_debounced_undo(store, before);
+    commit_inline_lesson_undo(store, sid, uid, lid, state, explicit_mut);
     action
+}
+
+fn commit_inline_lesson_undo(
+    store: &mut CourseStore,
+    sid: &str,
+    uid: &str,
+    lid: &str,
+    state: &mut TeacherViewState,
+    check_changed: bool,
+) {
+    if check_changed {
+        let changed = match (&state.inline_lesson_base, find_lesson(store, sid, uid, lid)) {
+            (Some((_, _, _, _, base)), Some(cur)) => cur != base,
+            _ => false,
+        };
+        if changed {
+            if state.undo_pending.is_none() {
+                if let Some((bs, bu, bl, prev_rev, base_lesson)) = state.inline_lesson_base.take() {
+                    state.undo_pending = Some(PendingTeacherUndo::Lesson {
+                        section_id: bs,
+                        unit_id: bu,
+                        lesson_id: bl,
+                        before: base_lesson,
+                        prev_rev,
+                    });
+                }
+            }
+            store.mark_content_mutated();
+            let new_rev = store.revision();
+            state.inline_lesson_base = find_lesson(store, sid, uid, lid)
+                .cloned()
+                .map(|l| (sid.to_string(), uid.to_string(), lid.to_string(), new_rev, l));
+            state.undo_last_touch = Some(Instant::now());
+            return;
+        }
+    }
+    state.flush_debounced_undo_if_idle(store);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1952,7 +2387,8 @@ fn render_inline_card_list(
     media_err: &mut Option<String>,
     hide_technical_fields: bool,
     freeform_instruction: &str,
-) {
+) -> bool {
+    let mut changed = false;
     let len = items.len();
     let mut swap_pair = None;
     let mut rm_idx = None;
@@ -1967,24 +2403,40 @@ fn render_inline_card_list(
         let cur_it = InteractionType::from_str_opt(&rt);
         let rt_label = cur_it.map(|t| t.label()).unwrap_or(&rt);
         let mut new_rt: Option<InteractionType> = None;
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.colored_label(
-                    BRAND_TEAL,
-                    RichText::new(format!("#{} [{rt_label}]", idx + 1)).strong(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("删").clicked() {
+        let p_card = palette(ui.ctx());
+        let card_accent = cur_it
+            .map(|it| interaction_category_color(it, p_card.is_dark()))
+            .unwrap_or(p_card.domain_teacher);
+        accent_card(ui, card_accent, |ui| {
+            responsive_action_row(
+                ui,
+                360.0,
+                |ui| {
+                    soft_badge(ui, &format!("#{} · {rt_label}", idx + 1), card_accent);
+                },
+                |ui| {
+                    if icon_only_button(ui, Icon::Trash, 14.0, false)
+                        .on_hover_text("删除题目")
+                        .clicked()
+                    {
                         rm_idx = Some(local_i);
                     }
-                    if local_i + 1 < len && ui.small_button("↓").clicked() {
+                    if local_i + 1 < len
+                        && icon_only_button(ui, Icon::ChevronDown, 14.0, false)
+                            .on_hover_text("下移")
+                            .clicked()
+                    {
                         swap_pair = Some((local_i, local_i + 1));
                     }
-                    if local_i > 0 && ui.small_button("↑").clicked() {
+                    if local_i > 0
+                        && icon_only_button(ui, Icon::ChevronUp, 14.0, false)
+                            .on_hover_text("上移")
+                            .clicked()
+                    {
                         swap_pair = Some((local_i - 1, local_i));
                     }
-                    ui.menu_button("AI 改写芯片", |ui| {
-                        if ui.button("🔊 直接转为听力辨音题 (零 AI)").clicked() {
+                    ui.menu_button("AI 改写 ▾", |ui| {
+                        if ui.button("直接转为听力辨音题 (零 AI)").clicked() {
                             new_rt = Some(InteractionType::ListenAndPick);
                             ui.close_menu();
                         }
@@ -2008,7 +2460,7 @@ fn render_inline_card_list(
                         }
                         if !freeform_instruction.trim().is_empty() {
                             ui.separator();
-                            if ui.button("✨ 按上方自由指令改写此题").clicked() {
+                            if ui.button("按上方自由指令改写此题").clicked() {
                                 *action = TeacherAction::RequestItemAiRewrite {
                                     section_id: sid.to_string(),
                                     unit_id: uid.to_string(),
@@ -2020,9 +2472,9 @@ fn render_inline_card_list(
                             }
                         }
                     });
-                });
-            });
-            let _ = crate::views::editor::show_interaction_item_editor_simplified(
+                },
+            );
+            if crate::views::editor::show_interaction_item_editor_simplified(
                 ui,
                 item,
                 vocab_opts,
@@ -2032,18 +2484,24 @@ fn render_inline_card_list(
                 course_dir,
                 media_err,
                 hide_technical_fields,
-            );
+            ) {
+                changed = true;
+            }
         });
         if let Some(target_rt) = new_rt {
             *item = switch_runtime_type(item, target_rt);
+            changed = true;
         }
         ui.add_space(4.0);
     }
     if let Some((a, b)) = swap_pair {
         items.swap(a, b);
+        changed = true;
     } else if let Some(i) = rm_idx {
         items.remove(i);
+        changed = true;
     }
+    changed
 }
 
 fn first_writable_items_mut(lesson: &mut Lesson) -> Option<&mut Vec<Value>> {
@@ -2087,14 +2545,22 @@ fn first_writable_items_mut(lesson: &mut Lesson) -> Option<&mut Vec<Value>> {
 
 /// Simplified Teacher Vocab Table with Delete (ref-checked) + CSV Import/Export.
 fn show_teacher_vocab_table(ui: &mut Ui, store: &mut CourseStore, state: &mut TeacherViewState) {
-    let before = store.bundle.clone();
+    let p_v = palette(ui.ctx());
+    let has_input_events = has_edit_input_events(ui.ctx());
+    let pending_vocab_idx = match state.undo_pending {
+        Some(PendingTeacherUndo::VocabRow { idx, .. }) => Some(idx),
+        _ => None,
+    };
     ui.horizontal_wrapped(|ui| {
+        let sw = clamped_width(ui, 230.0, 120.0);
         ui.add(
             TextEdit::singleline(&mut state.teacher_vocab_search)
                 .hint_text("搜索词条 / 释义 / 标签...")
-                .desired_width(240.0),
+                .desired_width(sw),
         );
         if ui.button("+ 快速新增词条").clicked() {
+            state.flush_pending_undo(store);
+            store.push_undo();
             store.bundle.vocab.push(VocabEntry {
                 id: CourseBundle::next_short_id("w"),
                 term: "yeni".to_string(),
@@ -2104,6 +2570,7 @@ fn show_teacher_vocab_table(ui: &mut Ui, store: &mut CourseStore, state: &mut Te
                 tags: Vec::new(),
                 extra: Default::default(),
             });
+            store.mark_mutated();
         }
         if ui.button("导出 CSV").clicked() {
             if let Some(path) = rfd::FileDialog::new()
@@ -2129,9 +2596,12 @@ fn show_teacher_vocab_table(ui: &mut Ui, store: &mut CourseStore, state: &mut Te
             {
                 match import_vocab_csv(&path) {
                     Ok(rows) => {
+                        state.flush_pending_undo(store);
+                        store.push_undo();
                         let (merged, touched) =
                             merge_vocab_csv_rows(&store.bundle.vocab, rows, false);
                         store.bundle.vocab = merged;
+                        store.mark_mutated();
                         state.teacher_vocab_notice =
                             Some((format!("已合并导入 {touched} 条词汇"), false));
                     }
@@ -2144,64 +2614,127 @@ fn show_teacher_vocab_table(ui: &mut Ui, store: &mut CourseStore, state: &mut Te
         ui.weak(format!("共 {} 条词汇", store.bundle.vocab.len()));
     });
     if let Some((ref msg, is_err)) = state.teacher_vocab_notice {
-        ui.colored_label(if is_err { DANGER_RED } else { SUCCESS_GREEN }, msg);
+        ui.colored_label(if is_err { p_v.danger } else { p_v.success }, msg);
     }
+    ui.add_space(4.0);
+
+    let q = state.teacher_vocab_search.trim().to_lowercase();
+    state.ensure_vocab_filter(store, &q);
+    let total_rows = state
+        .cached_vocab_filter
+        .as_ref()
+        .map(|(_, _, v)| v.len())
+        .unwrap_or(0);
+
+    // Sticky column header above virtualized rows
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add_sized([92.0, 18.0], egui::Label::new(RichText::new("ID").strong()));
+        ui.add_sized([140.0, 18.0], egui::Label::new(RichText::new("词条").strong()));
+        ui.add_sized([160.0, 18.0], egui::Label::new(RichText::new("中文释义").strong()));
+        ui.add_sized([110.0, 18.0], egui::Label::new(RichText::new("读音").strong()));
+        ui.add_sized([140.0, 18.0], egui::Label::new(RichText::new("标签 (tags)").strong()));
+        ui.strong("操作");
+    });
     ui.separator();
 
     let mut delete_idx: Option<usize> = None;
-    let q = state.teacher_vocab_search.trim().to_lowercase();
-    ScrollArea::vertical()
+    let mut edited_row: Option<(usize, Option<VocabEntry>)> = None;
+    let row_h = 26.0_f32;
+    ScrollArea::both()
         .id_salt("teacher_vocab_scroll")
-        .show(ui, |ui| {
-            egui::Grid::new("teacher_vocab_grid")
-                .striped(true)
-                .num_columns(6)
-                .spacing([8.0, 4.0])
-                .show(ui, |ui| {
-                    ui.strong("ID");
-                    ui.strong("词条");
-                    ui.strong("中文释义");
-                    ui.strong("读音");
-                    ui.strong("标签 (tags)");
-                    ui.strong("操作");
-                    ui.end_row();
-
-                    for (idx, v) in store.bundle.vocab.iter_mut().enumerate() {
-                        let tags_str = v.tags.join(", ");
-                        if !q.is_empty()
-                            && !v.term.to_lowercase().contains(&q)
-                            && !v.translation.to_lowercase().contains(&q)
-                            && !tags_str.to_lowercase().contains(&q)
+        .show_rows(ui, row_h, total_rows, |ui, row_range| {
+            let Some((_, _, ref indices)) = state.cached_vocab_filter else {
+                return;
+            };
+            for vis_i in row_range {
+                let idx = indices[vis_i];
+                let Some(v) = store.bundle.vocab.get_mut(idx) else {
+                    continue;
+                };
+                let need_snapshot = has_input_events && pending_vocab_idx != Some(idx);
+                let row_before = if need_snapshot { Some(v.clone()) } else { None };
+                let mut row_changed = false;
+                ui.push_id(idx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.add_sized(
+                            [92.0, 20.0],
+                            egui::Label::new(RichText::new(&v.id).monospace()).truncate(),
+                        );
+                        if ui
+                            .add(TextEdit::singleline(&mut v.term).desired_width(140.0))
+                            .changed()
                         {
-                            continue;
+                            row_changed = true;
                         }
-                        ui.monospace(&v.id);
-                        ui.add(TextEdit::singleline(&mut v.term).desired_width(140.0));
-                        ui.add(TextEdit::singleline(&mut v.translation).desired_width(160.0));
+                        if ui
+                            .add(TextEdit::singleline(&mut v.translation).desired_width(160.0))
+                            .changed()
+                        {
+                            row_changed = true;
+                        }
                         let mut pron = v.pronunciation.clone().unwrap_or_default();
-                        if ui.add(TextEdit::singleline(&mut pron).desired_width(110.0)).changed() {
+                        if ui
+                            .add(TextEdit::singleline(&mut pron).desired_width(110.0))
+                            .changed()
+                        {
                             v.pronunciation = if pron.trim().is_empty() {
                                 None
                             } else {
                                 Some(pron)
                             };
+                            row_changed = true;
                         }
-                        let mut tags_edit = tags_str;
-                        if ui.add(TextEdit::singleline(&mut tags_edit).desired_width(140.0)).changed() {
+                        let mut tags_edit = v.tags.join(", ");
+                        if ui
+                            .add(TextEdit::singleline(&mut tags_edit).desired_width(140.0))
+                            .changed()
+                        {
                             v.tags = tags_edit
                                 .split(',')
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .map(ToString::to_string)
                                 .collect();
+                            row_changed = true;
                         }
                         if ui.small_button("删").clicked() {
                             delete_idx = Some(idx);
                         }
-                        ui.end_row();
-                    }
+                    });
                 });
+                if row_changed {
+                    edited_row = Some((idx, row_before));
+                }
+            }
         });
+
+    if let Some((idx, before)) = edited_row {
+        let same_row = pending_vocab_idx == Some(idx);
+        if !same_row {
+            if let Some(before_entry) = before {
+                state.flush_pending_undo(store);
+                let prev_rev = store.revision();
+                state.undo_pending = Some(PendingTeacherUndo::VocabRow {
+                    idx,
+                    before: before_entry,
+                    prev_rev,
+                });
+            }
+        }
+        store.mark_resources_mutated();
+        let new_rrev = store.resources_revision();
+        if let Some(slot) = state.vocab_haystacks.get_mut(idx) {
+            if let Some(v) = store.bundle.vocab.get(idx) {
+                *slot = teacher_vocab_haystack(v);
+                state.vocab_haystacks_rev = Some(new_rrev);
+            }
+        }
+        state.undo_last_touch = Some(Instant::now());
+    } else {
+        state.flush_debounced_undo_if_idle(store);
+    }
 
     if let Some(idx) = delete_idx {
         let id = store.bundle.vocab[idx].id.clone();
@@ -2212,12 +2745,13 @@ fn show_teacher_vocab_table(ui: &mut Ui, store: &mut CourseStore, state: &mut Te
                 true,
             ));
         } else {
+            state.flush_pending_undo(store);
+            store.push_undo();
             store.bundle.vocab.remove(idx);
+            store.mark_mutated();
             state.teacher_vocab_notice = Some((format!("已删除词汇 `{id}`"), false));
         }
     }
-
-    state.record_debounced_undo(store, before);
 }
 
 fn show_pick_lesson_context_prompt(ui: &mut Ui, store: &CourseStore, selected: &mut SelectedNode) {

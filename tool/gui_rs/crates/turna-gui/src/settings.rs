@@ -5,10 +5,10 @@
 //! Mirrors `tool/gui/src/dialogs/settings/*` (8 tabs) & `infrastructure/operations_log.py`.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use chrono::Local;
@@ -22,12 +22,17 @@ use turna_ai::{
 use turna_experience::{redact_memory_text, ContextBus, ExperienceFeatureFlags, ExperienceMode};
 
 use crate::theme::{
-    apply_theme_with_density, apply_ui_scale, ThemeMode, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN,
-    WARN_AMBER,
+    apply_theme_with_density, apply_ui_scale, palette, ThemeMode, BRAND_TEAL, DANGER_RED,
+    SUCCESS_GREEN, WARN_AMBER,
+};
+use crate::ui_kit::{
+    accent_card, clamped_field_width, clamped_width, flexible_scroll_height, primary_button,
+    responsive_action_row, responsive_split_sidebar, responsive_window, secondary_button,
 };
 
 const LOG_ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 const LOG_RETENTION_DAYS: u64 = 7;
+const LOG_TAIL_READ_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -385,11 +390,99 @@ pub struct OperationLogEntry {
     pub detail: String,
 }
 
+enum LogWriteCmd {
+    Append {
+        log_path: PathBuf,
+        telemetry_path: Option<PathBuf>,
+        line: String,
+    },
+    Clear {
+        log_path: PathBuf,
+    },
+    PurgeExpired {
+        dir: PathBuf,
+    },
+    Flush(mpsc::Sender<()>),
+}
+
+static LOG_WRITER: OnceLock<mpsc::Sender<LogWriteCmd>> = OnceLock::new();
+
+fn log_writer() -> &'static mpsc::Sender<LogWriteCmd> {
+    LOG_WRITER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<LogWriteCmd>();
+        let _ = std::thread::Builder::new()
+            .name("turna-oplog-writer".to_string())
+            .spawn(move || {
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        LogWriteCmd::Append {
+                            log_path,
+                            telemetry_path,
+                            line,
+                        } => {
+                            rotate_if_oversize(&log_path);
+                            if let Ok(mut f) =
+                                OpenOptions::new().create(true).append(true).open(&log_path)
+                            {
+                                let _ = writeln!(f, "{line}");
+                            }
+                            if let Some(tel_path) = telemetry_path {
+                                rotate_if_oversize(&tel_path);
+                                if let Ok(mut f) =
+                                    OpenOptions::new().create(true).append(true).open(&tel_path)
+                                {
+                                    let _ = writeln!(f, "{line}");
+                                }
+                            }
+                        }
+                        LogWriteCmd::Clear { log_path } => {
+                            let _ = fs::write(&log_path, "");
+                        }
+                        LogWriteCmd::PurgeExpired { dir } => {
+                            purge_expired_logs(&dir);
+                        }
+                        LogWriteCmd::Flush(ack) => {
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            });
+        tx
+    })
+}
+
+fn read_log_tail(path: &Path) -> std::io::Result<String> {
+    let mut file = File::open(path)?;
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if len <= LOG_TAIL_READ_BYTES {
+        let mut buf = Vec::with_capacity(len as usize);
+        file.read_to_end(&mut buf)?;
+        return Ok(String::from_utf8_lossy(&buf).into_owned());
+    }
+    file.seek(SeekFrom::End(-(LOG_TAIL_READ_BYTES as i64)))?;
+    let mut buf = Vec::with_capacity(LOG_TAIL_READ_BYTES as usize + 64);
+    file.read_to_end(&mut buf)?;
+    // Skip past the first newline so we never parse a partial line split by the byte seek
+    let start = buf
+        .iter()
+        .position(|&b| b == b'\n')
+        .map(|pos| pos + 1)
+        .unwrap_or(0);
+    Ok(String::from_utf8_lossy(&buf[start..]).into_owned())
+}
+
 #[derive(Debug)]
 pub struct OperationLog {
     entries: VecDeque<OperationLogEntry>,
     log_path: PathBuf,
     telemetry_path: PathBuf,
+    rev: u64,
+}
+
+impl Drop for OperationLog {
+    fn drop(&mut self) {
+        self.flush();
+    }
 }
 
 impl Default for OperationLog {
@@ -401,21 +494,43 @@ impl Default for OperationLog {
 impl OperationLog {
     pub fn with_dir(dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&dir);
-        purge_expired_logs(&dir);
+        let _ = log_writer().send(LogWriteCmd::PurgeExpired { dir: dir.clone() });
         let log_path = dir.join("operations.jsonl");
         let telemetry_path = dir.join("telemetry.jsonl");
         let mut log = Self {
             entries: VecDeque::new(),
             log_path,
             telemetry_path,
+            rev: 0,
         };
         log.reload();
         log
     }
 
+    /// Block briefly until any queued background log writes have reached disk.
+    pub fn flush(&self) {
+        if let Some(tx) = LOG_WRITER.get() {
+            let (ack_tx, ack_rx) = mpsc::channel();
+            if tx.send(LogWriteCmd::Flush(ack_tx)).is_ok() {
+                let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+            }
+        }
+    }
+
+    #[inline]
+    pub fn revision(&self) -> u64 {
+        self.rev
+    }
+
+    #[inline]
+    pub fn get(&self, idx: usize) -> Option<&OperationLogEntry> {
+        self.entries.get(idx)
+    }
+
     pub fn reload(&mut self) {
+        self.flush();
         self.entries.clear();
-        if let Ok(raw) = fs::read_to_string(&self.log_path) {
+        if let Ok(raw) = read_log_tail(&self.log_path) {
             for line in raw.lines().rev().take(500) {
                 if let Ok(entry) = serde_json::from_str::<OperationLogEntry>(line) {
                     self.entries.push_back(entry);
@@ -431,6 +546,7 @@ impl OperationLog {
                 }
             }
         }
+        self.rev = self.rev.wrapping_add(1);
     }
 
     pub fn record(&mut self, action: impl Into<String>, detail: impl Into<String>) {
@@ -443,35 +559,23 @@ impl OperationLog {
         detail: impl Into<String>,
         write_telemetry: bool,
     ) {
-        rotate_if_oversize(&self.log_path);
         let entry = OperationLogEntry {
             timestamp: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             action: redact_memory_text(&action.into()),
             detail: redact_memory_text(&detail.into()),
         };
         if let Ok(line) = serde_json::to_string(&entry) {
-            if let Ok(mut f) = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.log_path)
-            {
-                let _ = writeln!(f, "{line}");
-            }
-            if write_telemetry {
-                rotate_if_oversize(&self.telemetry_path);
-                if let Ok(mut f) = OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&self.telemetry_path)
-                {
-                    let _ = writeln!(f, "{line}");
-                }
-            }
+            let _ = log_writer().send(LogWriteCmd::Append {
+                log_path: self.log_path.clone(),
+                telemetry_path: write_telemetry.then(|| self.telemetry_path.clone()),
+                line,
+            });
         }
         self.entries.push_front(entry);
         while self.entries.len() > 500 {
             self.entries.pop_back();
         }
+        self.rev = self.rev.wrapping_add(1);
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &OperationLogEntry> {
@@ -485,7 +589,10 @@ impl OperationLog {
     /// Clear ONLY `operations.jsonl` and in-memory log entries, preserving `telemetry.jsonl`.
     pub fn clear(&mut self) {
         self.entries.clear();
-        let _ = fs::write(&self.log_path, "");
+        self.rev = self.rev.wrapping_add(1);
+        let _ = log_writer().send(LogWriteCmd::Clear {
+            log_path: self.log_path.clone(),
+        });
     }
 
     pub fn log_dir(&self) -> PathBuf {
@@ -570,6 +677,16 @@ impl SettingsCategory {
     }
 }
 
+struct OpLogFilterCache {
+    rev: u64,
+    prefix: String,
+    cat: String,
+    search: String,
+    err_count: usize,
+    ai_count: usize,
+    filtered_indices: Vec<usize>,
+}
+
 pub struct SettingsDialogState {
     pub open: bool,
     pub category: SettingsCategory,
@@ -588,6 +705,10 @@ pub struct SettingsDialogState {
     pub keyring_token: String,
     pub keyring_status: Option<String>,
     pub keyring_backend_info: Option<(bool, String)>,
+    keyring_probe_running: bool,
+    keyring_probe_rx: Option<mpsc::Receiver<(bool, String)>>,
+    keyring_op_running: bool,
+    keyring_op_rx: Option<mpsc::Receiver<(bool, String)>>,
     pub saved_remotes_cache: Vec<turna_git::SavedRemote>,
     pub saved_remotes_loaded: bool,
     pub new_remote_name: String,
@@ -595,6 +716,7 @@ pub struct SettingsDialogState {
     pub log_prefix_filter: String,
     pub log_filter_cat: String,
     pub log_search: String,
+    op_log_cache: Option<OpLogFilterCache>,
 }
 
 impl Default for SettingsDialogState {
@@ -616,6 +738,10 @@ impl Default for SettingsDialogState {
             keyring_token: String::new(),
             keyring_status: None,
             keyring_backend_info: None,
+            keyring_probe_running: false,
+            keyring_probe_rx: None,
+            keyring_op_running: false,
+            keyring_op_rx: None,
             saved_remotes_cache: Vec::new(),
             saved_remotes_loaded: false,
             new_remote_name: String::new(),
@@ -623,6 +749,7 @@ impl Default for SettingsDialogState {
             log_prefix_filter: "all".to_string(),
             log_filter_cat: String::new(),
             log_search: String::new(),
+            op_log_cache: None,
         }
     }
 }
@@ -648,12 +775,29 @@ pub fn show_settings_dialog(
             });
         }
     }
-    if state.conn_test_running {
-        ctx.request_repaint();
+    if let Some(rx) = &state.keyring_probe_rx {
+        if let Ok(info) = rx.try_recv() {
+            state.keyring_probe_running = false;
+            state.keyring_probe_rx = None;
+            state.keyring_backend_info = Some(info);
+        }
+    }
+    if let Some(rx) = &state.keyring_op_rx {
+        if let Ok((clear_token, status_msg)) = rx.try_recv() {
+            state.keyring_op_running = false;
+            state.keyring_op_rx = None;
+            if clear_token {
+                state.keyring_token.clear();
+            }
+            state.keyring_status = Some(status_msg);
+        }
     }
     if !state.open {
         state.draft = None;
         return false;
+    }
+    if state.conn_test_running || state.keyring_probe_running || state.keyring_op_running {
+        ctx.request_repaint_after(Duration::from_millis(120));
     }
 
     // Initialize transactional draft on open & restore last opened category
@@ -662,9 +806,6 @@ pub fn show_settings_dialog(
         state.category = SettingsCategory::from_str_id(&settings.last_settings_page);
         state.prompt_loaded_pair.clear();
         state.saved_remotes_loaded = false;
-        if state.keyring_backend_info.is_none() {
-            state.keyring_backend_info = Some(turna_git::keyring_backend_status());
-        }
     }
 
     if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -678,35 +819,38 @@ pub fn show_settings_dialog(
     let mut cancel_now = false;
     let mut open = state.open;
 
-    let mut draft = state.draft.clone().unwrap_or_else(|| settings.clone());
+    // Move draft out without cloning all 30+ Strings / BTreeMaps each frame
+    let mut draft = state.draft.take().unwrap_or_else(|| settings.clone());
 
-    egui::Window::new("偏好与设置 (8-Tab · 确定 / 应用 / 取消)")
+    responsive_window("偏好与设置", ctx, [820.0, 560.0])
         .open(&mut open)
         .resizable(true)
-        .default_size([820.0, 560.0])
         .show(ctx, |ui| {
-            ui.columns(2, |cols| {
-                cols[0].set_max_width(160.0);
-                for (cat, label) in [
-                    (SettingsCategory::Appearance, "外观与密度"),
-                    (SettingsCategory::Editor, "编辑器"),
-                    (SettingsCategory::Ai, "AI 接口"),
-                    (SettingsCategory::AiUsage, "AI 用量"),
-                    (SettingsCategory::Experience, "体验 OS"),
-                    (SettingsCategory::ExtractionPrompt, "抽取 Prompt"),
-                    (SettingsCategory::GitLibrary, "Git 与凭据"),
-                    (SettingsCategory::OperationLog, "操作日志"),
-                ] {
-                    if cols[0].selectable_value(&mut state.category, cat, label).clicked() {
-                        draft.last_settings_page = cat.as_str().to_string();
-                        settings.last_settings_page = cat.as_str().to_string();
+            let p_set = palette(ui.ctx());
+            let nav_items = [
+                (SettingsCategory::Appearance, "外观与密度"),
+                (SettingsCategory::Editor, "编辑器"),
+                (SettingsCategory::Ai, "AI 接口"),
+                (SettingsCategory::AiUsage, "AI 用量"),
+                (SettingsCategory::Experience, "体验 OS"),
+                (SettingsCategory::ExtractionPrompt, "抽取 Prompt"),
+                (SettingsCategory::GitLibrary, "Git 与凭据"),
+                (SettingsCategory::OperationLog, "操作日志"),
+            ];
+            let scroll_h = flexible_scroll_height(ui, 56.0, 150.0);
+            responsive_split_sidebar(ui, 156.0, 560.0, |ui, is_sidebar| {
+                if is_sidebar {
+                    for (cat, label) in nav_items {
+                        if ui.selectable_value(&mut state.category, cat, label).clicked() {
+                            draft.last_settings_page = cat.as_str().to_string();
+                            settings.last_settings_page = cat.as_str().to_string();
+                        }
                     }
+                    return;
                 }
-
-                let ui = &mut cols[1];
                 ScrollArea::vertical()
                     .id_salt("settings_detail_scroll")
-                    .max_height(460.0)
+                    .max_height(scroll_h)
                     .show(ui, |ui| match state.category {
                         SettingsCategory::Appearance => {
                             ui.heading("外观、密度与缩放");
@@ -807,6 +951,7 @@ pub fn show_settings_dialog(
                                 }
                             });
                             ui.add_space(6.0);
+                            let ai_fw = clamped_field_width(ui, 340.0, 140.0);
                             egui::Grid::new("settings_ai_grid")
                                 .num_columns(2)
                                 .spacing([10.0, 6.0])
@@ -814,21 +959,21 @@ pub fn show_settings_dialog(
                                     ui.label("Base URL:");
                                     ui.add(
                                         TextEdit::singleline(&mut draft.ai_base_url)
-                                            .desired_width(340.0),
+                                            .desired_width(ai_fw),
                                     );
                                     ui.end_row();
 
                                     ui.label("对话模型 (Chat):");
                                     ui.add(
                                         TextEdit::singleline(&mut draft.ai_model_chat)
-                                            .desired_width(260.0),
+                                            .desired_width(ai_fw.min(260.0)),
                                     );
                                     ui.end_row();
 
                                     ui.label("结构化模型 (JSON):");
                                     ui.add(
                                         TextEdit::singleline(&mut draft.ai_model_json)
-                                            .desired_width(260.0),
+                                            .desired_width(ai_fw.min(260.0)),
                                     );
                                     ui.end_row();
 
@@ -837,7 +982,7 @@ pub fn show_settings_dialog(
                                         TextEdit::singleline(&mut draft.ai_api_key_session)
                                             .password(true)
                                             .hint_text("安全策略：绝不落盘，仅当前会话有效")
-                                            .desired_width(300.0),
+                                            .desired_width(ai_fw.min(300.0)),
                                     );
                                     ui.end_row();
 
@@ -922,12 +1067,14 @@ pub fn show_settings_dialog(
                                     let cfg = draft.to_ai_config();
                                     let (tx, rx) = mpsc::channel();
                                     state.conn_test_rx = Some(rx);
+                                    let wake_ctx = ctx.clone();
                                     rt.spawn(async move {
                                         let r = client
                                             .test_connection(&cfg)
                                             .await
                                             .map_err(|e| e.to_string());
                                         let _ = tx.send(r);
+                                        wake_ctx.request_repaint();
                                     });
                                 }
                                 if state.conn_test_running {
@@ -1035,14 +1182,15 @@ pub fn show_settings_dialog(
                             });
                         }
                         SettingsCategory::Experience => {
-                            ui.heading("Experience OS 模式、14 项能力开关与熔断器");
+                            ui.heading("Experience OS 模式、17 项能力开关与熔断器");
                             ui.separator();
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label("自主模式:");
                                 let cur_mode = ExperienceMode::from_str_id(&draft.experience_mode);
+                                let cw = clamped_width(ui, 320.0, 140.0);
                                 ComboBox::from_id_salt("exp_mode_combo")
                                     .selected_text(cur_mode.label())
-                                    .width(340.0)
+                                    .width(cw)
                                     .show_ui(ui, |ui| {
                                         for m in ExperienceMode::ALL {
                                             if ui
@@ -1062,24 +1210,24 @@ pub fn show_settings_dialog(
                                     });
                             });
                             if state.immersive_confirm_pending {
-                                egui::Frame::group(ui.style()).show(ui, |ui| {
+                                accent_card(ui, p_set.warn, |ui| {
                                     ui.colored_label(
-                                        WARN_AMBER,
+                                        p_set.warn,
                                         "风险提示：Immersive 模式将自动应用非危险可逆补丁（Set C 危险操作仍需确认；可随时按 Ctrl+Shift+D 紧急降级）。",
                                     );
-                                    ui.horizontal(|ui| {
-                                        if ui.button("确认启用 Immersive").clicked() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        if primary_button(ui, None, "确认启用 Immersive").clicked() {
                                             draft.experience_mode = "immersive".to_string();
                                             state.immersive_confirm_pending = false;
                                         }
-                                        if ui.button("取消").clicked() {
+                                        if secondary_button(ui, None, "取消").clicked() {
                                             state.immersive_confirm_pending = false;
                                         }
                                     });
                                 });
                             }
 
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label("每日 AI 预算上限 ($ USD，0=不限):");
                                 ui.add(
                                     egui::DragValue::new(&mut draft.experience_daily_budget_usd)
@@ -1089,7 +1237,7 @@ pub fn show_settings_dialog(
                             });
 
                             ui.separator();
-                            ui.strong("14 项细粒度功能开关:");
+                            ui.strong("17 项细粒度功能开关:");
                             ui.checkbox(
                                 &mut draft.experience_ambient_enabled,
                                 "1. 编辑器顶部伴随建议条 (Ambient Banner)",
@@ -1263,19 +1411,20 @@ pub fn show_settings_dialog(
                         SettingsCategory::GitLibrary => {
                             ui.heading("Git 资源库、LAN 共享与 OS Keyring 凭据");
                             ui.separator();
+                            let git_fw = clamped_field_width(ui, 240.0, 150.0);
                             egui::Grid::new("settings_git_grid")
                                 .num_columns(2)
                                 .spacing([10.0, 6.0])
                                 .show(ui, |ui| {
                                     ui.label("Git 可执行路径:");
-                                    ui.add(TextEdit::singleline(&mut draft.git_bin).desired_width(260.0));
+                                    ui.add(TextEdit::singleline(&mut draft.git_bin).desired_width(git_fw));
                                     ui.end_row();
 
                                     ui.label("默认克隆根目录:");
-                                    ui.horizontal(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.add(
                                             TextEdit::singleline(&mut draft.git_clone_root)
-                                                .desired_width(240.0),
+                                                .desired_width(git_fw),
                                         );
                                         if ui.small_button("浏览...").clicked() {
                                             if let Some(d) = rfd::FileDialog::new().pick_folder() {
@@ -1300,10 +1449,10 @@ pub fn show_settings_dialog(
                                     ui.end_row();
 
                                     ui.label("Turna Assets 仓库根:");
-                                    ui.horizontal(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.add(
                                             TextEdit::singleline(&mut draft.git_assets_repo_root)
-                                                .desired_width(240.0),
+                                                .desired_width(git_fw),
                                         );
                                         if ui.small_button("浏览...").clicked() {
                                             if let Some(d) = rfd::FileDialog::new().pick_folder() {
@@ -1330,15 +1479,15 @@ pub fn show_settings_dialog(
                                     ui.add(
                                         TextEdit::singleline(&mut draft.git_lan_token)
                                             .password(true)
-                                            .desired_width(240.0),
+                                            .desired_width(git_fw),
                                     );
                                     ui.end_row();
 
                                     ui.label("SSH 私钥路径:");
-                                    ui.horizontal(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.add(
                                             TextEdit::singleline(&mut draft.git_ssh_key_path)
-                                                .desired_width(240.0),
+                                                .desired_width(git_fw),
                                         );
                                         if ui.small_button("选文件...").clicked() {
                                             if let Some(f) = rfd::FileDialog::new().pick_file() {
@@ -1350,44 +1499,82 @@ pub fn show_settings_dialog(
                                 });
 
                             ui.separator();
-                            ui.horizontal(|ui| {
+                            if state.keyring_backend_info.is_none() && !state.keyring_probe_running {
+                                state.keyring_probe_running = true;
+                                let (tx, rx) = mpsc::channel();
+                                state.keyring_probe_rx = Some(rx);
+                                let wake_ctx = ctx.clone();
+                                rt.spawn_blocking(move || {
+                                    let info = turna_git::keyring_backend_status();
+                                    let _ = tx.send(info);
+                                    wake_ctx.request_repaint();
+                                });
+                            }
+                            ui.horizontal_wrapped(|ui| {
                                 ui.strong("OS Keyring HTTPS Token 管理（安全存储于系统凭据库）");
                                 if let Some((avail, desc)) = &state.keyring_backend_info {
                                     ui.colored_label(
-                                        if *avail { SUCCESS_GREEN } else { WARN_AMBER },
+                                        if *avail { p_set.success } else { p_set.warn },
                                         format!("· {desc}"),
                                     );
+                                } else if state.keyring_probe_running {
+                                    ui.weak("· 检测凭据库中...");
                                 }
                             });
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.add(
                                     TextEdit::singleline(&mut state.keyring_origin)
                                         .hint_text("https://github.com")
-                                        .desired_width(180.0),
+                                        .desired_width(clamped_width(ui, 180.0, 120.0)),
                                 );
                                 ui.add(
                                     TextEdit::singleline(&mut state.keyring_token)
                                         .password(true)
                                         .hint_text("Personal Access Token")
-                                        .desired_width(180.0),
+                                        .desired_width(clamped_width(ui, 180.0, 120.0)),
                                 );
-                                if ui.small_button("存入 Keyring").clicked() {
-                                    match turna_git::store_https_token(
-                                        &state.keyring_origin,
-                                        &state.keyring_token,
-                                    ) {
-                                        Ok(()) => {
-                                            state.keyring_token.clear();
-                                            state.keyring_status = Some("已安全存入 OS Keyring".to_string());
-                                        }
-                                        Err(e) => {
-                                            state.keyring_status = Some(format!("存储失败: {e}"));
-                                        }
-                                    }
+                                if ui
+                                    .add_enabled(
+                                        !state.keyring_op_running,
+                                        egui::Button::new("存入 Keyring").small(),
+                                    )
+                                    .clicked()
+                                {
+                                    state.keyring_op_running = true;
+                                    state.keyring_status = Some("正在写入 OS Keyring...".to_string());
+                                    let origin = state.keyring_origin.clone();
+                                    let token = state.keyring_token.clone();
+                                    let (tx, rx) = mpsc::channel();
+                                    state.keyring_op_rx = Some(rx);
+                                    let wake_ctx = ctx.clone();
+                                    rt.spawn_blocking(move || {
+                                        let res = match turna_git::store_https_token(&origin, &token)
+                                        {
+                                            Ok(()) => (true, "已安全存入 OS Keyring".to_string()),
+                                            Err(e) => (false, format!("存储失败: {e}")),
+                                        };
+                                        let _ = tx.send(res);
+                                        wake_ctx.request_repaint();
+                                    });
                                 }
-                                if ui.small_button("删除").clicked() {
-                                    let _ = turna_git::delete_https_token(&state.keyring_origin);
-                                    state.keyring_status = Some("已从 Keyring 删除".to_string());
+                                if ui
+                                    .add_enabled(
+                                        !state.keyring_op_running,
+                                        egui::Button::new("删除").small(),
+                                    )
+                                    .clicked()
+                                {
+                                    state.keyring_op_running = true;
+                                    state.keyring_status = Some("正在从 Keyring 删除...".to_string());
+                                    let origin = state.keyring_origin.clone();
+                                    let (tx, rx) = mpsc::channel();
+                                    state.keyring_op_rx = Some(rx);
+                                    let wake_ctx = ctx.clone();
+                                    rt.spawn_blocking(move || {
+                                        let _ = turna_git::delete_https_token(&origin);
+                                        let _ = tx.send((false, "已从 Keyring 删除".to_string()));
+                                        wake_ctx.request_repaint();
+                                    });
                                 }
                             });
                             if let Some(ref st) = state.keyring_status {
@@ -1411,7 +1598,7 @@ pub fn show_settings_dialog(
                                 "已保存的 Git 远程目录 ({} 项)",
                                 state.saved_remotes_cache.len()
                             ));
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.add(
                                     TextEdit::singleline(&mut state.new_remote_name)
                                         .hint_text("名称")
@@ -1420,9 +1607,9 @@ pub fn show_settings_dialog(
                                 ui.add(
                                     TextEdit::singleline(&mut state.new_remote_url)
                                         .hint_text("https://... / http://...")
-                                        .desired_width(220.0),
+                                        .desired_width(clamped_width(ui, 220.0, 120.0)),
                                 );
-                                if ui.small_button("➕ 添加远程").clicked()
+                                if ui.small_button("+ 添加远程").clicked()
                                     && !state.new_remote_url.trim().is_empty()
                                 {
                                     let name = if state.new_remote_name.trim().is_empty() {
@@ -1447,10 +1634,10 @@ pub fn show_settings_dialog(
                             });
                             let mut rm_remote = None;
                             for (ri, r) in state.saved_remotes_cache.iter().enumerate() {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.strong(&r.name);
                                     ui.monospace(turna_git::redact_url_secrets(&r.url));
-                                    if ui.small_button("🗑").clicked() {
+                                    if ui.small_button("移除").clicked() {
                                         rm_remote = Some(ri);
                                     }
                                 });
@@ -1487,25 +1674,82 @@ pub fn show_settings_dialog(
                                     }
                                 }
                             });
-                            // Summary strip (event & error counts)
-                            let err_entries = op_log
-                                .iter()
-                                .filter(|e| {
-                                    e.action.contains("失败")
+                            // Cached summary counts & filtered indices (recomputed only when op_log or filters change)
+                            let op_rev = op_log.revision();
+                            let cache_stale = match &state.op_log_cache {
+                                Some(c) => {
+                                    c.rev != op_rev
+                                        || c.prefix != state.log_prefix_filter
+                                        || c.cat != state.log_filter_cat
+                                        || c.search != state.log_search
+                                }
+                                None => true,
+                            };
+                            if cache_stale {
+                                let pf = state.log_prefix_filter.trim().to_lowercase();
+                                let fc = state.log_filter_cat.trim().to_lowercase();
+                                let sq = state.log_search.trim().to_lowercase();
+                                let mut err_count = 0usize;
+                                let mut ai_count = 0usize;
+                                let mut filtered_indices = Vec::with_capacity(op_log.len());
+                                for (idx, e) in op_log.iter().enumerate() {
+                                    if e.action.contains("失败")
                                         || e.action.contains("回滚")
                                         || e.action.starts_with("app.error")
-                                })
-                                .count();
-                            let ai_entries = op_log
-                                .iter()
-                                .filter(|e| {
-                                    e.action.starts_with("ai.")
+                                    {
+                                        err_count += 1;
+                                    }
+                                    if e.action.starts_with("ai.")
                                         || e.action.to_ascii_lowercase().contains("ai")
-                                })
-                                .count();
+                                    {
+                                        ai_count += 1;
+                                    }
+                                    let act_lower = if (pf != "all" && !pf.is_empty())
+                                        || !fc.is_empty()
+                                        || !sq.is_empty()
+                                    {
+                                        Some(e.action.to_lowercase())
+                                    } else {
+                                        None
+                                    };
+                                    if pf != "all"
+                                        && !pf.is_empty()
+                                        && !act_lower.as_deref().unwrap_or("").starts_with(&pf)
+                                    {
+                                        continue;
+                                    }
+                                    if !fc.is_empty()
+                                        && !act_lower.as_deref().unwrap_or("").contains(&fc)
+                                    {
+                                        continue;
+                                    }
+                                    if !sq.is_empty()
+                                        && !act_lower.as_deref().unwrap_or("").contains(&sq)
+                                        && !e.detail.to_lowercase().contains(&sq)
+                                    {
+                                        continue;
+                                    }
+                                    filtered_indices.push(idx);
+                                }
+                                state.op_log_cache = Some(OpLogFilterCache {
+                                    rev: op_rev,
+                                    prefix: state.log_prefix_filter.clone(),
+                                    cat: state.log_filter_cat.clone(),
+                                    search: state.log_search.clone(),
+                                    err_count,
+                                    ai_count,
+                                    filtered_indices,
+                                });
+                            }
+                            let (err_entries, ai_entries, filtered_len) = state
+                                .op_log_cache
+                                .as_ref()
+                                .map(|c| (c.err_count, c.ai_count, c.filtered_indices.len()))
+                                .unwrap_or((0, 0, 0));
                             ui.weak(format!(
-                                "摘要：总事件 {} · AI 相关 {} · 告警/失败 {} · 清空仅清除 operations.jsonl（保留 telemetry.jsonl）",
+                                "摘要：总事件 {}（匹配 {}）· AI 相关 {} · 告警/失败 {} · 清空仅清除 operations.jsonl（保留 telemetry.jsonl）",
                                 op_log.len(),
+                                filtered_len,
                                 ai_entries,
                                 err_entries
                             ));
@@ -1545,30 +1789,49 @@ pub fn show_settings_dialog(
                                 );
                             });
                             ui.separator();
-                            let pf = state.log_prefix_filter.trim().to_lowercase();
-                            let fc = state.log_filter_cat.trim().to_lowercase();
-                            let sq = state.log_search.trim().to_lowercase();
-                            for entry in op_log.iter() {
-                                if pf != "all"
-                                    && !pf.is_empty()
-                                    && !entry.action.to_lowercase().starts_with(&pf)
-                                {
-                                    continue;
-                                }
-                                if !fc.is_empty() && !entry.action.to_lowercase().contains(&fc) {
-                                    continue;
-                                }
-                                if !sq.is_empty()
-                                    && !entry.detail.to_lowercase().contains(&sq)
-                                    && !entry.action.to_lowercase().contains(&sq)
-                                {
-                                    continue;
-                                }
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.weak(&entry.timestamp);
-                                    ui.colored_label(BRAND_TEAL, format!("[{}]", entry.action));
-                                    ui.label(&entry.detail);
-                                });
+                            let row_h = 22.0;
+                            let list_h = (scroll_h - 140.0).max(140.0);
+                            if let Some(cache) = &state.op_log_cache {
+                                ScrollArea::vertical()
+                                    .id_salt("op_log_rows_scroll")
+                                    .max_height(list_h)
+                                    .auto_shrink([false, false])
+                                    .show_rows(ui, row_h, cache.filtered_indices.len(), |ui, range| {
+                                        for row_i in range {
+                                            let Some(&entry_idx) = cache.filtered_indices.get(row_i)
+                                            else {
+                                                continue;
+                                            };
+                                            let Some(entry) = op_log.get(entry_idx) else {
+                                                continue;
+                                            };
+                                            ui.push_id(entry_idx, |ui| {
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(ui.available_width(), row_h),
+                                                    egui::Layout::left_to_right(egui::Align::Center),
+                                                    |ui| {
+                                                        ui.weak(&entry.timestamp);
+                                                        ui.colored_label(
+                                                            BRAND_TEAL,
+                                                            format!("[{}]", entry.action),
+                                                        );
+                                                        let resp = ui.add(
+                                                            egui::Label::new(&entry.detail)
+                                                                .truncate(),
+                                                        );
+                                                        if resp.hovered() {
+                                                            resp.on_hover_text(format!(
+                                                                "{} [{}]\n{}",
+                                                                entry.timestamp,
+                                                                entry.action,
+                                                                entry.detail
+                                                            ));
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        }
+                                    });
                             }
                         }
                     });
@@ -1576,21 +1839,29 @@ pub fn show_settings_dialog(
 
             ui.separator();
             // Transactional footer: OK / Apply / Cancel
-            ui.horizontal(|ui| {
-                ui.weak("更改仅在点击「确定」或「应用」后生效；API Key 绝不写入磁盘。");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("取消").clicked() {
+            responsive_action_row(
+                ui,
+                480.0,
+                |ui| {
+                    ui.label(
+                        RichText::new("更改仅在点击「确定」或「应用」后生效；API Key 绝不写入磁盘。")
+                            .small()
+                            .color(p_set.text_muted),
+                    );
+                },
+                |ui| {
+                    if secondary_button(ui, None, "取消").clicked() {
                         cancel_now = true;
                     }
-                    if ui.button("应用").clicked() {
+                    if secondary_button(ui, None, "应用").clicked() {
                         committed = true;
                     }
-                    if ui.button("确定").clicked() {
+                    if primary_button(ui, None, "确定").clicked() {
                         committed = true;
                         close_now = true;
                     }
-                });
-            });
+                },
+            );
         });
 
     if cancel_now || !open {
@@ -1601,13 +1872,18 @@ pub fn show_settings_dialog(
     }
 
     if committed {
-        *settings = draft.clone();
+        if close_now {
+            *settings = draft;
+            state.open = false;
+            state.draft = None;
+        } else {
+            *settings = draft.clone();
+            state.draft = Some(draft);
+        }
         apply_theme_with_density(ctx, settings.theme_mode(), settings.is_compact());
         apply_ui_scale(ctx, settings.ui_scale);
         settings.save();
-    }
-
-    if close_now {
+    } else if close_now {
         state.open = false;
         state.draft = None;
     } else {
@@ -1676,12 +1952,14 @@ mod tests {
             entries: VecDeque::new(),
             log_path: tmp.path().join("ops.jsonl"),
             telemetry_path: tmp.path().join("tel.jsonl"),
+            rev: 0,
         };
         log.record_with_telemetry(
             "AI测试",
             "Bearer sk-1234567890abcdef in C:\\Users\\Alice\\repo",
             true,
         );
+        log.flush();
         let first = log.iter().next().unwrap();
         assert!(!first.detail.contains("sk-1234567890abcdef"));
         assert!(!first.detail.contains("Alice"));

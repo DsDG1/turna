@@ -17,6 +17,73 @@ pub enum NewLessonMode {
     Wizard,
 }
 
+#[derive(PartialEq, Eq)]
+struct WizardPreviewKey {
+    preset_id: String,
+    template: TemplateType,
+    name: String,
+    stage_count: usize,
+    items_per_stage: usize,
+    listening_phase_count: usize,
+    reading_paragraph_count: usize,
+    reading_difficulty: u8,
+    guide_page_count: usize,
+    primary_interaction: InteractionType,
+    mastery_mix: Vec<InteractionType>,
+    first_vocab: Option<(String, String, String)>,
+}
+
+impl WizardPreviewKey {
+    fn matches(&self, state: &NewLessonDialogState, store: &CourseStore) -> bool {
+        let first_ok = match (&self.first_vocab, store.bundle.vocab.first()) {
+            (Some((id, term, tr)), Some(v)) => {
+                id == &v.id && term == &v.term && tr == &v.translation
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        first_ok
+            && self.preset_id == state.preset_id
+            && self.template == state.template
+            && self.name == state.name
+            && self.stage_count == state.stage_count
+            && self.items_per_stage == state.items_per_stage
+            && self.listening_phase_count == state.listening_phase_count
+            && self.reading_paragraph_count == state.reading_paragraph_count
+            && self.reading_difficulty == state.reading_difficulty
+            && self.guide_page_count == state.guide_page_count
+            && self.primary_interaction == state.primary_interaction
+            && self.mastery_mix == state.mastery_mix
+    }
+
+    fn from_state(state: &NewLessonDialogState, store: &CourseStore) -> Self {
+        Self {
+            preset_id: state.preset_id.clone(),
+            template: state.template,
+            name: state.name.clone(),
+            stage_count: state.stage_count,
+            items_per_stage: state.items_per_stage,
+            listening_phase_count: state.listening_phase_count,
+            reading_paragraph_count: state.reading_paragraph_count,
+            reading_difficulty: state.reading_difficulty,
+            guide_page_count: state.guide_page_count,
+            primary_interaction: state.primary_interaction,
+            mastery_mix: state.mastery_mix.clone(),
+            first_vocab: store
+                .bundle
+                .vocab
+                .first()
+                .map(|v| (v.id.clone(), v.term.clone(), v.translation.clone())),
+        }
+    }
+}
+
+struct CachedWizardPreview {
+    key: WizardPreviewKey,
+    value: serde_json::Value,
+    pretty_json: Option<String>,
+}
+
 pub struct NewLessonDialogState {
     pub open: bool,
     pub mode: NewLessonMode,
@@ -38,6 +105,7 @@ pub struct NewLessonDialogState {
     pub primary_interaction: InteractionType,
     pub mastery_mix: Vec<InteractionType>,
     pub show_raw_preview_json: bool,
+    cached_preview: Option<CachedWizardPreview>,
 }
 
 impl Default for NewLessonDialogState {
@@ -66,6 +134,7 @@ impl Default for NewLessonDialogState {
                 InteractionType::ReorderSentence,
             ],
             show_raw_preview_json: false,
+            cached_preview: None,
         }
     }
 }
@@ -93,6 +162,7 @@ impl NewLessonDialogState {
         self.name = format!("新{}", self.template.label());
         self.preset_id.clear();
         self.generate_with_ai = false;
+        self.cached_preview = None;
         self.open = true;
     }
 
@@ -326,25 +396,30 @@ pub fn show_new_lesson_dialog(
     let mut open = state.open;
     let mut close_clicked = false;
 
-    egui::Window::new("🪄 新建课时 / 功能课向导")
+    crate::ui_kit::responsive_window("新建课时 / 功能课向导", ctx, [560.0, 420.0])
         .open(&mut open)
-        .default_size([560.0, 420.0])
         .resizable(true)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut state.mode, NewLessonMode::Quick, "快速新建");
-                ui.selectable_value(&mut state.mode, NewLessonMode::Wizard, "🪄 功能课三步向导");
-            });
-            ui.separator();
+            let p_nl = crate::theme::palette(ui.ctx());
+            crate::ui_kit::segmented_tabs(
+                ui,
+                &mut state.mode,
+                &[
+                    (NewLessonMode::Quick, Some(crate::icons::Icon::Plus), "快速新建"),
+                    (NewLessonMode::Wizard, Some(crate::icons::Icon::Sparkles), "功能课三步向导"),
+                ],
+            );
+            ui.add_space(6.0);
 
             match state.mode {
                 NewLessonMode::Quick => {
+                    let nw = crate::ui_kit::clamped_field_width(ui, 320.0, 120.0);
                     egui::Grid::new("quick_new_lesson_grid")
                         .num_columns(2)
                         .spacing([12.0, 8.0])
                         .show(ui, |ui| {
                             ui.label("课时名称:");
-                            ui.add(TextEdit::singleline(&mut state.name).desired_width(320.0));
+                            ui.add(TextEdit::singleline(&mut state.name).desired_width(nw));
                             ui.end_row();
 
                             ui.label("课型模板:");
@@ -454,26 +529,26 @@ pub fn show_new_lesson_dialog(
                     });
                 }
                 NewLessonMode::Wizard => {
-                    ui.horizontal(|ui| {
-                        let steps = ["1. 选课型与预设", "2. 配置阶段与题型配比", "3. 蓝图预览并创建"];
-                        for (idx, s) in steps.iter().enumerate() {
-                            let text = if idx == state.wizard_step {
-                                RichText::new(*s).strong().color(BRAND_TEAL)
-                            } else {
-                                RichText::new(*s).weak()
-                            };
-                            if ui.selectable_label(idx == state.wizard_step, text).clicked() {
-                                state.wizard_step = idx;
-                            }
-                        }
-                    });
-                    ui.separator();
+                    if let Some(clicked_step) = crate::ui_kit::step_indicator(
+                        ui,
+                        state.wizard_step,
+                        &[
+                            ("选课型与预设", ""),
+                            ("阶段与题型配比", ""),
+                            ("蓝图预览并创建", ""),
+                        ],
+                        p_nl.domain_editor,
+                    ) {
+                        state.wizard_step = clicked_step;
+                    }
+                    ui.add_space(6.0);
 
                     match state.wizard_step {
                         0 => {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label("课时名称:");
-                                ui.add(TextEdit::singleline(&mut state.name).desired_width(300.0));
+                                let nw = crate::ui_kit::clamped_field_width(ui, 300.0, 90.0);
+                                ui.add(TextEdit::singleline(&mut state.name).desired_width(nw));
                             });
                             ui.add_space(6.0);
                             ui.label(RichText::new("选择课型:").strong());
@@ -619,8 +694,20 @@ pub fn show_new_lesson_dialog(
                             ui.checkbox(&mut state.generate_with_ai, "✨ 创建后使用 AI 自动填充内容");
                         }
                         _ => {
-                            let preview = state.build_wizard_content(store);
                             let eff_tpl = state.effective_template();
+                            let cache_hit = state
+                                .cached_preview
+                                .as_ref()
+                                .is_some_and(|c| c.key.matches(state, store));
+                            if !cache_hit {
+                                let key = WizardPreviewKey::from_state(state, store);
+                                let value = state.build_wizard_content(store);
+                                state.cached_preview = Some(CachedWizardPreview {
+                                    key,
+                                    value,
+                                    pretty_json: None,
+                                });
+                            }
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(format!(
@@ -632,17 +719,32 @@ pub fn show_new_lesson_dialog(
                                 );
                                 ui.checkbox(&mut state.show_raw_preview_json, "查看原始 JSON");
                             });
+                            if state.show_raw_preview_json {
+                                if let Some(cache) = state.cached_preview.as_mut() {
+                                    if cache.pretty_json.is_none() {
+                                        cache.pretty_json = Some(
+                                            serde_json::to_string_pretty(&cache.value)
+                                                .unwrap_or_default(),
+                                        );
+                                    }
+                                }
+                            }
                             ScrollArea::vertical()
                                 .id_salt("wizard_preview_scroll")
                                 .max_height(220.0)
                                 .show(ui, |ui| {
-                                    if state.show_raw_preview_json {
-                                        ui.monospace(
-                                            serde_json::to_string_pretty(&preview)
-                                                .unwrap_or_default(),
-                                        );
-                                    } else {
-                                        render_wizard_blueprint_summary(ui, eff_tpl, &preview);
+                                    if let Some(cache) = state.cached_preview.as_ref() {
+                                        if state.show_raw_preview_json {
+                                            ui.monospace(
+                                                cache.pretty_json.as_deref().unwrap_or_default(),
+                                            );
+                                        } else {
+                                            render_wizard_blueprint_summary(
+                                                ui,
+                                                eff_tpl,
+                                                &cache.value,
+                                            );
+                                        }
                                     }
                                 });
                         }

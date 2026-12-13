@@ -40,6 +40,13 @@ pub fn pick_course_media_file(
     copy_into_course_media(dir, &src, kind, subdir).map(Some)
 }
 
+fn is_dir_non_empty(path: &Path) -> bool {
+    path.is_dir()
+        && std::fs::read_dir(path)
+            .map(|mut it| it.next().is_some())
+            .unwrap_or(false)
+}
+
 #[derive(Default)]
 pub struct NewCourseDialogState {
     pub open: bool,
@@ -47,6 +54,7 @@ pub struct NewCourseDialogState {
     pub create_subfolder: bool,
     pub config: NewCourseConfig,
     pub error: Option<String>,
+    cached_target_check: Option<(PathBuf, bool)>,
 }
 
 /// Returns `Some((dir, config))` when the user confirms creating a new course.
@@ -60,54 +68,72 @@ pub fn show_new_course_dialog(
     let mut open = state.open;
     let mut confirmed = None;
 
-    egui::Window::new("✨ 新建课程目录")
+    let p = crate::theme::palette(ctx);
+    crate::ui_kit::responsive_window("新建课程目录", ctx, [480.0, 320.0])
         .open(&mut open)
         .collapsible(false)
-        .resizable(false)
-        .default_width(480.0)
+        .resizable(true)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(if state.create_subfolder {
-                    "父目录:"
-                } else {
-                    "目标空目录:"
+            let fw = crate::ui_kit::clamped_field_width(ui, 260.0, 140.0);
+            egui::Grid::new("new_course_form_grid")
+                .num_columns(2)
+                .spacing([10.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label(if state.create_subfolder {
+                        "父目录:"
+                    } else {
+                        "目标空目录:"
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut state.target_dir).desired_width(fw));
+                        if crate::ui_kit::secondary_button(ui, None, "浏览...").clicked() {
+                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                state.target_dir = dir.display().to_string();
+                                state.error = None;
+                                state.cached_target_check = None;
+                            }
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label("课程名称:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.config.display_name).desired_width(fw),
+                    );
+                    ui.end_row();
+
+                    ui.label("目标语言码 (如 tr/en):");
+                    ui.add(egui::TextEdit::singleline(&mut state.config.language).desired_width(fw));
+                    ui.end_row();
+
+                    ui.label("源语言 (如 Chinese):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.config.source_language)
+                            .desired_width(fw),
+                    );
+                    ui.end_row();
+
+                    ui.label("章节 / 每单元课时:");
+                    ui.horizontal_wrapped(|ui| {
+                        let mut sc = state.config.section_count as u32;
+                        if ui.add(egui::DragValue::new(&mut sc).range(1..=8)).changed() {
+                            state.config.section_count = sc as usize;
+                        }
+                        ui.label("章 · 每单元");
+                        let mut lpu = state.config.lessons_per_unit as u32;
+                        if ui.add(egui::DragValue::new(&mut lpu).range(1..=10)).changed() {
+                            state.config.lessons_per_unit = lpu as usize;
+                        }
+                        ui.label("课");
+                    });
+                    ui.end_row();
                 });
-                ui.text_edit_singleline(&mut state.target_dir);
-                if ui.button("浏览...").clicked() {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        state.target_dir = dir.display().to_string();
-                        state.error = None;
-                    }
-                }
-            });
+
+            ui.add_space(4.0);
             ui.checkbox(
                 &mut state.create_subfolder,
                 "在所选父目录下按课程名自动创建子文件夹",
             );
-            ui.horizontal(|ui| {
-                ui.label("课程名称:");
-                ui.text_edit_singleline(&mut state.config.display_name);
-            });
-            ui.horizontal(|ui| {
-                ui.label("目标语言码 (如 tr/en):");
-                ui.text_edit_singleline(&mut state.config.language);
-            });
-            ui.horizontal(|ui| {
-                ui.label("源语言 (如 Chinese):");
-                ui.text_edit_singleline(&mut state.config.source_language);
-            });
-            ui.horizontal(|ui| {
-                ui.label("章节数:");
-                let mut sc = state.config.section_count as u32;
-                if ui.add(egui::DragValue::new(&mut sc).range(1..=8)).changed() {
-                    state.config.section_count = sc as usize;
-                }
-                ui.label("每单元课时数:");
-                let mut lpu = state.config.lessons_per_unit as u32;
-                if ui.add(egui::DragValue::new(&mut lpu).range(1..=10)).changed() {
-                    state.config.lessons_per_unit = lpu as usize;
-                }
-            });
 
             // Resolve final destination path and show non-empty folder warning upfront.
             let resolved_target = if state.target_dir.trim().is_empty() {
@@ -126,46 +152,72 @@ pub fn show_new_course_dialog(
                     Some(base)
                 }
             };
-            let is_non_empty = resolved_target.as_ref().is_some_and(|p| {
-                p.is_dir()
-                    && std::fs::read_dir(p)
-                        .map(|mut it| it.next().is_some())
-                        .unwrap_or(false)
-            });
-            if let Some(ref p) = resolved_target {
-                ui.label(egui::RichText::new(format!("最终路径：{}", p.display())).small().weak());
+            let is_non_empty = match resolved_target.as_ref() {
+                Some(target_path) => {
+                    let cached = state
+                        .cached_target_check
+                        .as_ref()
+                        .filter(|(p, _)| p == target_path)
+                        .map(|(_, r)| *r);
+                    match cached {
+                        Some(r) => r,
+                        None => {
+                            let res = is_dir_non_empty(target_path);
+                            state.cached_target_check = Some((target_path.clone(), res));
+                            res
+                        }
+                    }
+                }
+                None => {
+                    state.cached_target_check = None;
+                    false
+                }
+            };
+            if let Some(ref target_path) = resolved_target {
+                ui.label(
+                    egui::RichText::new(format!("最终路径：{}", target_path.display()))
+                        .small()
+                        .weak(),
+                );
             }
             if is_non_empty {
                 ui.colored_label(
-                    crate::theme::WARN_AMBER,
-                    "⚠ 目标目录非空，建议选择空目录或勾选自动创建子文件夹。",
+                    p.warn,
+                    "目标目录非空，建议选择空目录或勾选自动创建子文件夹。",
                 );
             }
 
             if let Some(err) = &state.error {
-                ui.colored_label(crate::theme::DANGER_RED, err);
+                ui.colored_label(p.danger, err);
             }
 
             ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("创建并打开").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if crate::ui_kit::primary_button(ui, Some(crate::icons::Icon::Plus), "创建并打开")
+                    .clicked()
+                {
                     match resolved_target {
                         None => {
                             state.error = Some("请先选择目录".to_string());
                         }
-                        Some(p) if is_non_empty => {
-                            state.error = Some(format!(
-                                "目标目录非空（{}），请更换空目录或勾选自动建子文件夹",
-                                p.display()
-                            ));
-                        }
-                        Some(p) => {
-                            confirmed = Some((p, state.config.clone()));
-                            state.open = false;
+                        Some(target_path) => {
+                            // Re-verify once on submit click in case the folder changed externally.
+                            let fresh_non_empty = is_dir_non_empty(&target_path);
+                            state.cached_target_check =
+                                Some((target_path.clone(), fresh_non_empty));
+                            if fresh_non_empty {
+                                state.error = Some(format!(
+                                    "目标目录非空（{}），请更换空目录或勾选自动建子文件夹",
+                                    target_path.display()
+                                ));
+                            } else {
+                                confirmed = Some((target_path, state.config.clone()));
+                                state.open = false;
+                            }
                         }
                     }
                 }
-                if ui.button("取消").clicked() {
+                if crate::ui_kit::secondary_button(ui, None, "取消").clicked() {
                     state.open = false;
                 }
             });
@@ -173,6 +225,9 @@ pub fn show_new_course_dialog(
 
     if confirmed.is_none() {
         state.open = open;
+    }
+    if !state.open {
+        state.cached_target_check = None;
     }
     confirmed
 }
@@ -200,21 +255,23 @@ pub fn show_unsaved_dialog(ctx: &Context, pending: Option<&PendingDirtyAction>) 
     };
 
     let mut decision = None;
-    egui::Window::new("⚠ 有未保存的更改")
+    crate::ui_kit::responsive_window("有未保存的更改", ctx, [420.0, 140.0])
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             ui.label(format!("当前课程有未保存的更改，是否先保存再{action_desc}？"));
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button("💾 保存并继续").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if crate::ui_kit::primary_button(ui, Some(crate::icons::Icon::Save), "保存并继续")
+                    .clicked()
+                {
                     decision = Some(UnsavedDecision::SaveAndProceed);
                 }
-                if ui.button("丢弃更改").clicked() {
+                if crate::ui_kit::danger_button(ui, None, "丢弃更改").clicked() {
                     decision = Some(UnsavedDecision::DiscardAndProceed);
                 }
-                if ui.button("取消").clicked() {
+                if crate::ui_kit::secondary_button(ui, None, "取消").clicked() {
                     decision = Some(UnsavedDecision::Cancel);
                 }
             });

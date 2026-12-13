@@ -203,7 +203,7 @@ pub fn show_delivery_dialog(
 ) -> DeliveryDialogAction {
     state.poll();
     if state.busy {
-        ctx.request_repaint();
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
     if !state.open {
         return DeliveryDialogAction::None;
@@ -214,26 +214,37 @@ pub fn show_delivery_dialog(
 
     let mut action = DeliveryDialogAction::None;
     let mut open = state.open;
-    egui::Window::new("📦 定稿检查、确认与交付 (Finalization & Handoff)")
+    crate::ui_kit::responsive_window("定稿检查、确认与交付", ctx, [780.0, 640.0])
         .open(&mut open)
-        .default_size([780.0, 640.0])
         .resizable(true)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
                         !state.busy,
-                        egui::Button::new("🔄 重新扫描 Diff、校验与媒体清单"),
+                        egui::Button::new("重新扫描 Diff、校验与媒体清单"),
                     )
                     .clicked()
                 {
                     state.status_msg = None;
                     state.refresh_async(store);
                 }
-                if ui.button("🖼 编辑媒体/音频清单...").clicked() {
+                if crate::ui_kit::secondary_button(
+                    ui,
+                    Some(crate::icons::Icon::Image),
+                    "编辑媒体/音频清单...",
+                )
+                .clicked()
+                {
                     action = DeliveryDialogAction::OpenManifestEditor;
                 }
-                if ui.button("📄 导出 Markdown 报告").clicked() {
+                if crate::ui_kit::secondary_button(
+                    ui,
+                    Some(crate::icons::Icon::Download),
+                    "导出 Markdown 报告",
+                )
+                .clicked()
+                {
                     let md = render_delivery_report_md_with_meta(
                         &store.bundle.index.language,
                         Some(store.bundle.index.version),
@@ -388,18 +399,25 @@ pub fn show_delivery_dialog(
                         });
 
                         if !state.media_report.blocking_issues.is_empty() {
+                            let total_issues = state.media_report.blocking_issues.len();
                             ScrollArea::vertical()
                                 .id_salt("delivery_media_issues")
                                 .max_height(120.0)
-                                .show(ui, |ui| {
-                                    for iss in &state.media_report.blocking_issues {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.colored_label(
-                                                DANGER_RED,
-                                                format!("[{}/{}]", iss.kind, iss.reason),
-                                            );
-                                            ui.monospace(&iss.asset);
-                                            ui.label(&iss.detail);
+                                .show_rows(ui, 22.0, total_issues, |ui, row_range| {
+                                    let start = row_range.start.min(total_issues);
+                                    let end = row_range.end.min(total_issues);
+                                    for idx in start..end {
+                                        let iss = &state.media_report.blocking_issues[idx];
+                                        ui.push_id(idx, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.colored_label(
+                                                    DANGER_RED,
+                                                    format!("[{}/{}]", iss.kind, iss.reason),
+                                                );
+                                                ui.monospace(&iss.asset);
+                                                ui.add(egui::Label::new(&iss.detail).truncate())
+                                                    .on_hover_text(&iss.detail);
+                                            });
                                         });
                                     }
                                 });

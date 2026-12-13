@@ -7,26 +7,33 @@
 //! - Persistent layout serialization to `<config_dir>/workspace_layout.json`
 //! - Turna design-system theming (`TurnaPalette`)
 
+use std::cell::RefCell;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, OnceLock};
+use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Color32, Context, CornerRadius, Id, Margin, Stroke};
-use egui_dock::{DockState, NodeIndex, Style, SurfaceIndex};
+use egui_dock::{DockState, NodeIndex, Style, SurfaceIndex, TabStyle};
 use serde::{Deserialize, Serialize};
 
-use crate::theme::{palette, TurnaPalette};
+use crate::icons::Icon;
+use crate::theme::{
+    current_theme_compact, current_theme_mode, soft_tint, ThemeMode, TurnaPalette,
+};
 
 /// All first-class dockable / stackable / floatable panes in Turna Studio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
 pub enum Pane {
-    CourseTree,
-    Editor,
-    Teacher,
-    Workshop,
-    Overview,
-    Resources,
-    Copilot,
-    Validation,
+    CourseTree = 0,
+    Editor = 1,
+    Teacher = 2,
+    Workshop = 3,
+    Overview = 4,
+    Resources = 5,
+    Copilot = 6,
+    Validation = 7,
 }
 
 impl Pane {
@@ -51,6 +58,64 @@ impl Pane {
             Pane::Resources => "资源库",
             Pane::Copilot => "助手",
             Pane::Validation => "校验问题",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Pane::CourseTree => Icon::Layers,
+            Pane::Editor => Icon::Pencil,
+            Pane::Teacher => Icon::GraduationCap,
+            Pane::Workshop => Icon::Sparkles,
+            Pane::Overview => Icon::Map,
+            Pane::Resources => Icon::Library,
+            Pane::Copilot => Icon::Bot,
+            Pane::Validation => Icon::AlertTriangle,
+        }
+    }
+
+    pub fn accent(self, p: &TurnaPalette) -> Color32 {
+        match self {
+            Pane::CourseTree => p.domain_tree,
+            Pane::Editor => p.domain_editor,
+            Pane::Teacher => p.domain_teacher,
+            Pane::Workshop => p.domain_workshop,
+            Pane::Overview => p.domain_overview,
+            Pane::Resources => p.domain_resources,
+            Pane::Copilot => p.domain_copilot,
+            Pane::Validation => p.domain_validation,
+        }
+    }
+
+    #[inline]
+    pub const fn bit(self) -> u16 {
+        1u16 << (self as u8)
+    }
+
+    pub fn rail_tooltip(self) -> &'static str {
+        match self {
+            Pane::CourseTree => "课程树 (Ctrl+B) — 章节 / 单元 / 课时三级大纲与批量编排\n右键可浮窗或关闭",
+            Pane::Editor => "编辑器 (Ctrl+1) — 节点属性、视觉蓝图、17 种互动题型与 JSON 源码\n右键可浮窗或关闭",
+            Pane::Teacher => "教师试做 (Ctrl+5) — 沉浸式课堂试做、内联出题与词库核对\n右键可浮窗或关闭",
+            Pane::Workshop => "AI 工坊 (Ctrl+2) — 教材切章抽取、知识池与多阶段 AI 创作流水线\n右键可浮窗或关闭",
+            Pane::Overview => "课程总览 (Ctrl+3) — 课程结构指标、资源覆盖率、质量均值与健康体检\n右键可浮窗或关闭",
+            Pane::Resources => "资源库 (Ctrl+4) — 词汇、常用表达、语法点与 Git 协同资源库\n右键可浮窗或关闭",
+            Pane::Copilot => "智能助手 Copilot (Ctrl+J)",
+            Pane::Validation => "校验与 Lint 问题 (Ctrl+Shift+M)",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Pane::CourseTree => "章节 / 单元 / 课时三级大纲与批量编排",
+            Pane::Editor => "节点属性、视觉蓝图、17 种互动题型与 JSON 源码",
+            Pane::Teacher => "沉浸式课堂试做、内联出题与词库核对",
+            Pane::Workshop => "教材切章抽取、知识池与多阶段 AI 创作流水线",
+            Pane::Overview => "课程结构指标、资源覆盖率、质量均值与健康体检",
+            Pane::Resources => "词汇、常用表达、语法点与 Git 协同资源库",
+            Pane::Copilot => "上下文感知建议、斜杠指令与目标沙箱",
+            Pane::Validation => "Schema 校验与 Lint 问题定位与 AI 修复",
         }
     }
 
@@ -132,6 +197,15 @@ impl WorkspacePreset {
             WorkspacePreset::AiWorkshop => "AI 生产",
             WorkspacePreset::QualityReview => "质检",
             WorkspacePreset::FloatingStudio => "多窗浮层",
+        }
+    }
+
+    pub fn toolbar_label(self) -> &'static str {
+        match self {
+            WorkspacePreset::Authoring => "布局: 精编 ▾",
+            WorkspacePreset::AiWorkshop => "布局: AI 生产 ▾",
+            WorkspacePreset::QualityReview => "布局: 质检 ▾",
+            WorkspacePreset::FloatingStudio => "布局: 多窗浮层 ▾",
         }
     }
 
@@ -264,6 +338,54 @@ impl Default for WorkspaceState {
     }
 }
 
+struct WorkspaceSaveJob {
+    path: PathBuf,
+    payload: PersistedWorkspace,
+}
+
+static WORKSPACE_WRITER: OnceLock<mpsc::Sender<WorkspaceSaveJob>> = OnceLock::new();
+
+fn write_persisted_workspace(path: &Path, payload: &PersistedWorkspace) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serialize_workspace(payload) {
+        let _ = fs::write(path, json);
+    }
+}
+
+fn workspace_writer() -> &'static mpsc::Sender<WorkspaceSaveJob> {
+    WORKSPACE_WRITER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<WorkspaceSaveJob>();
+        let _ = std::thread::Builder::new()
+            .name("turna-workspace-writer".to_string())
+            .spawn(move || {
+                while let Ok(mut latest) = rx.recv() {
+                    // Coalesce bursts of pane toggles / drags within 150ms into a single disk write
+                    let deadline = Instant::now() + Duration::from_millis(150);
+                    loop {
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        match rx.recv_timeout(rem) {
+                            Ok(newer) => {
+                                if newer.path != latest.path {
+                                    write_persisted_workspace(&latest.path, &latest.payload);
+                                }
+                                latest = newer;
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                            | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    write_persisted_workspace(&latest.path, &latest.payload);
+                }
+            });
+        tx
+    })
+}
+
 impl WorkspaceState {
     #[cfg(test)]
     pub(crate) fn with_layout_path(path: PathBuf) -> Self {
@@ -296,7 +418,8 @@ impl WorkspaceState {
         }
     }
 
-    pub fn save(&self) {
+    /// Synchronously serialize and persist workspace layout (used on shutdown and in deterministic tests).
+    pub fn save_sync(&self) {
         let Some(path) = self
             .layout_path_override
             .clone()
@@ -304,21 +427,45 @@ impl WorkspaceState {
         else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         let payload = PersistedWorkspace {
             version: WORKSPACE_LAYOUT_VERSION,
             active_preset: self.active_preset,
             dock_state: self.dock_state.clone(),
         };
-        if let Ok(json) = serialize_workspace(&payload) {
-            let _ = fs::write(path, json);
+        write_persisted_workspace(&path, &payload);
+    }
+
+    /// Persist workspace layout without blocking the UI thread (debounced/coalesced on a
+    /// background writer thread in normal sessions; synchronous when a test path override is active).
+    pub fn save(&self) {
+        if self.layout_path_override.is_some() {
+            self.save_sync();
+            return;
         }
+        let Some(path) = Self::layout_path() else {
+            return;
+        };
+        let payload = PersistedWorkspace {
+            version: WORKSPACE_LAYOUT_VERSION,
+            active_preset: self.active_preset,
+            dock_state: self.dock_state.clone(),
+        };
+        let _ = workspace_writer().send(WorkspaceSaveJob { path, payload });
     }
 
     pub fn is_open(&self, pane: Pane) -> bool {
         self.dock_state.find_tab(&pane).is_some()
+    }
+
+    /// Compute a bitmask of all open panes once per frame to avoid repeated tab-tree scans.
+    pub fn open_panes_mask(&self) -> u16 {
+        let mut mask = 0u16;
+        for pane in Pane::ALL {
+            if self.dock_state.find_tab(&pane).is_some() {
+                mask |= pane.bit();
+            }
+        }
+        mask
     }
 
     /// Return the semantic ContextBus surface id corresponding to the currently focused pane.
@@ -454,26 +601,54 @@ impl WorkspaceState {
     pub fn reset_layout(&mut self) {
         self.apply_preset(self.active_preset);
     }
+
+    /// Keep any floating dock windows reachable when the main viewport shrinks steplessly.
+    pub fn clamp_floating_windows(&mut self, viewport: egui::Rect) {
+        let max_w = (viewport.width() - 24.0).max(240.0);
+        let max_h = (viewport.height() - 48.0).max(200.0);
+        let surface_count = self.dock_state.surfaces_count();
+        for idx in 1..surface_count {
+            let surf = SurfaceIndex(idx);
+            if let Some(ws) = self.dock_state.get_window_state_mut(surf) {
+                let rect = ws.rect();
+                let new_w = rect.width().min(max_w).max(220.0_f32.min(max_w));
+                let new_h = rect.height().min(max_h).max(180.0_f32.min(max_h));
+                let new_x = rect
+                    .min
+                    .x
+                    .clamp(viewport.left() + 8.0, (viewport.right() - new_w - 8.0).max(viewport.left() + 8.0));
+                let new_y = rect
+                    .min
+                    .y
+                    .clamp(viewport.top() + 8.0, (viewport.bottom() - new_h - 8.0).max(viewport.top() + 8.0));
+                if (new_w - rect.width()).abs() > 1.0 || (new_h - rect.height()).abs() > 1.0 {
+                    ws.set_size(vec2(new_w, new_h));
+                }
+                if (new_x - rect.min.x).abs() > 1.0 || (new_y - rect.min.y).abs() > 1.0 {
+                    ws.set_position(pos2(new_x, new_y));
+                }
+            }
+        }
+    }
 }
 
-/// Builds an `egui_dock::Style` aligned with the active `TurnaPalette`.
-pub fn build_dock_style(ctx: &Context) -> Style {
-    let p = palette(ctx);
+fn compute_dock_style(ctx: &Context, mode: ThemeMode, narrow: bool) -> Style {
+    let p = TurnaPalette::for_mode(mode);
     let mut style = Style::from_egui(ctx.style().as_ref());
 
-    style.dock_area_padding = Some(Margin::same(8));
+    style.dock_area_padding = Some(Margin::same(if narrow { 4 } else { 6 }));
     style.main_surface_border_stroke = Stroke::NONE;
     style.main_surface_border_rounding = CornerRadius::same(8);
 
-    // Distinct canvas gutters between docked panes so each panel reads as a clean island
-    style.separator.width = 7.0;
+    // Subtle canvas gutters between docked panes — soft separation without heavy frames
+    style.separator.width = if narrow { 4.0 } else { 6.0 };
     style.separator.extra_interact_width = 4.0;
     style.separator.color_idle = p.bg_canvas;
-    style.separator.color_hovered = p.accent_hover;
+    style.separator.color_hovered = p.border_strong;
     style.separator.color_dragged = p.accent;
 
     style.tab_bar.bg_fill = p.bg_chrome;
-    style.tab_bar.height = 34.0;
+    style.tab_bar.height = 33.0;
     style.tab_bar.hline_color = p.border_subtle;
     style.tab_bar.corner_radius = CornerRadius {
         nw: 8,
@@ -483,8 +658,8 @@ pub fn build_dock_style(ctx: &Context) -> Style {
     };
 
     style.tab.tab_body.bg_fill = p.bg;
-    style.tab.tab_body.stroke = Stroke::new(1.0_f32, p.border);
-    style.tab.tab_body.inner_margin = Margin::same(12);
+    style.tab.tab_body.stroke = Stroke::new(1.0_f32, p.border_subtle);
+    style.tab.tab_body.inner_margin = Margin::same(if narrow { 8 } else { 10 });
     style.tab.tab_body.corner_radius = CornerRadius {
         nw: 0,
         ne: 0,
@@ -495,7 +670,7 @@ pub fn build_dock_style(ctx: &Context) -> Style {
     // Active (selected in leaf, not necessarily focused)
     style.tab.active.bg_fill = p.bg;
     style.tab.active.text_color = p.text;
-    style.tab.active.outline_color = p.border;
+    style.tab.active.outline_color = p.border_subtle;
     style.tab.active.corner_radius = CornerRadius {
         nw: 6,
         ne: 6,
@@ -503,10 +678,10 @@ pub fn build_dock_style(ctx: &Context) -> Style {
         se: 0,
     };
 
-    // Focused (selected in currently focused leaf)
+    // Focused (selected in currently focused leaf) — soft elevation instead of bright outline
     style.tab.focused.bg_fill = p.bg_elevated;
-    style.tab.focused.text_color = p.accent_text;
-    style.tab.focused.outline_color = p.accent;
+    style.tab.focused.text_color = p.text;
+    style.tab.focused.outline_color = p.border;
     style.tab.focused.corner_radius = style.tab.active.corner_radius;
 
     // Inactive
@@ -518,7 +693,7 @@ pub fn build_dock_style(ctx: &Context) -> Style {
     // Hovered
     style.tab.hovered.bg_fill = p.bg_surface;
     style.tab.hovered.text_color = p.text;
-    style.tab.hovered.outline_color = p.border_subtle;
+    style.tab.hovered.outline_color = Color32::TRANSPARENT;
     style.tab.hovered.corner_radius = style.tab.active.corner_radius;
 
     // Drop target overlay highlight
@@ -527,11 +702,82 @@ pub fn build_dock_style(ctx: &Context) -> Style {
         p.accent.r(),
         p.accent.g(),
         p.accent.b(),
-        48,
+        32,
     );
-    style.overlay.hovered_leaf_highlight.stroke = Stroke::new(1.5_f32, p.accent_text);
+    style.overlay.hovered_leaf_highlight.stroke = Stroke::new(1.2_f32, p.accent_text);
 
     style
+}
+
+fn compute_tab_overrides(base: &TabStyle, mode: ThemeMode) -> [TabStyle; 8] {
+    let p = TurnaPalette::for_mode(mode);
+    std::array::from_fn(|i| {
+        let pane = Pane::ALL[i];
+        let fill = pane.body_fill(&p);
+        let accent = pane.accent(&p);
+        let mut ts = base.clone();
+        ts.tab_body.bg_fill = fill;
+        ts.active.bg_fill = fill;
+        ts.active.outline_color = p.border_subtle;
+        ts.focused.bg_fill = p.soft_surface(accent);
+        ts.focused.text_color = p.text;
+        ts.focused.outline_color = soft_tint(accent, 90);
+        ts
+    })
+}
+
+/// Per-app cache of `egui_dock::Style` and all 8 per-pane `TabStyle` overrides,
+/// invalidated only when `(ThemeMode, narrow, compact)` changes.
+#[derive(Default)]
+pub struct CachedDockStyles {
+    key: Option<(ThemeMode, bool, bool)>,
+    dock_style: Option<Style>,
+    tab_overrides: Option<[TabStyle; 8]>,
+}
+
+impl CachedDockStyles {
+    pub fn get_style_and_tab_overrides(&mut self, ctx: &Context) -> (Style, &[TabStyle; 8]) {
+        let mode = current_theme_mode(ctx);
+        let narrow = ctx.screen_rect().width() < 860.0;
+        let compact = current_theme_compact(ctx);
+        let key = (mode, narrow, compact);
+        if self.key != Some(key) || self.dock_style.is_none() || self.tab_overrides.is_none() {
+            let style = compute_dock_style(ctx, mode, narrow);
+            let overrides = compute_tab_overrides(&style.tab, mode);
+            self.key = Some(key);
+            self.dock_style = Some(style);
+            self.tab_overrides = Some(overrides);
+        }
+        (
+            self.dock_style.as_ref().expect("dock style cached").clone(),
+            self.tab_overrides.as_ref().expect("tab overrides cached"),
+        )
+    }
+}
+
+/// Builds an `egui_dock::Style` aligned with the active `TurnaPalette`, cached per thread
+/// by `(ThemeMode, narrow, compact)` so steady frames avoid rebuilding from `egui::Style`.
+#[allow(dead_code)]
+pub fn build_dock_style(ctx: &Context) -> Style {
+    type DockStyleCacheEntry = ((ThemeMode, bool, bool), Style);
+    thread_local! {
+        static CACHE: RefCell<Option<DockStyleCacheEntry>> = const { RefCell::new(None) };
+    }
+    let mode = current_theme_mode(ctx);
+    let narrow = ctx.screen_rect().width() < 860.0;
+    let compact = current_theme_compact(ctx);
+    let key = (mode, narrow, compact);
+    CACHE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some((cached_key, cached_style)) = slot.as_ref() {
+            if *cached_key == key {
+                return cached_style.clone();
+            }
+        }
+        let style = compute_dock_style(ctx, mode, narrow);
+        *slot = Some((key, style.clone()));
+        style
+    })
 }
 
 #[cfg(test)]

@@ -3,27 +3,31 @@
 //! delete confirmation + prerequisite reference checks, Ctrl+F search focus, F2/Del/Backspace/
 //! Up/Down/Ctrl+Up/Down cross-parent shortcuts, and full AI/preset context menus.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 
 use egui::{Color32, Id, Key, RichText, ScrollArea, Stroke, TextEdit, Ui};
 use turna_course_core::{switch_template, CourseStore, TemplateType, LESSON_PRESETS};
 
 use crate::icons::Icon;
-use crate::theme::{palette, DANGER_RED, WARN_AMBER};
-use crate::ui_kit::{ghost_button, icon_only_button, inset_panel, pill_badge, soft_badge};
+use crate::theme::{cefr_color, palette};
+use crate::ui_kit::{
+    accent_card, clamped_field_width, danger_button, ghost_button, icon_only_button, inset_panel,
+    pane_header, primary_button, responsive_window, secondary_button, soft_badge,
+};
 use crate::views::SelectedNode;
 
 #[derive(Debug, Clone)]
 enum DragPayload {
-    Section(String),
+    Section(Arc<str>),
     Unit {
-        section_id: String,
-        unit_id: String,
+        section_id: Arc<str>,
+        unit_id: Arc<str>,
     },
     Lesson {
-        section_id: String,
-        unit_id: String,
-        lesson_id: String,
+        section_id: Arc<str>,
+        unit_id: Arc<str>,
+        lesson_id: Arc<str>,
     },
 }
 
@@ -52,6 +56,122 @@ pub enum PendingTreeDelete {
     },
 }
 
+#[derive(Clone)]
+enum TreeRow {
+    Section {
+        sec_idx: usize,
+        section_id: Arc<str>,
+        name: String,
+        display_label: String,
+        count_label: String,
+        level: String,
+        is_open: bool,
+    },
+    Unit {
+        unit_idx: usize,
+        section_id: Arc<str>,
+        unit_id: Arc<str>,
+        name: String,
+        display_label: String,
+        count_label: String,
+        is_open: bool,
+    },
+    Lesson {
+        lesson_idx: usize,
+        section_id: Arc<str>,
+        unit_id: Arc<str>,
+        lesson_id: Arc<str>,
+        name: String,
+        count_label: String,
+        tpl: TemplateType,
+        is_empty: bool,
+    },
+}
+
+impl TreeRow {
+    fn matches_selected(&self, selected: &SelectedNode) -> bool {
+        match (self, selected) {
+            (TreeRow::Section { section_id, .. }, SelectedNode::Section(sid)) => {
+                section_id.as_ref() == sid.as_str()
+            }
+            (
+                TreeRow::Unit {
+                    section_id,
+                    unit_id,
+                    ..
+                },
+                SelectedNode::Unit {
+                    section_id: s,
+                    unit_id: u,
+                },
+            ) => section_id.as_ref() == s.as_str() && unit_id.as_ref() == u.as_str(),
+            (
+                TreeRow::Lesson {
+                    section_id,
+                    unit_id,
+                    lesson_id,
+                    ..
+                },
+                SelectedNode::Lesson {
+                    section_id: s,
+                    unit_id: u,
+                    lesson_id: l,
+                },
+            ) => {
+                section_id.as_ref() == s.as_str()
+                    && unit_id.as_ref() == u.as_str()
+                    && lesson_id.as_ref() == l.as_str()
+            }
+            _ => false,
+        }
+    }
+
+    fn to_selected(&self) -> SelectedNode {
+        match self {
+            TreeRow::Section { section_id, .. } => SelectedNode::Section(section_id.to_string()),
+            TreeRow::Unit {
+                section_id,
+                unit_id,
+                ..
+            } => SelectedNode::Unit {
+                section_id: section_id.to_string(),
+                unit_id: unit_id.to_string(),
+            },
+            TreeRow::Lesson {
+                section_id,
+                unit_id,
+                lesson_id,
+                ..
+            } => SelectedNode::Lesson {
+                section_id: section_id.to_string(),
+                unit_id: unit_id.to_string(),
+                lesson_id: lesson_id.to_string(),
+            },
+        }
+    }
+}
+
+/// Fast case-insensitive substring check (`needle_lower` must already be lowercased).
+/// Uses a zero-allocation ASCII fast path and falls back to Unicode `to_lowercase()` only
+/// when non-ASCII characters are present.
+#[inline]
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        if n.len() > h.len() {
+            return false;
+        }
+        return h
+            .windows(n.len())
+            .any(|w| w.iter().zip(n.iter()).all(|(a, b)| a.to_ascii_lowercase() == *b));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 pub struct TreeState {
     pub search: String,
     pub focus_search_requested: bool,
@@ -69,6 +189,16 @@ pub struct TreeState {
     pub rename_draft: String,
     /// Destructive delete confirmation modal state.
     pub pending_delete: Option<PendingTreeDelete>,
+    collapsed_sections: HashSet<String>,
+    collapsed_units: HashSet<(String, String)>,
+    collapse_initialized: bool,
+    collapse_version: u64,
+    cached_rows_key: Option<(u64, u64, String, u64)>,
+    cached_rows: Vec<TreeRow>,
+    cached_summary_rev: Option<u64>,
+    cached_tree_sub: String,
+    cached_all_units_rev: Option<u64>,
+    cached_all_units: Vec<(String, String, String)>,
 }
 
 impl Default for TreeState {
@@ -89,6 +219,16 @@ impl Default for TreeState {
             rename_target: None,
             rename_draft: String::new(),
             pending_delete: None,
+            collapsed_sections: HashSet::new(),
+            collapsed_units: HashSet::new(),
+            collapse_initialized: false,
+            collapse_version: 0,
+            cached_rows_key: None,
+            cached_rows: Vec::new(),
+            cached_summary_rev: None,
+            cached_tree_sub: String::new(),
+            cached_all_units_rev: None,
+            cached_all_units: Vec::new(),
         }
     }
 }
@@ -101,6 +241,175 @@ impl TreeState {
         self.rename_target = None;
         self.rename_draft.clear();
         self.pending_delete = None;
+        self.collapsed_sections.clear();
+        self.collapsed_units.clear();
+        self.collapse_initialized = false;
+        self.collapse_version = self.collapse_version.wrapping_add(1);
+        self.cached_rows_key = None;
+        self.cached_rows.clear();
+        self.cached_summary_rev = None;
+        self.cached_tree_sub.clear();
+        self.cached_all_units_rev = None;
+        self.cached_all_units.clear();
+    }
+
+    fn ensure_all_units(&mut self, store: &CourseStore) {
+        let s_rev = store.structure_revision();
+        if self.cached_all_units_rev == Some(s_rev) {
+            return;
+        }
+        self.cached_all_units.clear();
+        for s in &store.bundle.sections {
+            for u in &s.units {
+                self.cached_all_units.push((
+                    s.id.clone(),
+                    u.id.clone(),
+                    format!("{} / {}", s.name, u.name),
+                ));
+            }
+        }
+        self.cached_all_units_rev = Some(s_rev);
+    }
+
+    fn ensure_rows(&mut self, store: &CourseStore, query: &str) {
+        if !self.collapse_initialized && !store.bundle.sections.is_empty() {
+            for sec in &store.bundle.sections {
+                if sec.units.len() > 8 {
+                    self.collapsed_sections.insert(sec.id.clone());
+                }
+                for u in &sec.units {
+                    if u.lessons.len() > 10 {
+                        self.collapsed_units.insert((sec.id.clone(), u.id.clone()));
+                    }
+                }
+            }
+            self.collapse_initialized = true;
+        }
+
+        let s_rev = store.structure_revision();
+        let p_rev = store.problems_revision();
+        if self.cached_summary_rev != Some(s_rev) {
+            let total_secs = store.bundle.sections.len();
+            let total_units: usize = store.bundle.sections.iter().map(|s| s.units.len()).sum();
+            let total_lessons: usize = store
+                .bundle
+                .sections
+                .iter()
+                .flat_map(|s| &s.units)
+                .map(|u| u.lessons.len())
+                .sum();
+            self.cached_tree_sub =
+                format!("{total_secs} 章 · {total_units} 单元 · {total_lessons} 课");
+            self.cached_summary_rev = Some(s_rev);
+        }
+
+        if let Some((c_srev, c_prev, ref c_q, c_cv)) = self.cached_rows_key {
+            if c_srev == s_rev && c_prev == p_rev && c_q == query && c_cv == self.collapse_version {
+                return;
+            }
+        }
+
+        self.cached_rows.clear();
+        let has_q = !query.is_empty();
+        let has_collapsed_units = !self.collapsed_units.is_empty();
+
+        for (sec_idx, section) in store.bundle.sections.iter().enumerate() {
+            let sec_matches = !has_q
+                || contains_ignore_case(&section.name, query)
+                || contains_ignore_case(&section.id, query);
+            let sec_id_arc: Arc<str> = Arc::from(section.id.as_str());
+            let level_str = section.level.as_deref().unwrap_or("");
+            let sec_open = has_q || !self.collapsed_sections.contains(&section.id);
+
+            let sec_row_pos = self.cached_rows.len();
+            let display_label = if level_str.is_empty() {
+                section.name.clone()
+            } else {
+                format!("[{level_str}] {}", section.name)
+            };
+            self.cached_rows.push(TreeRow::Section {
+                sec_idx,
+                section_id: Arc::clone(&sec_id_arc),
+                name: section.name.clone(),
+                display_label,
+                count_label: format!("{}单元", section.units.len()),
+                level: level_str.to_string(),
+                is_open: sec_open,
+            });
+
+            if !sec_open && !has_q {
+                continue;
+            }
+
+            let mut any_unit_kept = false;
+            for (unit_idx, unit) in section.units.iter().enumerate() {
+                let unit_matches = !has_q
+                    || sec_matches
+                    || contains_ignore_case(&unit.name, query)
+                    || contains_ignore_case(&unit.id, query);
+                let unit_id_arc: Arc<str> = Arc::from(unit.id.as_str());
+                let unit_open = has_q
+                    || !has_collapsed_units
+                    || !self
+                        .collapsed_units
+                        .iter()
+                        .any(|(s, u)| s == &section.id && u == &unit.id);
+
+                let unit_row_pos = self.cached_rows.len();
+                self.cached_rows.push(TreeRow::Unit {
+                    unit_idx,
+                    section_id: Arc::clone(&sec_id_arc),
+                    unit_id: Arc::clone(&unit_id_arc),
+                    name: unit.name.clone(),
+                    display_label: format!("📁 {}", unit.name),
+                    count_label: format!("({})", unit.lessons.len()),
+                    is_open: unit_open,
+                });
+
+                if !unit_open && !has_q {
+                    any_unit_kept = true;
+                    continue;
+                }
+
+                let mut any_lesson_kept = false;
+                for (lesson_idx, lesson) in unit.lessons.iter().enumerate() {
+                    let tpl = lesson.template_type();
+                    if has_q && !unit_matches {
+                        let lesson_matches = contains_ignore_case(&lesson.name, query)
+                            || contains_ignore_case(&lesson.id, query)
+                            || contains_ignore_case(tpl.as_str(), query)
+                            || contains_ignore_case(tpl.label(), query);
+                        if !lesson_matches {
+                            continue;
+                        }
+                    }
+                    let item_count = lesson.item_count();
+                    let is_empty = lesson.is_empty_with_item_count(item_count);
+                    self.cached_rows.push(TreeRow::Lesson {
+                        lesson_idx,
+                        section_id: Arc::clone(&sec_id_arc),
+                        unit_id: Arc::clone(&unit_id_arc),
+                        lesson_id: Arc::from(lesson.id.as_str()),
+                        name: lesson.name.clone(),
+                        count_label: format!("{item_count}题"),
+                        tpl,
+                        is_empty,
+                    });
+                    any_lesson_kept = true;
+                }
+
+                if has_q && !unit_matches && !any_lesson_kept {
+                    self.cached_rows.truncate(unit_row_pos);
+                } else {
+                    any_unit_kept = true;
+                }
+            }
+
+            if has_q && !sec_matches && !any_unit_kept {
+                self.cached_rows.truncate(sec_row_pos);
+            }
+        }
+        self.cached_rows_key = Some((s_rev, p_rev, query.to_string(), self.collapse_version));
     }
 }
 
@@ -144,26 +453,12 @@ pub fn show_course_tree(
 ) -> TreeExternalAction {
     let mut ext_action = TreeExternalAction::None;
 
-    // Build flat ordered visible node list for Up/Down keyboard navigation and Shift multi-select
-    let flat_nodes = collect_flat_nodes(store);
-    let flat_lessons: Vec<(String, String, String)> = store
-        .bundle
-        .sections
-        .iter()
-        .flat_map(|s| {
-            s.units.iter().flat_map(move |u| {
-                u.lessons
-                    .iter()
-                    .map(move |l| (s.id.clone(), u.id.clone(), l.id.clone()))
-            })
-        })
-        .collect();
-
-    // Keyboard shortcuts
+    // Keyboard shortcuts (flat node lists built lazily only when navigation/shift-select fires)
     if ui.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
         state.focus_search_requested = true;
     }
 
+    let mut nav_delta: isize = 0;
     if !ui.ctx().wants_keyboard_input() && state.pending_delete.is_none() && state.rename_target.is_none() {
         let f2 = ui.input(|i| i.key_pressed(Key::F2));
         let del = ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace));
@@ -255,46 +550,87 @@ pub fn show_course_tree(
                 }
                 SelectedNode::None => {}
             }
-        } else if (plain_up || plain_down) && !flat_nodes.is_empty() {
-            if let Some(pos) = flat_nodes.iter().position(|n| n == selected) {
-                let next_pos = if plain_up {
-                    pos.saturating_sub(1)
-                } else {
-                    (pos + 1).min(flat_nodes.len() - 1)
-                };
-                *selected = flat_nodes[next_pos].clone();
-            } else {
-                *selected = flat_nodes[0].clone();
-            }
+        } else if plain_up {
+            nav_delta = -1;
+        } else if plain_down {
+            nav_delta = 1;
         }
     }
 
     let p = palette(ui.ctx());
+    let is_dark = p.bg.r() < 128;
+    let query = state.search.trim().to_lowercase();
+    if let Some(open_flag) = state.force_open.take() {
+        if open_flag {
+            state.collapsed_sections.clear();
+            state.collapsed_units.clear();
+        } else {
+            state.collapsed_sections.clear();
+            state.collapsed_units.clear();
+            for s in &store.bundle.sections {
+                state.collapsed_sections.insert(s.id.clone());
+                for u in &s.units {
+                    state.collapsed_units.insert((s.id.clone(), u.id.clone()));
+                }
+            }
+        }
+        state.collapse_initialized = true;
+        state.collapse_version = state.collapse_version.wrapping_add(1);
+    }
+    state.ensure_rows(store, &query);
+
+    // Step ArrowUp/ArrowDown directly over visible cached_rows (zero full-tree clone!)
+    if nav_delta != 0 && !state.cached_rows.is_empty() {
+        if let Some(pos) = state
+            .cached_rows
+            .iter()
+            .position(|row| row.matches_selected(selected))
+        {
+            let next_pos = if nav_delta < 0 {
+                pos.saturating_sub(1)
+            } else {
+                (pos + 1).min(state.cached_rows.len() - 1)
+            };
+            *selected = state.cached_rows[next_pos].to_selected();
+        } else {
+            *selected = state.cached_rows[0].to_selected();
+        }
+    }
+
+    pane_header(
+        ui,
+        p.domain_tree,
+        Icon::Layers,
+        "课程大纲",
+        Some(state.cached_tree_sub.as_str()),
+        |ui| {
+            if icon_only_button(ui, Icon::Plus, 16.0, false)
+                .on_hover_text("新增 Section")
+                .clicked()
+            {
+                let id = store.add_section("新章节", Some("A1".to_string()));
+                *selected = SelectedNode::Section(id);
+            }
+        },
+    );
+    ui.add_space(6.0);
+
     inset_panel(ui, |ui| {
         ui.horizontal(|ui| {
             ui.add(Icon::Search.widget(14.0, p.text_muted));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_only_button(ui, Icon::Plus, 15.0, false)
-                    .on_hover_text("新增 Section")
-                    .clicked()
-                {
-                    let id = store.add_section("新章节", Some("A1".to_string()));
-                    *selected = SelectedNode::Section(id);
-                }
-                let resp = ui.add(
-                    TextEdit::singleline(&mut state.search)
-                        .hint_text("搜索名称 / ID / 课型 (Ctrl+F)...")
-                        .desired_width(f32::INFINITY),
-                );
-                if state.focus_search_requested {
-                    resp.request_focus();
-                    state.focus_search_requested = false;
-                }
-            });
+            let resp = ui.add(
+                TextEdit::singleline(&mut state.search)
+                    .hint_text("搜索名称 / ID / 课型 (Ctrl+F)...")
+                    .desired_width(f32::INFINITY),
+            );
+            if state.focus_search_requested {
+                resp.request_focus();
+                state.focus_search_requested = false;
+            }
         });
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ghost_button(ui, Some(Icon::ChevronsUpDown), "展开")
                 .on_hover_text("全部展开")
                 .clicked()
@@ -321,43 +657,32 @@ pub fn show_course_tree(
     });
     ui.add_space(6.0);
 
-    let all_sections: Vec<(String, String)> = store
-        .bundle
-        .sections
-        .iter()
-        .map(|s| (s.id.clone(), s.name.clone()))
-        .collect();
-    let all_units: Vec<(String, String, String)> = store
-        .bundle
-        .sections
-        .iter()
-        .flat_map(|s| {
-            s.units
-                .iter()
-                .map(move |u| (s.id.clone(), u.id.clone(), format!("{} / {}", s.name, u.name)))
-        })
-        .collect();
-
     // Multi-select batch action bar (shows whenever multi_selected is non-empty, including Ctrl/Shift clicks)
     if !state.multi_selected.is_empty() {
-        let targets: Vec<(String, String, String)> = state.multi_selected.iter().cloned().collect();
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.strong(format!("已选 {} 课", targets.len()));
+        state.ensure_all_units(store);
+        let selected_count = state.multi_selected.len();
+        let mut clear_multi = false;
+        let mut do_batch_clone = false;
+        let mut do_batch_delete = false;
+        let mut do_batch_preset = false;
+        let mut do_batch_tpl = false;
+        let mut do_batch_move: Option<(String, String)> = None;
+
+        accent_card(ui, p.domain_tree, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                soft_badge(ui, &format!("已选 {selected_count} 课"), p.domain_tree);
                 if ui.small_button("克隆").clicked() {
-                    store.clone_lessons_batch(&targets);
-                    state.multi_selected.clear();
+                    do_batch_clone = true;
                 }
                 if ui.small_button("删除").clicked() {
-                    state.pending_delete = Some(PendingTreeDelete::BatchLessons {
-                        targets: targets.clone(),
-                    });
+                    do_batch_delete = true;
                 }
                 if ui.small_button("清空").clicked() {
-                    state.multi_selected.clear();
+                    clear_multi = true;
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                let cw = clamped_field_width(ui, 120.0, 78.0);
                 egui::ComboBox::from_id_salt("batch_preset_combo")
                     .selected_text(
                         LESSON_PRESETS
@@ -366,7 +691,7 @@ pub fn show_course_tree(
                             .map(|p| p.label)
                             .unwrap_or("选预设"),
                     )
-                    .width(115.0)
+                    .width(cw)
                     .show_ui(ui, |ui| {
                         for p in LESSON_PRESETS {
                             ui.selectable_value(
@@ -376,65 +701,47 @@ pub fn show_course_tree(
                             );
                         }
                     });
-                if ui.small_button("批量套预设").clicked() {
-                    store.apply_preset_batch(&targets, &state.batch_preset_id);
-                    state.multi_selected.clear();
+                if ui.small_button("套预设").clicked() {
+                    do_batch_preset = true;
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                let cw = clamped_field_width(ui, 120.0, 78.0);
                 egui::ComboBox::from_id_salt("batch_tpl_combo")
                     .selected_text(state.batch_template.label())
-                    .width(115.0)
+                    .width(cw)
                     .show_ui(ui, |ui| {
                         for tpl in TemplateType::ALL {
                             ui.selectable_value(&mut state.batch_template, *tpl, tpl.label());
                         }
                     });
-                if ui.small_button("批量改模板").clicked() {
-                    store.push_undo();
-                    let mut changed_n = 0usize;
-                    for (fs, fu, lid) in &targets {
-                        if let Some(lesson) = store
-                            .bundle
-                            .sections
-                            .iter_mut()
-                            .find(|s| s.id == *fs)
-                            .and_then(|s| s.units.iter_mut().find(|u| u.id == *fu))
-                            .and_then(|u| u.lessons.iter_mut().find(|l| l.id == *lid))
-                        {
-                            switch_template(lesson, state.batch_template);
-                            changed_n += 1;
-                        }
-                    }
-                    state.multi_selected.clear();
-                    ext_action = TreeExternalAction::Toast(
-                        format!(
-                            "已将 {changed_n} 节课时切换为「{}」模板（支持 Undo）",
-                            state.batch_template.label()
-                        ),
-                        false,
-                    );
+                if ui.small_button("改模板").clicked() {
+                    do_batch_tpl = true;
                 }
             });
-            if !all_units.is_empty() {
-                ui.horizontal(|ui| {
+            if !state.cached_all_units.is_empty() {
+                ui.horizontal_wrapped(|ui| {
                     let cur_lbl = state
                         .batch_move_target
                         .as_ref()
                         .and_then(|(ts, tu)| {
-                            all_units
+                            state
+                                .cached_all_units
                                 .iter()
                                 .find(|(s, u, _)| s == ts && u == tu)
                                 .map(|(_, _, l)| l.as_str())
                         })
                         .unwrap_or("选择目标 Unit...");
+                    let cw = clamped_field_width(ui, 145.0, 72.0);
+                    let batch_move_target = &mut state.batch_move_target;
+                    let cached_all_units = &state.cached_all_units;
                     egui::ComboBox::from_id_salt("batch_move_unit_combo")
                         .selected_text(cur_lbl)
-                        .width(140.0)
+                        .width(cw)
                         .show_ui(ui, |ui| {
-                            for (ts, tu, lbl) in &all_units {
+                            for (ts, tu, lbl) in cached_all_units {
                                 ui.selectable_value(
-                                    &mut state.batch_move_target,
+                                    batch_move_target,
                                     Some((ts.clone(), tu.clone())),
                                     lbl,
                                 );
@@ -443,411 +750,402 @@ pub fn show_course_tree(
                     if ui
                         .add_enabled(
                             state.batch_move_target.is_some(),
-                            egui::Button::new("批量移动").small(),
+                            egui::Button::new("移动").small(),
                         )
                         .clicked()
                     {
-                        if let Some((ts, tu)) = state.batch_move_target.clone() {
-                            // Single atomic Undo snapshot for batch move!
-                            let moved = store.move_lessons_batch(&targets, &ts, &tu);
-                            state.multi_selected.clear();
-                            ext_action = TreeExternalAction::Toast(
-                                format!("已批量移动 {moved} 节课时（支持单步 Undo）"),
-                                false,
-                            );
-                        }
+                        do_batch_move = state.batch_move_target.clone();
                     }
                 });
             }
         });
+
+        if do_batch_clone {
+            let targets: Vec<(String, String, String)> =
+                state.multi_selected.iter().cloned().collect();
+            store.clone_lessons_batch(&targets);
+            state.multi_selected.clear();
+        } else if do_batch_delete {
+            let targets: Vec<(String, String, String)> =
+                state.multi_selected.iter().cloned().collect();
+            state.pending_delete = Some(PendingTreeDelete::BatchLessons { targets });
+        } else if do_batch_preset {
+            let targets: Vec<(String, String, String)> =
+                state.multi_selected.iter().cloned().collect();
+            store.apply_preset_batch(&targets, &state.batch_preset_id);
+            state.multi_selected.clear();
+        } else if do_batch_tpl {
+            let targets: Vec<(String, String, String)> =
+                state.multi_selected.iter().cloned().collect();
+            let changed_n = apply_batch_template_with_granular_undo(
+                store,
+                &targets,
+                state.batch_template,
+            );
+            state.multi_selected.clear();
+            ext_action = TreeExternalAction::Toast(
+                format!(
+                    "已将 {changed_n} 节课时切换为「{}」模板（支持 Undo）",
+                    state.batch_template.label()
+                ),
+                false,
+            );
+        } else if let Some((ts, tu)) = do_batch_move {
+            let targets: Vec<(String, String, String)> =
+                state.multi_selected.iter().cloned().collect();
+            let moved = store.move_lessons_batch(&targets, &ts, &tu);
+            state.multi_selected.clear();
+            ext_action = TreeExternalAction::Toast(
+                format!("已批量移动 {moved} 节课时（支持单步 Undo）"),
+                false,
+            );
+        } else if clear_multi {
+            state.multi_selected.clear();
+        }
+        ui.add_space(6.0);
     }
 
-    ui.separator();
-
-    let query = state.search.trim().to_lowercase();
     let mut action = TreeAction::None;
-    let force_open = state.force_open.take();
+    let mut toggle_section: Option<String> = None;
+    let mut toggle_unit: Option<(String, String)> = None;
+    let total_rows = state.cached_rows.len();
+    let is_compact = ui.spacing().interact_size.y < 25.0;
+    let row_h = if is_compact { 25.0_f32 } else { 29.0_f32 };
+    let v_pad: i8 = if is_compact { 2 } else { 3 };
+    let inner_h = (row_h - (v_pad as f32) * 2.0).max(16.0);
+    let has_multi_sections = store.bundle.sections.len() > 1;
+
+    // Disjoint field borrows on `state` so `show_rows` reads `&cached_rows[row_idx]` with ZERO cloning!
+    let cached_rows = &state.cached_rows;
+    let multi_select_mode = state.multi_select_mode;
+    let multi_selected = &mut state.multi_selected;
+    let last_clicked_lesson = &mut state.last_clicked_lesson;
+    let pending_delete = &mut state.pending_delete;
 
     ScrollArea::vertical()
         .id_salt("course_tree_scroll")
-        .show(ui, |ui| {
-            for (sec_idx, section) in store.bundle.sections.iter().enumerate() {
-                let sec_matches = query.is_empty()
-                    || section.name.to_lowercase().contains(&query)
-                    || section.id.to_lowercase().contains(&query);
-
-                let any_child_matches = section.units.iter().any(|u| {
-                    u.name.to_lowercase().contains(&query)
-                        || u.id.to_lowercase().contains(&query)
-                        || u.lessons.iter().any(|l| {
-                            l.name.to_lowercase().contains(&query)
-                                || l.id.to_lowercase().contains(&query)
-                                || l.template_type().as_str().contains(&query)
-                                || l.template_type().label().contains(&query)
-                        })
-                });
-
-                if !sec_matches && !any_child_matches {
-                    continue;
-                }
-
-                let mut sec_header = egui::CollapsingHeader::new(
-                    RichText::new(format!("{} ({})", section.name, section.units.len())).strong(),
-                )
-                .id_salt(format!("sec-{}", section.id))
-                .default_open(section.units.len() <= 8);
-                if let Some(open_flag) = force_open {
-                    sec_header = sec_header.open(Some(open_flag));
-                } else if !query.is_empty() {
-                    // Force expand matching ancestors even if previously collapsed in egui memory.
-                    sec_header = sec_header.open(Some(true));
-                }
-
-                let sec_resp = sec_header.show(ui, |ui| {
-                    for (unit_idx, unit) in section.units.iter().enumerate() {
-                        let unit_matches = query.is_empty()
-                            || sec_matches
-                            || unit.name.to_lowercase().contains(&query)
-                            || unit.id.to_lowercase().contains(&query);
-                        let any_lesson_matches = unit.lessons.iter().any(|l| {
-                            l.name.to_lowercase().contains(&query)
-                                || l.id.to_lowercase().contains(&query)
-                                || l.template_type().as_str().contains(&query)
-                                || l.template_type().label().contains(&query)
-                        });
-                        if !unit_matches && !any_lesson_matches {
-                            continue;
-                        }
-
-                        let mut unit_header = egui::CollapsingHeader::new(format!(
-                            "{} ({})",
-                            unit.name,
-                            unit.lessons.len()
-                        ))
-                        .id_salt(format!("unit-{}", unit.id))
-                        .default_open(unit.lessons.len() <= 10);
-                        if let Some(open_flag) = force_open {
-                            unit_header = unit_header.open(Some(open_flag));
-                        } else if !query.is_empty() {
-                            unit_header = unit_header.open(Some(true));
-                        }
-
-                        let unit_resp = unit_header.show(ui, |ui| {
-                            for (lesson_idx, lesson) in unit.lessons.iter().enumerate() {
-                                let lesson_matches = query.is_empty()
-                                    || unit_matches
-                                    || lesson.name.to_lowercase().contains(&query)
-                                    || lesson.id.to_lowercase().contains(&query)
-                                    || lesson.template_type().as_str().contains(&query)
-                                    || lesson.template_type().label().contains(&query);
-                                if !lesson_matches {
-                                    continue;
-                                }
-
-                                let is_sel = matches!(
-                                    selected,
-                                    SelectedNode::Lesson { lesson_id, .. } if lesson_id == &lesson.id
-                                );
-                                let tpl = lesson.template_type();
-                                let [r, g, b] = tpl.badge_rgb();
-                                let badge_color = Color32::from_rgb(r, g, b);
-                                let key = (section.id.clone(), unit.id.clone(), lesson.id.clone());
-                                let is_multi = state.multi_selected.contains(&key);
-
-                                let row_resp = ui
-                                    .horizontal(|ui| {
-                                        if state.multi_select_mode || is_multi {
-                                            let mut checked = is_multi;
-                                            if ui.checkbox(&mut checked, "").changed() {
-                                                if checked {
-                                                    state.multi_selected.insert(key.clone());
-                                                } else {
-                                                    state.multi_selected.remove(&key);
-                                                }
-                                            }
-                                        }
-                                        pill_badge(ui, tpl.label(), badge_color, Color32::WHITE);
-                                        let resp = ui
-                                            .dnd_drag_source(
-                                                Id::new(("dnd_lesson", &lesson.id)),
-                                                DragPayload::Lesson {
-                                                    section_id: section.id.clone(),
-                                                    unit_id: unit.id.clone(),
-                                                    lesson_id: lesson.id.clone(),
-                                                },
-                                                |ui| ui.selectable_label(is_sel || is_multi, &lesson.name),
-                                            )
-                                            .response;
-                                        if lesson.is_empty() {
-                                            soft_badge(ui, "空", WARN_AMBER);
-                                        }
-                                        resp
-                                    })
-                                    .inner;
-
-                                // Drop target on Lesson row (draws theme accent insertion line)
-                                if let Some(payload) = row_resp.dnd_hover_payload::<DragPayload>() {
-                                    if matches!(*payload, DragPayload::Lesson { .. }) {
-                                        let rect = row_resp.rect;
-                                        ui.painter().line_segment(
-                                            [rect.left_bottom(), rect.right_bottom()],
-                                            Stroke::new(2.0_f32, p.accent),
-                                        );
-                                    }
-                                }
-                                if let Some(payload) = row_resp.dnd_release_payload::<DragPayload>()
-                                {
-                                    if let DragPayload::Lesson {
-                                        section_id: fs,
-                                        unit_id: fu,
-                                        lesson_id: fl,
-                                    } = (*payload).clone()
-                                    {
-                                        if fl != lesson.id {
-                                            if fs == section.id && fu == unit.id {
-                                                if let (Some(from_i), Some(to_i)) = (
-                                                    unit.lessons.iter().position(|x| x.id == fl),
-                                                    unit.lessons
-                                                        .iter()
-                                                        .position(|x| x.id == lesson.id),
-                                                ) {
-                                                    let delta = to_i as isize - from_i as isize;
-                                                    action =
-                                                        TreeAction::MoveLesson(fs, fu, fl, delta);
-                                                }
-                                            } else {
-                                                action = TreeAction::ReparentLesson(
-                                                    fs,
-                                                    fu,
-                                                    fl,
-                                                    section.id.clone(),
-                                                    unit.id.clone(),
-                                                    Some(lesson_idx),
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if row_resp.clicked() {
-                                    let ctrl = ui.input(|i| i.modifiers.command);
-                                    let shift = ui.input(|i| i.modifiers.shift);
-                                    if ctrl {
-                                        if state.multi_selected.contains(&key) {
-                                            state.multi_selected.remove(&key);
-                                        } else {
-                                            state.multi_selected.insert(key.clone());
-                                        }
-                                        state.last_clicked_lesson = Some(key.clone());
-                                    } else if shift {
-                                        if let Some(ref anchor) = state.last_clicked_lesson {
-                                            if let (Some(a), Some(b)) = (
-                                                flat_lessons.iter().position(|k| k == anchor),
-                                                flat_lessons.iter().position(|k| k == &key),
-                                            ) {
-                                                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                                                for k in &flat_lessons[lo..=hi] {
-                                                    state.multi_selected.insert(k.clone());
-                                                }
-                                            }
-                                        } else {
-                                            state.multi_selected.insert(key.clone());
-                                            state.last_clicked_lesson = Some(key.clone());
-                                        }
-                                    } else {
-                                        state.last_clicked_lesson = Some(key.clone());
-                                        *selected = SelectedNode::Lesson {
-                                            section_id: section.id.clone(),
-                                            unit_id: unit.id.clone(),
-                                            lesson_id: lesson.id.clone(),
-                                        };
-                                    }
-                                }
-
-                                row_resp.context_menu(|ui| {
-                                    let node = SelectedNode::Lesson {
-                                        section_id: section.id.clone(),
-                                        unit_id: unit.id.clone(),
-                                        lesson_id: lesson.id.clone(),
-                                    };
-                                    if state.multi_selected.len() > 1
-                                        && state.multi_selected.contains(&key)
-                                    {
-                                        let targets: Vec<(String, String, String)> =
-                                            state.multi_selected.iter().cloned().collect();
-                                        ui.label(
-                                            RichText::new(format!("批量操作（已选 {} 课）", targets.len()))
-                                                .small()
-                                                .strong(),
-                                        );
-                                        if ui.button("批量克隆已选课时").clicked() {
-                                            action = TreeAction::BatchCloneLessons(targets.clone());
-                                            state.multi_selected.clear();
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("批量删除已选课时...").clicked() {
-                                            state.pending_delete =
-                                                Some(PendingTreeDelete::BatchLessons { targets });
-                                            ui.close_menu();
-                                        }
-                                        ui.separator();
-                                    }
-                                    if ui.button("AI 编辑此课时").clicked() {
-                                        ext_action = TreeExternalAction::RequestAiEdit(node.clone());
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("AI 修正此课时").clicked() {
-                                        ext_action = TreeExternalAction::RequestAiFix(node.clone());
-                                        ui.close_menu();
-                                    }
-                                    ui.menu_button("套用预设", |ui| {
-                                        for preset in LESSON_PRESETS {
-                                            if ui
-                                                .button(format!(
-                                                    "{} — {}",
-                                                    preset.label, preset.description
-                                                ))
-                                                .clicked()
-                                            {
-                                                action = TreeAction::ApplyPresetLesson(
-                                                    section.id.clone(),
-                                                    unit.id.clone(),
-                                                    lesson.id.clone(),
-                                                    preset.id.to_string(),
-                                                );
-                                                ui.close_menu();
-                                            }
-                                        }
-                                    });
-                                    ui.separator();
-                                    if ui.button("重命名 (F2)").clicked() {
-                                        action = TreeAction::StartRename(node, lesson.name.clone());
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("克隆课时").clicked() {
-                                        action = TreeAction::CloneLesson(
-                                            section.id.clone(),
-                                            unit.id.clone(),
-                                            lesson.id.clone(),
-                                        );
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("上移 (Ctrl+↑)").clicked() {
-                                        action = TreeAction::MoveLesson(
-                                            section.id.clone(),
-                                            unit.id.clone(),
-                                            lesson.id.clone(),
-                                            -1,
-                                        );
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("下移 (Ctrl+↓)").clicked() {
-                                        action = TreeAction::MoveLesson(
-                                            section.id.clone(),
-                                            unit.id.clone(),
-                                            lesson.id.clone(),
-                                            1,
-                                        );
-                                        ui.close_menu();
-                                    }
-                                    ui.menu_button("移动到其他 Unit", |ui| {
-                                        for (ts, tu, tlabel) in &all_units {
-                                            if ts == &section.id && tu == &unit.id {
-                                                continue;
-                                            }
-                                            if ui.button(tlabel).clicked() {
-                                                action = TreeAction::ReparentLesson(
-                                                    section.id.clone(),
-                                                    unit.id.clone(),
-                                                    lesson.id.clone(),
-                                                    ts.clone(),
-                                                    tu.clone(),
-                                                    None,
-                                                );
-                                                ui.close_menu();
-                                            }
-                                        }
-                                    });
-                                    ui.separator();
-                                    if ui.button("删除课时 (Del)").clicked() {
-                                        action = TreeAction::ConfirmDeleteLesson(
-                                            section.id.clone(),
-                                            unit.id.clone(),
-                                            lesson.id.clone(),
-                                        );
-                                        ui.close_menu();
-                                    }
-                                });
-                            }
-                        });
-
-                        // Unit header drag handle + drop target (CollapsingHeader header only has click sense,
-                        // so register an explicit drag sense on the exact header rect).
-                        let unit_drag_resp = ui.interact(
-                            unit_resp.header_response.rect,
-                            Id::new(("unit_dnd_drag", &section.id, &unit.id)),
-                            egui::Sense::drag(),
-                        );
-                        if unit_drag_resp.drag_started() {
-                            egui::DragAndDrop::set_payload(
-                                ui.ctx(),
-                                DragPayload::Unit {
-                                    section_id: section.id.clone(),
-                                    unit_id: unit.id.clone(),
+        .show_rows(ui, row_h, total_rows, |ui, row_range| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for row_idx in row_range {
+                match &cached_rows[row_idx] {
+                    TreeRow::Section {
+                        sec_idx,
+                        section_id,
+                        name,
+                        display_label,
+                        count_label,
+                        level,
+                        is_open,
+                    } => {
+                        let sec_idx = *sec_idx;
+                        let is_open = *is_open;
+                        let sec_id_str = section_id.as_ref();
+                        let sec_accent = cefr_color(level, is_dark);
+                        let sec_selected =
+                            matches!(selected, SelectedNode::Section(sid) if sid == sec_id_str);
+                        let sec_frame = egui::Frame::new()
+                            .fill(if sec_selected {
+                                p.bg_selected
+                            } else {
+                                p.soft_surface(sec_accent)
+                            })
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if sec_selected {
+                                    p.border_strong
+                                } else {
+                                    p.border_subtle
                                 },
-                            );
-                        }
-                        if let Some(payload) = unit_resp.header_response.dnd_hover_payload::<DragPayload>()
-                        {
-                            if matches!(
-                                *payload,
-                                DragPayload::Lesson { .. } | DragPayload::Unit { .. }
-                            ) {
-                                let rect = unit_resp.header_response.rect;
+                            ))
+                            .corner_radius(egui::CornerRadius::same(7))
+                            .inner_margin(egui::Margin::symmetric(6, v_pad));
+                        let sec_outer = sec_frame.show(ui, |ui| {
+                            ui.set_min_height(inner_h);
+                            ui.set_max_height(inner_h);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                let arrow = if is_open { "▾" } else { "▸" };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(arrow).size(11.0).color(p.text_muted),
+                                        )
+                                        .frame(false)
+                                        .min_size(egui::vec2(14.0, inner_h)),
+                                    )
+                                    .clicked()
+                                {
+                                    toggle_section = Some(sec_id_str.to_string());
+                                }
+                                let title_w = (ui.available_width() - 46.0).max(48.0);
+                                let resp = ui
+                                    .allocate_ui_with_layout(
+                                        egui::vec2(title_w, inner_h),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.dnd_drag_source(
+                                                Id::new(("sec_dnd_drag", sec_id_str)),
+                                                DragPayload::Section(Arc::clone(section_id)),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(display_label)
+                                                                .strong()
+                                                                .color(if sec_selected {
+                                                                    sec_accent
+                                                                } else {
+                                                                    p.text
+                                                                }),
+                                                        )
+                                                        .truncate()
+                                                        .sense(egui::Sense::click()),
+                                                    )
+                                                },
+                                            )
+                                            .response
+                                        },
+                                    )
+                                    .inner;
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(count_label)
+                                                .size(10.5)
+                                                .color(p.text_muted),
+                                        );
+                                    },
+                                );
+                                resp
+                            })
+                            .inner
+                        });
+                        let sec_resp = sec_outer.inner;
+                        if let Some(payload) = sec_resp.dnd_hover_payload::<DragPayload>() {
+                            if matches!(*payload, DragPayload::Section(_) | DragPayload::Unit { .. })
+                            {
+                                let rect = sec_outer.response.rect;
                                 ui.painter().line_segment(
                                     [rect.left_bottom(), rect.right_bottom()],
                                     Stroke::new(2.0_f32, p.accent),
                                 );
                             }
                         }
-                        if let Some(payload) =
-                            unit_resp.header_response.dnd_release_payload::<DragPayload>()
-                        {
-                            match (*payload).clone() {
+                        if let Some(payload) = sec_resp.dnd_release_payload::<DragPayload>() {
+                            match payload.as_ref() {
+                                DragPayload::Section(from_s) if from_s.as_ref() != sec_id_str => {
+                                    action =
+                                        TreeAction::MoveSectionToIndex(from_s.to_string(), sec_idx);
+                                }
+                                DragPayload::Unit {
+                                    section_id: fs,
+                                    unit_id: fu,
+                                } if fs.as_ref() != sec_id_str => {
+                                    action = TreeAction::ReparentUnit(
+                                        fs.to_string(),
+                                        fu.to_string(),
+                                        sec_id_str.to_string(),
+                                        None,
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                        if sec_resp.clicked() {
+                            *selected = SelectedNode::Section(sec_id_str.to_string());
+                        }
+                        sec_resp.context_menu(|ui| {
+                            let node = SelectedNode::Section(sec_id_str.to_string());
+                            if ui.button("新增 Unit").clicked() {
+                                action = TreeAction::AddUnit(sec_id_str.to_string());
+                                ui.close_menu();
+                            }
+                            if ui.button("AI 编辑此 Section").clicked() {
+                                ext_action = TreeExternalAction::RequestAiEdit(node.clone());
+                                ui.close_menu();
+                            }
+                            if ui.button("AI 修正此 Section").clicked() {
+                                ext_action = TreeExternalAction::RequestAiFix(node.clone());
+                                ui.close_menu();
+                            }
+                            if ui.button("重命名 (F2)").clicked() {
+                                action = TreeAction::StartRename(node, name.clone());
+                                ui.close_menu();
+                            }
+                            if ui.button("克隆 Section（自动重生成下属 ID）").clicked() {
+                                action = TreeAction::CloneSection(sec_id_str.to_string());
+                                ui.close_menu();
+                            }
+                            if ui.button("上移 Section").clicked() {
+                                action = TreeAction::MoveSection(sec_id_str.to_string(), -1);
+                                ui.close_menu();
+                            }
+                            if ui.button("下移 Section").clicked() {
+                                action = TreeAction::MoveSection(sec_id_str.to_string(), 1);
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui.button("删除 Section").clicked() {
+                                action = TreeAction::ConfirmDeleteSection(sec_id_str.to_string());
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                    TreeRow::Unit {
+                        unit_idx,
+                        section_id,
+                        unit_id,
+                        name,
+                        display_label,
+                        count_label,
+                        is_open,
+                    } => {
+                        let unit_idx = *unit_idx;
+                        let is_open = *is_open;
+                        let sec_id_str = section_id.as_ref();
+                        let unit_id_str = unit_id.as_ref();
+                        let unit_selected = matches!(
+                            selected,
+                            SelectedNode::Unit {
+                                section_id: s,
+                                unit_id: u
+                            } if s == sec_id_str && u == unit_id_str
+                        );
+                        let row_frame = egui::Frame::new()
+                            .fill(if unit_selected {
+                                p.bg_selected
+                            } else {
+                                Color32::TRANSPARENT
+                            })
+                            .stroke(Stroke::NONE)
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin {
+                                left: 14,
+                                right: 6,
+                                top: v_pad,
+                                bottom: v_pad,
+                            });
+                        let unit_outer = row_frame.show(ui, |ui| {
+                            ui.set_min_height(inner_h);
+                            ui.set_max_height(inner_h);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                let arrow = if is_open { "▾" } else { "▸" };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(arrow).size(11.0).color(p.text_muted),
+                                        )
+                                        .frame(false)
+                                        .min_size(egui::vec2(14.0, inner_h)),
+                                    )
+                                    .clicked()
+                                {
+                                    toggle_unit =
+                                        Some((sec_id_str.to_string(), unit_id_str.to_string()));
+                                }
+                                let title_w = (ui.available_width() - 36.0).max(48.0);
+                                let resp = ui
+                                    .allocate_ui_with_layout(
+                                        egui::vec2(title_w, inner_h),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.dnd_drag_source(
+                                                Id::new(("unit_dnd_drag", sec_id_str, unit_id_str)),
+                                                DragPayload::Unit {
+                                                    section_id: Arc::clone(section_id),
+                                                    unit_id: Arc::clone(unit_id),
+                                                },
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(display_label).color(
+                                                                if unit_selected {
+                                                                    p.domain_tree
+                                                                } else {
+                                                                    p.text
+                                                                },
+                                                            ),
+                                                        )
+                                                        .truncate()
+                                                        .sense(egui::Sense::click()),
+                                                    )
+                                                },
+                                            )
+                                            .response
+                                        },
+                                    )
+                                    .inner;
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(count_label)
+                                                .size(10.5)
+                                                .color(p.text_muted),
+                                        );
+                                    },
+                                );
+                                resp
+                            })
+                            .inner
+                        });
+                        let unit_resp = unit_outer.inner;
+                        if let Some(payload) = unit_resp.dnd_hover_payload::<DragPayload>() {
+                            if matches!(
+                                *payload,
+                                DragPayload::Lesson { .. } | DragPayload::Unit { .. }
+                            ) {
+                                let rect = unit_outer.response.rect;
+                                ui.painter().line_segment(
+                                    [rect.left_bottom(), rect.right_bottom()],
+                                    Stroke::new(2.0_f32, p.accent),
+                                );
+                            }
+                        }
+                        if let Some(payload) = unit_resp.dnd_release_payload::<DragPayload>() {
+                            match payload.as_ref() {
                                 DragPayload::Lesson {
                                     section_id: fs,
                                     unit_id: fu,
                                     lesson_id: fl,
-                                } if fs != section.id || fu != unit.id => {
+                                } if fs.as_ref() != sec_id_str || fu.as_ref() != unit_id_str => {
                                     action = TreeAction::ReparentLesson(
-                                        fs,
-                                        fu,
-                                        fl,
-                                        section.id.clone(),
-                                        unit.id.clone(),
+                                        fs.to_string(),
+                                        fu.to_string(),
+                                        fl.to_string(),
+                                        sec_id_str.to_string(),
+                                        unit_id_str.to_string(),
                                         None,
                                     );
                                 }
                                 DragPayload::Unit {
                                     section_id: fs,
                                     unit_id: fu,
-                                } if fu != unit.id => {
-                                    if fs == section.id {
-                                        if let (Some(fi), Some(ti)) = (
-                                            section.units.iter().position(|x| x.id == fu),
-                                            section.units.iter().position(|x| x.id == unit.id),
-                                        ) {
-                                            action = TreeAction::MoveUnit(
-                                                fs,
-                                                fu,
-                                                ti as isize - fi as isize,
-                                            );
+                                } if fu.as_ref() != unit_id_str => {
+                                    if fs.as_ref() == sec_id_str {
+                                        if let Some(sec) = store
+                                            .bundle
+                                            .sections
+                                            .iter()
+                                            .find(|s| s.id == sec_id_str)
+                                        {
+                                            if let (Some(fi), Some(ti)) = (
+                                                sec.units.iter().position(|x| x.id == fu.as_ref()),
+                                                sec.units.iter().position(|x| x.id == unit_id_str),
+                                            ) {
+                                                action = TreeAction::MoveUnit(
+                                                    fs.to_string(),
+                                                    fu.to_string(),
+                                                    ti as isize - fi as isize,
+                                                );
+                                            }
                                         }
                                     } else {
                                         action = TreeAction::ReparentUnit(
-                                            fs,
-                                            fu,
-                                            section.id.clone(),
+                                            fs.to_string(),
+                                            fu.to_string(),
+                                            sec_id_str.to_string(),
                                             Some(unit_idx),
                                         );
                                     }
@@ -855,22 +1153,21 @@ pub fn show_course_tree(
                                 _ => {}
                             }
                         }
-
-                        if unit_resp.header_response.clicked() {
+                        if unit_resp.clicked() {
                             *selected = SelectedNode::Unit {
-                                section_id: section.id.clone(),
-                                unit_id: unit.id.clone(),
+                                section_id: sec_id_str.to_string(),
+                                unit_id: unit_id_str.to_string(),
                             };
                         }
-                        unit_resp.header_response.context_menu(|ui| {
+                        unit_resp.context_menu(|ui| {
                             let node = SelectedNode::Unit {
-                                section_id: section.id.clone(),
-                                unit_id: unit.id.clone(),
+                                section_id: sec_id_str.to_string(),
+                                unit_id: unit_id_str.to_string(),
                             };
                             if ui.button("功能课向导 / 新建课时...").clicked() {
                                 ext_action = TreeExternalAction::OpenNewLessonWizard {
-                                    section_id: section.id.clone(),
-                                    unit_id: unit.id.clone(),
+                                    section_id: sec_id_str.to_string(),
+                                    unit_id: unit_id_str.to_string(),
                                 };
                                 ui.close_menu();
                             }
@@ -881,8 +1178,8 @@ pub fn show_course_tree(
                                         .clicked()
                                     {
                                         action = TreeAction::AddLesson(
-                                            section.id.clone(),
-                                            unit.id.clone(),
+                                            sec_id_str.to_string(),
+                                            unit_id_str.to_string(),
                                             *tpl,
                                         );
                                         ui.close_menu();
@@ -899,35 +1196,43 @@ pub fn show_course_tree(
                                 ui.close_menu();
                             }
                             if ui.button("重命名 (F2)").clicked() {
-                                action = TreeAction::StartRename(node, unit.name.clone());
+                                action = TreeAction::StartRename(node, name.clone());
                                 ui.close_menu();
                             }
                             if ui.button("克隆 Unit（自动重生成下属 ID）").clicked() {
-                                action =
-                                    TreeAction::CloneUnit(section.id.clone(), unit.id.clone());
+                                action = TreeAction::CloneUnit(
+                                    sec_id_str.to_string(),
+                                    unit_id_str.to_string(),
+                                );
                                 ui.close_menu();
                             }
                             if ui.button("上移 Unit").clicked() {
-                                action =
-                                    TreeAction::MoveUnit(section.id.clone(), unit.id.clone(), -1);
+                                action = TreeAction::MoveUnit(
+                                    sec_id_str.to_string(),
+                                    unit_id_str.to_string(),
+                                    -1,
+                                );
                                 ui.close_menu();
                             }
                             if ui.button("下移 Unit").clicked() {
-                                action =
-                                    TreeAction::MoveUnit(section.id.clone(), unit.id.clone(), 1);
+                                action = TreeAction::MoveUnit(
+                                    sec_id_str.to_string(),
+                                    unit_id_str.to_string(),
+                                    1,
+                                );
                                 ui.close_menu();
                             }
-                            if all_sections.len() > 1 {
+                            if has_multi_sections {
                                 ui.menu_button("移动到其他 Section", |ui| {
-                                    for (ts, tname) in &all_sections {
-                                        if ts == &section.id {
+                                    for s in &store.bundle.sections {
+                                        if s.id == sec_id_str {
                                             continue;
                                         }
-                                        if ui.button(tname).clicked() {
+                                        if ui.button(&s.name).clicked() {
                                             action = TreeAction::ReparentUnit(
-                                                section.id.clone(),
-                                                unit.id.clone(),
-                                                ts.clone(),
+                                                sec_id_str.to_string(),
+                                                unit_id_str.to_string(),
+                                                s.id.clone(),
                                                 None,
                                             );
                                             ui.close_menu();
@@ -938,93 +1243,372 @@ pub fn show_course_tree(
                             ui.separator();
                             if ui.button("删除 Unit").clicked() {
                                 action = TreeAction::ConfirmDeleteUnit(
-                                    section.id.clone(),
-                                    unit.id.clone(),
+                                    sec_id_str.to_string(),
+                                    unit_id_str.to_string(),
                                 );
                                 ui.close_menu();
                             }
                         });
                     }
-                });
-
-                // Section header drag source & drop target (explicit drag sense on header rect)
-                let sec_drag_resp = ui.interact(
-                    sec_resp.header_response.rect,
-                    Id::new(("sec_dnd_drag", &section.id)),
-                    egui::Sense::drag(),
-                );
-                if sec_drag_resp.drag_started() {
-                    egui::DragAndDrop::set_payload(
-                        ui.ctx(),
-                        DragPayload::Section(section.id.clone()),
-                    );
-                }
-                if let Some(payload) = sec_resp.header_response.dnd_hover_payload::<DragPayload>() {
-                    if matches!(*payload, DragPayload::Section(_) | DragPayload::Unit { .. }) {
-                        let rect = sec_resp.header_response.rect;
-                        ui.painter().line_segment(
-                            [rect.left_bottom(), rect.right_bottom()],
-                            Stroke::new(2.0_f32, p.accent),
+                    TreeRow::Lesson {
+                        lesson_idx,
+                        section_id,
+                        unit_id,
+                        lesson_id,
+                        name,
+                        count_label,
+                        tpl,
+                        is_empty,
+                    } => {
+                        let lesson_idx = *lesson_idx;
+                        let tpl = *tpl;
+                        let is_empty = *is_empty;
+                        let sec_id_str = section_id.as_ref();
+                        let unit_id_str = unit_id.as_ref();
+                        let lesson_id_str = lesson_id.as_ref();
+                        let is_sel = matches!(
+                            selected,
+                            SelectedNode::Lesson { lesson_id: lid, .. } if lid == lesson_id_str
                         );
-                    }
-                }
-                if let Some(payload) = sec_resp.header_response.dnd_release_payload::<DragPayload>()
-                {
-                    match (*payload).clone() {
-                        DragPayload::Section(from_s) if from_s != section.id => {
-                            action = TreeAction::MoveSectionToIndex(from_s, sec_idx);
-                        }
-                        DragPayload::Unit {
-                            section_id: fs,
-                            unit_id: fu,
-                        } if fs != section.id => {
-                            action = TreeAction::ReparentUnit(fs, fu, section.id.clone(), None);
-                        }
-                        _ => {}
-                    }
-                }
+                        let [r, g, b] = tpl.badge_rgb();
+                        let badge_color = Color32::from_rgb(r, g, b);
+                        let is_multi = !multi_selected.is_empty()
+                            && multi_selected.iter().any(|(s, u, l)| {
+                                s == sec_id_str && u == unit_id_str && l == lesson_id_str
+                            });
+                        let row_highlighted = is_sel || is_multi;
 
-                if sec_resp.header_response.clicked() {
-                    *selected = SelectedNode::Section(section.id.clone());
+                        let row_frame = egui::Frame::new()
+                            .fill(if row_highlighted {
+                                p.bg_selected
+                            } else {
+                                Color32::TRANSPARENT
+                            })
+                            .stroke(Stroke::NONE)
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin {
+                                left: 26,
+                                right: 6,
+                                top: v_pad,
+                                bottom: v_pad,
+                            });
+                        let row_outer = row_frame.show(ui, |ui| {
+                            ui.set_min_height(inner_h);
+                            ui.set_max_height(inner_h);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                if multi_select_mode || is_multi {
+                                    let mut checked = is_multi;
+                                    if ui.checkbox(&mut checked, "").changed() {
+                                        let key = (
+                                            sec_id_str.to_string(),
+                                            unit_id_str.to_string(),
+                                            lesson_id_str.to_string(),
+                                        );
+                                        if checked {
+                                            multi_selected.insert(key);
+                                        } else {
+                                            multi_selected.remove(&key);
+                                        }
+                                    }
+                                }
+                                soft_badge(ui, tpl.label(), badge_color);
+                                let title_rt = if row_highlighted {
+                                    RichText::new(name).strong().color(p.text)
+                                } else {
+                                    RichText::new(name).color(p.text)
+                                };
+                                let title_max_w = (ui.available_width() - 36.0).max(48.0);
+                                let resp = ui
+                                    .allocate_ui_with_layout(
+                                        egui::vec2(title_max_w, inner_h),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.dnd_drag_source(
+                                                Id::new(("dnd_lesson", lesson_id_str)),
+                                                DragPayload::Lesson {
+                                                    section_id: Arc::clone(section_id),
+                                                    unit_id: Arc::clone(unit_id),
+                                                    lesson_id: Arc::clone(lesson_id),
+                                                },
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(title_rt)
+                                                            .truncate()
+                                                            .sense(egui::Sense::click()),
+                                                    )
+                                                },
+                                            )
+                                            .response
+                                        },
+                                    )
+                                    .inner;
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if is_empty {
+                                            soft_badge(ui, "空", p.warn);
+                                        } else {
+                                            ui.label(
+                                                RichText::new(count_label)
+                                                    .size(10.5)
+                                                    .color(p.text_muted),
+                                            );
+                                        }
+                                    },
+                                );
+                                resp
+                            })
+                            .inner
+                        });
+                        let row_resp = row_outer.inner;
+
+                        if let Some(payload) = row_resp.dnd_hover_payload::<DragPayload>() {
+                            if matches!(*payload, DragPayload::Lesson { .. }) {
+                                let rect = row_outer.response.rect;
+                                ui.painter().line_segment(
+                                    [rect.left_bottom(), rect.right_bottom()],
+                                    Stroke::new(2.0_f32, p.accent),
+                                );
+                            }
+                        }
+                        if let Some(payload) = row_resp.dnd_release_payload::<DragPayload>() {
+                            if let DragPayload::Lesson {
+                                section_id: fs,
+                                unit_id: fu,
+                                lesson_id: fl,
+                            } = payload.as_ref()
+                            {
+                                if fl.as_ref() != lesson_id_str {
+                                    if fs.as_ref() == sec_id_str && fu.as_ref() == unit_id_str {
+                                        if let Some(unit) = store
+                                            .bundle
+                                            .sections
+                                            .iter()
+                                            .find(|s| s.id == sec_id_str)
+                                            .and_then(|s| s.units.iter().find(|u| u.id == unit_id_str))
+                                        {
+                                            if let (Some(from_i), Some(to_i)) = (
+                                                unit.lessons.iter().position(|x| x.id == fl.as_ref()),
+                                                unit.lessons.iter().position(|x| x.id == lesson_id_str),
+                                            ) {
+                                                let delta = to_i as isize - from_i as isize;
+                                                action = TreeAction::MoveLesson(
+                                                    fs.to_string(),
+                                                    fu.to_string(),
+                                                    fl.to_string(),
+                                                    delta,
+                                                );
+                                            }
+                                        }
+                                    } else {
+                                        action = TreeAction::ReparentLesson(
+                                            fs.to_string(),
+                                            fu.to_string(),
+                                            fl.to_string(),
+                                            sec_id_str.to_string(),
+                                            unit_id_str.to_string(),
+                                            Some(lesson_idx),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        if row_resp.clicked() {
+                            let ctrl = ui.input(|i| i.modifiers.command);
+                            let shift = ui.input(|i| i.modifiers.shift);
+                            let key = (
+                                sec_id_str.to_string(),
+                                unit_id_str.to_string(),
+                                lesson_id_str.to_string(),
+                            );
+                            if ctrl {
+                                if !multi_selected.remove(&key) {
+                                    multi_selected.insert(key.clone());
+                                }
+                                *last_clicked_lesson = Some(key);
+                            } else if shift {
+                                if let Some(ref anchor) = last_clicked_lesson {
+                                    let visible_lessons: Vec<(&str, &str, &str)> = cached_rows
+                                        .iter()
+                                        .filter_map(|r| match r {
+                                            TreeRow::Lesson {
+                                                section_id: s,
+                                                unit_id: u,
+                                                lesson_id: l,
+                                                ..
+                                            } => Some((s.as_ref(), u.as_ref(), l.as_ref())),
+                                            _ => None,
+                                        })
+                                        .collect();
+                                    if let (Some(a), Some(b)) = (
+                                        visible_lessons.iter().position(|(s, u, l)| {
+                                            *s == anchor.0 && *u == anchor.1 && *l == anchor.2
+                                        }),
+                                        visible_lessons.iter().position(|(s, u, l)| {
+                                            *s == sec_id_str
+                                                && *u == unit_id_str
+                                                && *l == lesson_id_str
+                                        }),
+                                    ) {
+                                        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                                        for (s, u, l) in &visible_lessons[lo..=hi] {
+                                            multi_selected.insert((
+                                                (*s).to_string(),
+                                                (*u).to_string(),
+                                                (*l).to_string(),
+                                            ));
+                                        }
+                                    }
+                                } else {
+                                    multi_selected.insert(key.clone());
+                                    *last_clicked_lesson = Some(key);
+                                }
+                            } else {
+                                *last_clicked_lesson = Some(key);
+                                *selected = SelectedNode::Lesson {
+                                    section_id: sec_id_str.to_string(),
+                                    unit_id: unit_id_str.to_string(),
+                                    lesson_id: lesson_id_str.to_string(),
+                                };
+                            }
+                        }
+
+                        row_resp.context_menu(|ui| {
+                            let node = SelectedNode::Lesson {
+                                section_id: sec_id_str.to_string(),
+                                unit_id: unit_id_str.to_string(),
+                                lesson_id: lesson_id_str.to_string(),
+                            };
+                            if multi_selected.len() > 1 && is_multi {
+                                let targets: Vec<(String, String, String)> =
+                                    multi_selected.iter().cloned().collect();
+                                ui.label(
+                                    RichText::new(format!(
+                                        "批量操作（已选 {} 课）",
+                                        targets.len()
+                                    ))
+                                    .small()
+                                    .strong(),
+                                );
+                                if ui.button("批量克隆已选课时").clicked() {
+                                    action = TreeAction::BatchCloneLessons(targets.clone());
+                                    multi_selected.clear();
+                                    ui.close_menu();
+                                }
+                                if ui.button("批量删除已选课时...").clicked() {
+                                    *pending_delete =
+                                        Some(PendingTreeDelete::BatchLessons { targets });
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                            }
+                            if ui.button("AI 编辑此课时").clicked() {
+                                ext_action = TreeExternalAction::RequestAiEdit(node.clone());
+                                ui.close_menu();
+                            }
+                            if ui.button("AI 修正此课时").clicked() {
+                                ext_action = TreeExternalAction::RequestAiFix(node.clone());
+                                ui.close_menu();
+                            }
+                            ui.menu_button("套用预设", |ui| {
+                                for preset in LESSON_PRESETS {
+                                    if ui
+                                        .button(format!(
+                                            "{} — {}",
+                                            preset.label, preset.description
+                                        ))
+                                        .clicked()
+                                    {
+                                        action = TreeAction::ApplyPresetLesson(
+                                            sec_id_str.to_string(),
+                                            unit_id_str.to_string(),
+                                            lesson_id_str.to_string(),
+                                            preset.id.to_string(),
+                                        );
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                            ui.separator();
+                            if ui.button("重命名 (F2)").clicked() {
+                                action = TreeAction::StartRename(node, name.clone());
+                                ui.close_menu();
+                            }
+                            if ui.button("克隆课时").clicked() {
+                                action = TreeAction::CloneLesson(
+                                    sec_id_str.to_string(),
+                                    unit_id_str.to_string(),
+                                    lesson_id_str.to_string(),
+                                );
+                                ui.close_menu();
+                            }
+                            if ui.button("上移 (Ctrl+↑)").clicked() {
+                                action = TreeAction::MoveLesson(
+                                    sec_id_str.to_string(),
+                                    unit_id_str.to_string(),
+                                    lesson_id_str.to_string(),
+                                    -1,
+                                );
+                                ui.close_menu();
+                            }
+                            if ui.button("下移 (Ctrl+↓)").clicked() {
+                                action = TreeAction::MoveLesson(
+                                    sec_id_str.to_string(),
+                                    unit_id_str.to_string(),
+                                    lesson_id_str.to_string(),
+                                    1,
+                                );
+                                ui.close_menu();
+                            }
+                            ui.menu_button("移动到其他 Unit", |ui| {
+                                for s in &store.bundle.sections {
+                                    for u in &s.units {
+                                        if s.id == sec_id_str && u.id == unit_id_str {
+                                            continue;
+                                        }
+                                        if ui.button(format!("{} / {}", s.name, u.name)).clicked() {
+                                            action = TreeAction::ReparentLesson(
+                                                sec_id_str.to_string(),
+                                                unit_id_str.to_string(),
+                                                lesson_id_str.to_string(),
+                                                s.id.clone(),
+                                                u.id.clone(),
+                                                None,
+                                            );
+                                            ui.close_menu();
+                                        }
+                                    }
+                                }
+                            });
+                            ui.separator();
+                            if ui.button("删除课时 (Del)").clicked() {
+                                action = TreeAction::ConfirmDeleteLesson(
+                                    sec_id_str.to_string(),
+                                    unit_id_str.to_string(),
+                                    lesson_id_str.to_string(),
+                                );
+                                ui.close_menu();
+                            }
+                        });
+                    }
                 }
-                sec_resp.header_response.context_menu(|ui| {
-                    let node = SelectedNode::Section(section.id.clone());
-                    if ui.button("新增 Unit").clicked() {
-                        action = TreeAction::AddUnit(section.id.clone());
-                        ui.close_menu();
-                    }
-                    if ui.button("AI 编辑此 Section").clicked() {
-                        ext_action = TreeExternalAction::RequestAiEdit(node.clone());
-                        ui.close_menu();
-                    }
-                    if ui.button("AI 修正此 Section").clicked() {
-                        ext_action = TreeExternalAction::RequestAiFix(node.clone());
-                        ui.close_menu();
-                    }
-                    if ui.button("重命名 (F2)").clicked() {
-                        action = TreeAction::StartRename(node, section.name.clone());
-                        ui.close_menu();
-                    }
-                    if ui.button("克隆 Section（自动重生成下属 ID）").clicked() {
-                        action = TreeAction::CloneSection(section.id.clone());
-                        ui.close_menu();
-                    }
-                    if ui.button("上移 Section").clicked() {
-                        action = TreeAction::MoveSection(section.id.clone(), -1);
-                        ui.close_menu();
-                    }
-                    if ui.button("下移 Section").clicked() {
-                        action = TreeAction::MoveSection(section.id.clone(), 1);
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui.button("删除 Section").clicked() {
-                        action = TreeAction::ConfirmDeleteSection(section.id.clone());
-                        ui.close_menu();
-                    }
-                });
             }
         });
+
+    if let Some(sid) = toggle_section {
+        if !state.collapsed_sections.remove(&sid) {
+            state.collapsed_sections.insert(sid);
+        }
+        state.collapse_version = state.collapse_version.wrapping_add(1);
+    }
+    if let Some(unit_key) = toggle_unit {
+        if !state.collapsed_units.remove(&unit_key) {
+            state.collapsed_units.insert(unit_key);
+        }
+        state.collapse_version = state.collapse_version.wrapping_add(1);
+    }
 
     // TreeSidebar bottom mini toolbar (Move Up/Down, contextual + Unit/Lesson, Teacher toggle)
     ui.separator();
@@ -1210,22 +1794,24 @@ pub fn show_course_tree(
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             open = false;
         }
-        egui::Window::new("重命名节点")
+        responsive_window("重命名节点", ui.ctx(), [340.0, 120.0])
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .show(ui.ctx(), |ui| {
+                let w = clamped_field_width(ui, 280.0, 16.0);
                 let resp = ui.add(
-                    TextEdit::singleline(&mut state.rename_draft).desired_width(280.0),
+                    TextEdit::singleline(&mut state.rename_draft).desired_width(w),
                 );
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     commit = true;
                 }
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("确认").clicked() {
+                    if primary_button(ui, None, "确认").clicked() {
                         commit = true;
                     }
-                    if ui.button("取消").clicked() {
+                    if secondary_button(ui, None, "取消").clicked() {
                         state.rename_target = None;
                     }
                 });
@@ -1266,7 +1852,7 @@ pub fn show_course_tree(
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             open = false;
         }
-        egui::Window::new("确认删除课程节点")
+        responsive_window("确认删除课程节点", ui.ctx(), [400.0, 180.0])
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -1279,23 +1865,26 @@ pub fn show_course_tree(
                     ui.strong(format!("确定要删除章节「{name}」(`{id}`) 吗？"));
                     if !blocking_refs.is_empty() {
                         ui.colored_label(
-                            DANGER_RED,
+                            p.danger,
                             format!(
                                 "先修依赖拦截：以下章节将 `{id}` 设为先修章节，请先解除引用：\n{}",
                                 blocking_refs.join("、")
                             ),
                         );
                     } else {
-                        ui.weak("删除后可通过 Ctrl+Z 撤销。");
+                        ui.label(RichText::new("删除后可通过 Ctrl+Z 撤销。").small().color(p.text_muted));
                     }
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(blocking_refs.is_empty(), egui::Button::new("确认删除"))
-                            .clicked()
+                            .add_enabled_ui(blocking_refs.is_empty(), |ui| {
+                                danger_button(ui, Some(Icon::Trash), "确认删除").clicked()
+                            })
+                            .inner
                         {
                             confirmed = true;
                         }
-                        if ui.button("取消").clicked() {
+                        if secondary_button(ui, None, "取消").clicked() {
                             state.pending_delete = None;
                         }
                     });
@@ -1309,15 +1898,16 @@ pub fn show_course_tree(
                     ui.strong(format!("确定要删除单元「{name}」(`{unit_id}`) 及其下属课时吗？"));
                     if !blocking_refs.is_empty() {
                         ui.colored_label(
-                            WARN_AMBER,
+                            p.warn,
                             format!("注意：以下单元先修依赖了 `{unit_id}`：{}", blocking_refs.join("、")),
                         );
                     }
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.button("确认删除").clicked() {
+                        if danger_button(ui, Some(Icon::Trash), "确认删除").clicked() {
                             confirmed = true;
                         }
-                        if ui.button("取消").clicked() {
+                        if secondary_button(ui, None, "取消").clicked() {
                             state.pending_delete = None;
                         }
                     });
@@ -1331,30 +1921,32 @@ pub fn show_course_tree(
                     ui.strong(format!("确定要删除课时「{name}」(`{lesson_id}`) 吗？"));
                     if !blocking_refs.is_empty() {
                         ui.colored_label(
-                            WARN_AMBER,
+                            p.warn,
                             format!(
                                 "注意：以下课时先修依赖了 `{lesson_id}`：{}",
                                 blocking_refs.join("、")
                             ),
                         );
                     }
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.button("确认删除").clicked() {
+                        if danger_button(ui, Some(Icon::Trash), "确认删除").clicked() {
                             confirmed = true;
                         }
-                        if ui.button("取消").clicked() {
+                        if secondary_button(ui, None, "取消").clicked() {
                             state.pending_delete = None;
                         }
                     });
                 }
                 PendingTreeDelete::BatchLessons { targets } => {
                     ui.strong(format!("确定要批量删除选中的 {} 节课时吗？", targets.len()));
-                    ui.weak("删除后可通过 Ctrl+Z 撤销。");
+                    ui.label(RichText::new("删除后可通过 Ctrl+Z 撤销。").small().color(p.text_muted));
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.button("确认批量删除").clicked() {
+                        if danger_button(ui, Some(Icon::Trash), "确认批量删除").clicked() {
                             confirmed = true;
                         }
-                        if ui.button("取消").clicked() {
+                        if secondary_button(ui, None, "取消").clicked() {
                             state.pending_delete = None;
                         }
                     });
@@ -1415,25 +2007,98 @@ pub fn show_course_tree(
     ext_action
 }
 
-fn collect_flat_nodes(store: &CourseStore) -> Vec<SelectedNode> {
-    let mut out = Vec::new();
-    for s in &store.bundle.sections {
-        out.push(SelectedNode::Section(s.id.clone()));
-        for u in &s.units {
-            out.push(SelectedNode::Unit {
-                section_id: s.id.clone(),
-                unit_id: u.id.clone(),
-            });
-            for l in &u.lessons {
-                out.push(SelectedNode::Lesson {
-                    section_id: s.id.clone(),
-                    unit_id: u.id.clone(),
-                    lesson_id: l.id.clone(),
-                });
+fn apply_batch_template_with_granular_undo(
+    store: &mut CourseStore,
+    targets: &[(String, String, String)],
+    template: TemplateType,
+) -> usize {
+    if targets.is_empty() {
+        return 0;
+    }
+    // Choose the narrowest granular Undo scope that covers all targets atomically.
+    if targets.len() == 1 {
+        let (fs, fu, lid) = &targets[0];
+        let before = store
+            .bundle
+            .sections
+            .iter()
+            .find(|s| s.id == *fs)
+            .and_then(|s| s.units.iter().find(|u| u.id == *fu))
+            .and_then(|u| u.lessons.iter().find(|l| l.id == *lid))
+            .cloned();
+        if let Some(before_lesson) = before {
+            store.push_lesson_undo(fs.clone(), fu.clone(), lid.clone(), before_lesson, None);
+            if let Some(lesson) = store
+                .bundle
+                .sections
+                .iter_mut()
+                .find(|s| s.id == *fs)
+                .and_then(|s| s.units.iter_mut().find(|u| u.id == *fu))
+                .and_then(|u| u.lessons.iter_mut().find(|l| l.id == *lid))
+            {
+                switch_template(lesson, template);
+                store.mark_structure_mutated();
+                return 1;
             }
         }
+        return 0;
     }
-    out
+
+    let first_sec = &targets[0].0;
+    let first_unit = &targets[0].1;
+    let same_sec = targets.iter().all(|(s, _, _)| s == first_sec);
+    let same_unit = same_sec && targets.iter().all(|(_, u, _)| u == first_unit);
+
+    if same_unit {
+        if let Some(before_unit) = store
+            .bundle
+            .sections
+            .iter()
+            .find(|s| s.id == *first_sec)
+            .and_then(|s| s.units.iter().find(|u| u.id == *first_unit))
+            .cloned()
+        {
+            store.push_unit_undo(first_sec.clone(), first_unit.clone(), before_unit, None);
+        }
+    } else if same_sec {
+        if let Some(before_sec) = store
+            .bundle
+            .sections
+            .iter()
+            .find(|s| s.id == *first_sec)
+            .cloned()
+        {
+            let before_shell = store
+                .bundle
+                .index
+                .sections
+                .iter()
+                .find(|s| s.id == *first_sec)
+                .cloned();
+            store.push_section_undo(first_sec.clone(), before_sec, before_shell, None);
+        }
+    } else {
+        store.push_undo();
+    }
+
+    let mut changed_n = 0usize;
+    for (fs, fu, lid) in targets {
+        if let Some(lesson) = store
+            .bundle
+            .sections
+            .iter_mut()
+            .find(|s| s.id == *fs)
+            .and_then(|s| s.units.iter_mut().find(|u| u.id == *fu))
+            .and_then(|u| u.lessons.iter_mut().find(|l| l.id == *lid))
+        {
+            switch_template(lesson, template);
+            changed_n += 1;
+        }
+    }
+    if changed_n > 0 {
+        store.mark_structure_mutated();
+    }
+    changed_n
 }
 
 fn adjacent_section_id(store: &CourseStore, cur_sec_id: &str, delta: isize) -> Option<String> {
@@ -1540,7 +2205,7 @@ fn build_delete_lesson(
     })
 }
 
-fn current_node_name(store: &CourseStore, selected: &SelectedNode) -> Option<String> {
+fn current_node_name<'a>(store: &'a CourseStore, selected: &SelectedNode) -> Option<&'a str> {
     match selected {
         SelectedNode::None => None,
         SelectedNode::Section(sid) => store
@@ -1548,7 +2213,7 @@ fn current_node_name(store: &CourseStore, selected: &SelectedNode) -> Option<Str
             .sections
             .iter()
             .find(|s| s.id == *sid)
-            .map(|s| s.name.clone()),
+            .map(|s| s.name.as_str()),
         SelectedNode::Unit {
             section_id,
             unit_id,
@@ -1558,7 +2223,7 @@ fn current_node_name(store: &CourseStore, selected: &SelectedNode) -> Option<Str
             .iter()
             .find(|s| s.id == *section_id)
             .and_then(|s| s.units.iter().find(|u| u.id == *unit_id))
-            .map(|u| u.name.clone()),
+            .map(|u| u.name.as_str()),
         SelectedNode::Lesson {
             section_id,
             unit_id,
@@ -1570,6 +2235,6 @@ fn current_node_name(store: &CourseStore, selected: &SelectedNode) -> Option<Str
             .find(|s| s.id == *section_id)
             .and_then(|s| s.units.iter().find(|u| u.id == *unit_id))
             .and_then(|u| u.lessons.iter().find(|l| l.id == *lesson_id))
-            .map(|l| l.name.clone()),
+            .map(|l| l.name.as_str()),
     }
 }

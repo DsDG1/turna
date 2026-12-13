@@ -10,7 +10,7 @@
 //! - LAN Smart HTTP server (cached IPs, 1s live refresh while running, writable push support)
 //! - Threaded Team Memo Board (locked system username, tree threading, top-level 20/page pagination)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -100,6 +100,30 @@ enum PendingConfirm {
     },
 }
 
+enum LanJobDone {
+    Started {
+        handle: LanShareHandle,
+        ips: Vec<String>,
+    },
+    Failed(String),
+}
+
+enum FlatFileRow {
+    Dir {
+        depth: usize,
+        id: String,
+        name: String,
+        open: bool,
+        child_count: usize,
+    },
+    File {
+        depth: usize,
+        name: String,
+        full_rel: String,
+        is_index_json: bool,
+    },
+}
+
 pub struct GitLibraryState {
     pub sub_tab: GitSubTab,
     pub remote_url: String,
@@ -132,12 +156,17 @@ pub struct GitLibraryState {
     // Async worker
     pub running: bool,
     rx: Option<mpsc::Receiver<GitJobDone>>,
+    repaint_ctx: Option<egui::Context>,
 
     // LAN share
     pub lan_cfg: LanShareConfig,
     pub lan_allowed_ips_input: String,
     pub cached_local_ips: Vec<String>,
     pub lan_handle: Option<LanShareHandle>,
+    lan_starting: bool,
+    lan_rx: Option<mpsc::Receiver<LanJobDone>>,
+    ips_fetching: bool,
+    ips_rx: Option<mpsc::Receiver<Vec<String>>>,
 
     // Memo (author is locked to OS username to prevent spoofing)
     pub memo_author: String,
@@ -150,6 +179,37 @@ pub struct GitLibraryState {
     pub memos: Vec<MemoEntry>,
 
     pub feedback: Option<(bool, String)>,
+
+    // Cached disk probes (eliminates per-frame is_git_repo / is_file / canonicalize syscalls)
+    probe_rev: u64,
+    probe_cache_valid: bool,
+    probe_cached_local_dir: String,
+    probe_cached_course_dir: Option<PathBuf>,
+    probe_cached_rev: u64,
+    cached_is_git_repo: bool,
+    cached_has_index_json: bool,
+    cached_repo_matches_open_course: bool,
+
+    // Cached file tree & virtualized flattened rows
+    repo_files_rev: u64,
+    file_tree_valid: bool,
+    file_tree_cached_rev: u64,
+    file_tree_cached_len: usize,
+    file_tree_cached_filter: String,
+    cached_file_tree: FileTreeNode,
+    dir_open_overrides: HashMap<String, bool>,
+    dir_toggle_rev: u64,
+    flat_rows_cached_rev: (u64, u64),
+    flat_rows_valid: bool,
+    flat_file_rows: Vec<FlatFileRow>,
+
+    // Cached memo thread forest
+    memos_rev: u64,
+    memo_cache_valid: bool,
+    memo_cache_rev: u64,
+    memo_cache_len: usize,
+    memo_cache_search: String,
+    cached_memo_roots: Vec<MemoThreadNode>,
 }
 
 impl Default for GitLibraryState {
@@ -183,10 +243,15 @@ impl Default for GitLibraryState {
             viewing_file: None,
             running: false,
             rx: None,
+            repaint_ctx: None,
             lan_cfg: LanShareConfig::default(),
             lan_allowed_ips_input: String::new(),
             cached_local_ips: Vec::new(),
             lan_handle: None,
+            lan_starting: false,
+            lan_rx: None,
+            ips_fetching: false,
+            ips_rx: None,
             memo_author: current_system_username(),
             memo_input: String::new(),
             memo_reply_to: None,
@@ -196,6 +261,31 @@ impl Default for GitLibraryState {
             memo_page: 0,
             memos: Vec::new(),
             feedback: None,
+            probe_rev: 0,
+            probe_cache_valid: false,
+            probe_cached_local_dir: String::new(),
+            probe_cached_course_dir: None,
+            probe_cached_rev: 0,
+            cached_is_git_repo: false,
+            cached_has_index_json: false,
+            cached_repo_matches_open_course: false,
+            repo_files_rev: 0,
+            file_tree_valid: false,
+            file_tree_cached_rev: 0,
+            file_tree_cached_len: 0,
+            file_tree_cached_filter: String::new(),
+            cached_file_tree: FileTreeNode::default(),
+            dir_open_overrides: HashMap::new(),
+            dir_toggle_rev: 0,
+            flat_rows_cached_rev: (0, 0),
+            flat_rows_valid: false,
+            flat_file_rows: Vec::new(),
+            memos_rev: 0,
+            memo_cache_valid: false,
+            memo_cache_rev: 0,
+            memo_cache_len: 0,
+            memo_cache_search: String::new(),
+            cached_memo_roots: Vec::new(),
         }
     }
 }
@@ -262,17 +352,42 @@ impl GitLibraryState {
         }
     }
 
-    fn repo_matches_open_course(&self, store: &CourseStore) -> bool {
-        let Some(open_dir) = &store.course_dir else {
-            return false;
-        };
-        let local = PathBuf::from(self.local_dir.trim());
-        if local.as_os_str().is_empty() {
-            return false;
+    fn ensure_path_probes(&mut self, store: &CourseStore) {
+        let trimmed_local = self.local_dir.trim();
+        let same_local = self.probe_cached_local_dir == trimmed_local;
+        let same_course = self.probe_cached_course_dir.as_deref() == store.course_dir.as_deref();
+        if self.probe_cache_valid && same_local && same_course && self.probe_cached_rev == self.probe_rev
+        {
+            return;
         }
-        let canon_open = open_dir.canonicalize().unwrap_or_else(|_| open_dir.clone());
-        let canon_local = local.canonicalize().unwrap_or(local);
-        canon_open == canon_local || canon_open.starts_with(&canon_local)
+        self.probe_cached_local_dir.clear();
+        self.probe_cached_local_dir.push_str(trimmed_local);
+        self.probe_cached_course_dir = store.course_dir.clone();
+        self.probe_cached_rev = self.probe_rev;
+        self.probe_cache_valid = true;
+
+        if trimmed_local.is_empty() {
+            self.cached_is_git_repo = false;
+            self.cached_has_index_json = false;
+            self.cached_repo_matches_open_course = false;
+            return;
+        }
+        let local = PathBuf::from(trimmed_local);
+        self.cached_is_git_repo = local.join(".git").exists();
+        self.cached_has_index_json = local.join("index.json").is_file();
+        self.cached_repo_matches_open_course = match &store.course_dir {
+            Some(open_dir) => {
+                let canon_open = open_dir.canonicalize().unwrap_or_else(|_| open_dir.clone());
+                let canon_local = local.canonicalize().unwrap_or(local);
+                canon_open == canon_local || canon_open.starts_with(&canon_local)
+            }
+            None => false,
+        };
+    }
+
+    fn repo_matches_open_course(&mut self, store: &CourseStore) -> bool {
+        self.ensure_path_probes(store);
+        self.cached_repo_matches_open_course
     }
 
     fn spawn_job<F>(&mut self, f: F)
@@ -285,9 +400,30 @@ impl GitLibraryState {
         self.running = true;
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
+        let ctx = self.repaint_ctx.clone();
         std::thread::spawn(move || {
             let res = f();
             let _ = tx.send(res);
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
+        });
+    }
+
+    fn spawn_ips_refresh(&mut self) {
+        if self.ips_fetching {
+            return;
+        }
+        self.ips_fetching = true;
+        let (tx, rx) = mpsc::channel();
+        self.ips_rx = Some(rx);
+        let ctx = self.repaint_ctx.clone();
+        std::thread::spawn(move || {
+            let ips = get_local_ips();
+            let _ = tx.send(ips);
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
         });
     }
 
@@ -296,14 +432,30 @@ impl GitLibraryState {
             return;
         };
         if !repo.is_git_repo() {
+            self.cached_is_git_repo = false;
             return;
         }
         self.spawn_job(move || {
+            let (current_branch, ahead_behind, status_short) = match repo.status_summary() {
+                Ok((branch, ab, files)) => {
+                    let short = files
+                        .iter()
+                        .map(|f| f.to_short_line())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    (branch, ab, short)
+                }
+                Err(_) => (
+                    repo.current_branch().unwrap_or_default(),
+                    repo.ahead_behind(),
+                    repo.status_short().unwrap_or_default(),
+                ),
+            };
             let snap = GitRepoSnapshot {
-                current_branch: repo.current_branch().unwrap_or_default(),
-                ahead_behind: repo.ahead_behind(),
+                current_branch,
+                ahead_behind,
                 branches: repo.list_branches().unwrap_or_default(),
-                status_short: repo.status_short().unwrap_or_default(),
+                status_short,
                 diff_stat: repo.diff_stat_head().unwrap_or_default(),
                 commits: repo.recent_commits(25).unwrap_or_default(),
                 repo_files: repo.list_files(),
@@ -351,6 +503,7 @@ impl GitLibraryState {
                         if let Some(dir) = open_dir {
                             self.local_dir = dir.display().to_string();
                         }
+                        self.probe_rev = self.probe_rev.wrapping_add(1);
                         if ok && synced_remote {
                             self.touch_remote_last_synced();
                         }
@@ -368,6 +521,12 @@ impl GitLibraryState {
                         self.commits = snap.commits;
                         self.repo_files = snap.repo_files;
                         self.memos = snap.memos;
+                        self.probe_rev = self.probe_rev.wrapping_add(1);
+                        self.repo_files_rev = self.repo_files_rev.wrapping_add(1);
+                        self.file_tree_valid = false;
+                        self.flat_rows_valid = false;
+                        self.memos_rev = self.memos_rev.wrapping_add(1);
+                        self.memo_cache_valid = false;
                     }
                     GitJobDone::ResourcesSynced {
                         ok,
@@ -412,6 +571,32 @@ impl GitLibraryState {
         if should_refresh {
             self.refresh_async(settings);
         }
+        if let Some(rx) = &self.lan_rx {
+            if let Ok(done) = rx.try_recv() {
+                self.lan_starting = false;
+                self.lan_rx = None;
+                match done {
+                    LanJobDone::Started { handle, ips } => {
+                        self.cached_local_ips = ips;
+                        self.feedback = Some((
+                            true,
+                            format!("LAN 服务已启动：http://{}", handle.bound_addr),
+                        ));
+                        self.lan_handle = Some(handle);
+                    }
+                    LanJobDone::Failed(e) => {
+                        self.feedback = Some((false, e));
+                    }
+                }
+            }
+        }
+        if let Some(rx) = &self.ips_rx {
+            if let Ok(ips) = rx.try_recv() {
+                self.ips_fetching = false;
+                self.ips_rx = None;
+                self.cached_local_ips = ips;
+            }
+        }
         action
     }
 }
@@ -423,31 +608,44 @@ pub fn show_git_library_view(
     settings: &AppSettings,
     rt: &Runtime,
 ) -> GitLibraryAction {
-    let cur_lan_sig = (
-        settings.git_default_lan_port,
-        settings.git_bin.trim().to_string(),
-        settings.git_lan_bind_address.trim().to_string(),
-        settings.git_lan_token.trim().to_string(),
-    );
-    if state.lan_handle.is_none() && state.last_lan_settings_sig.as_ref() != Some(&cur_lan_sig) {
-        if cur_lan_sig.0 >= 1024 {
-            state.lan_cfg.port = cur_lan_sig.0;
+    state.repaint_ctx = Some(ui.ctx().clone());
+    if state.lan_handle.is_none() {
+        let port = settings.git_default_lan_port;
+        let git_bin = settings.git_bin.trim();
+        let bind_addr = settings.git_lan_bind_address.trim();
+        let token = settings.git_lan_token.trim();
+        let sig_changed = match &state.last_lan_settings_sig {
+            Some((p, b, a, t)) => {
+                *p != port || b.as_str() != git_bin || a.as_str() != bind_addr || t.as_str() != token
+            }
+            None => true,
+        };
+        if sig_changed {
+            if port >= 1024 {
+                state.lan_cfg.port = port;
+            }
+            if !git_bin.is_empty() {
+                state.lan_cfg.git_bin = git_bin.to_string();
+            }
+            if !bind_addr.is_empty() {
+                state.lan_cfg.bind_addr = bind_addr.to_string();
+            }
+            if !token.is_empty() {
+                state.lan_cfg.access_token = token.to_string();
+            }
+            state.last_lan_settings_sig = Some((
+                port,
+                git_bin.to_string(),
+                bind_addr.to_string(),
+                token.to_string(),
+            ));
         }
-        if !cur_lan_sig.1.is_empty() {
-            state.lan_cfg.git_bin = cur_lan_sig.1.clone();
-        }
-        if !cur_lan_sig.2.is_empty() {
-            state.lan_cfg.bind_addr = cur_lan_sig.2.clone();
-        }
-        if !cur_lan_sig.3.is_empty() {
-            state.lan_cfg.access_token = cur_lan_sig.3.clone();
-        }
-        state.last_lan_settings_sig = Some(cur_lan_sig);
     }
 
     let mut action = state.poll_job(store, settings);
-    if state.running {
-        ui.ctx().request_repaint();
+    state.ensure_path_probes(store);
+    if state.running || state.lan_starting || state.ips_fetching {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
     }
     if state.lan_handle.is_some() {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -577,12 +775,10 @@ fn show_sync_tab(
         {
             state.refresh_async(settings);
         }
-        if let Some(repo) = state.repo(settings) {
-            if repo.dir.join("index.json").is_file()
-                && ui.button("📖 在编辑器打开此库").clicked()
-            {
-                action = GitLibraryAction::RequestOpenCourse(repo.dir);
-            }
+        if state.cached_has_index_json
+            && ui.button("📖 在编辑器打开此库").clicked()
+        {
+            action = GitLibraryAction::RequestOpenCourse(PathBuf::from(state.local_dir.trim()));
         }
     });
 
@@ -652,7 +848,7 @@ fn show_sync_tab(
         ui.weak("请先选择本地 Git 仓库目录。");
         return action;
     };
-    if !repo.is_git_repo() {
+    if !state.cached_is_git_repo {
         ui.colored_label(WARN_AMBER, "当前目录尚未初始化为 Git 仓库（缺少 .git）。");
         return action;
     }
@@ -827,10 +1023,11 @@ fn show_sync_tab(
         }
     });
 
+    let p_git = crate::theme::palette(ui.ctx());
     if state.pull_conflict {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.colored_label(WARN_AMBER, "⚠ 拉取存在分叉或本地冲突，请选择处理方案：");
-            ui.horizontal(|ui| {
+        crate::ui_kit::accent_card(ui, p_git.warn, |ui| {
+            ui.colored_label(p_git.warn, "拉取存在分叉或本地冲突，请选择处理方案：");
+            ui.horizontal_wrapped(|ui| {
                 for (label, strat) in [
                     ("Rebase 变基拉取", ConflictStrategy::Rebase),
                     ("Stash + Pull + Pop", ConflictStrategy::StashPullPop),
@@ -868,11 +1065,12 @@ fn show_sync_tab(
     }
 
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("提交说明:");
-        ui.add(TextEdit::singleline(&mut state.commit_message).desired_width(340.0));
+        let cw = crate::ui_kit::clamped_field_width(ui, 340.0, 128.0);
+        ui.add(TextEdit::singleline(&mut state.commit_message).desired_width(cw));
         if ui
-            .add_enabled(!state.running, egui::Button::new("⬆ 确认并推送..."))
+            .add_enabled(!state.running, egui::Button::new("确认并推送..."))
             .clicked()
         {
             state.pending_confirm = Some(PendingConfirm::PushConfirm {
@@ -955,7 +1153,7 @@ fn show_remotes_tab(
                 ui.weak("尚无已保存远程目录，在上方输入名称和 URL 后保存即可快速切换。");
             }
             for (idx, r) in state.saved_remotes.iter().enumerate() {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let row_resp = ui.selectable_label(false, RichText::new(&r.name).strong());
                     if row_resp.double_clicked() {
                         use_idx = Some(idx);
@@ -966,10 +1164,10 @@ fn show_remotes_tab(
                     if ui.small_button("连接").clicked() {
                         use_idx = Some(idx);
                     }
-                    if ui.small_button("✏ 编辑").clicked() {
+                    if ui.small_button("编辑").clicked() {
                         edit_idx = Some(idx);
                     }
-                    if ui.small_button("🗑").clicked() {
+                    if ui.small_button("删除").clicked() {
                         rm_idx = Some(idx);
                     }
                 });
@@ -1001,9 +1199,10 @@ fn show_branches_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSet
         ui.weak("请先在「同步」标签选择本地 Git 仓库。");
         return;
     };
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("新分支名:");
-        ui.add(TextEdit::singleline(&mut state.new_branch_name).desired_width(200.0));
+        let bw = crate::ui_kit::clamped_width(ui, 200.0, 110.0);
+        ui.add(TextEdit::singleline(&mut state.new_branch_name).desired_width(bw));
         if ui
             .add_enabled(!state.running, egui::Button::new("➕ 创建并切换"))
             .clicked()
@@ -1037,11 +1236,13 @@ fn show_branches_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSet
     ui.separator();
 
     ui.label(RichText::new("本地分支（支持切换与删除）:").strong());
-    let branches = state.branches.clone();
-    let cur_branch = state.current_branch.clone();
-    for b in &branches {
+    let mut checkout_branch: Option<String> = None;
+    let mut delete_branch: Option<String> = None;
+    let running = state.running;
+    let cur_branch = state.current_branch.as_str();
+    for b in &state.branches {
         ui.horizontal(|ui| {
-            let is_cur = b == &cur_branch;
+            let is_cur = b.as_str() == cur_branch;
             ui.colored_label(
                 if is_cur {
                     BRAND_TEAL
@@ -1056,106 +1257,114 @@ fn show_branches_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSet
             );
             if !is_cur {
                 if ui
-                    .add_enabled(!state.running, egui::Button::new("🔀 切换"))
+                    .add_enabled(!running, egui::Button::new("🔀 切换"))
                     .clicked()
                 {
-                    let r = repo.clone();
-                    let name = b.clone();
-                    state.spawn_job(move || match r.checkout_branch(&name) {
-                        Ok(_) => GitJobDone::Command {
-                            ok: true,
-                            message: format!("已切换至分支 {name}"),
-                            refresh_repo: true,
-                            open_dir: None,
-                            pull_conflict: false,
-                            mutated_worktree: true,
-                            synced_remote: false,
-                        },
-                        Err(e) => GitJobDone::Command {
-                            ok: false,
-                            message: e.to_string(),
-                            refresh_repo: false,
-                            open_dir: None,
-                            pull_conflict: false,
-                            mutated_worktree: false,
-                            synced_remote: false,
-                        },
-                    });
+                    checkout_branch = Some(b.clone());
                 }
                 if ui
-                    .add_enabled(!state.running, egui::Button::new("🗑 删除"))
+                    .add_enabled(!running, egui::Button::new("🗑 删除"))
                     .clicked()
                 {
-                    state.pending_confirm = Some(PendingConfirm::DeleteBranch { name: b.clone() });
+                    delete_branch = Some(b.clone());
                 }
             }
         });
     }
 
+    if let Some(name) = checkout_branch {
+        let r = repo.clone();
+        state.spawn_job(move || match r.checkout_branch(&name) {
+            Ok(_) => GitJobDone::Command {
+                ok: true,
+                message: format!("已切换至分支 {name}"),
+                refresh_repo: true,
+                open_dir: None,
+                pull_conflict: false,
+                mutated_worktree: true,
+                synced_remote: false,
+            },
+            Err(e) => GitJobDone::Command {
+                ok: false,
+                message: e.to_string(),
+                refresh_repo: false,
+                open_dir: None,
+                pull_conflict: false,
+                mutated_worktree: false,
+                synced_remote: false,
+            },
+        });
+    } else if let Some(name) = delete_branch {
+        state.pending_confirm = Some(PendingConfirm::DeleteBranch { name });
+    }
+
     ui.separator();
     ui.label(RichText::new("最近提交历史（支持 Soft Reset / Hard Reset / Revert）:").strong());
-    let commits = state.commits.clone();
+    let mut soft_reset: Option<(String, String)> = None;
+    let mut hard_reset: Option<(String, String)> = None;
+    let mut revert_hash: Option<String> = None;
+    let running = state.running;
     ScrollArea::vertical()
         .id_salt("git_commits_scroll")
         .max_height(240.0)
         .show(ui, |ui| {
-            for c in &commits {
-                ui.horizontal(|ui| {
+            for c in &state.commits {
+                ui.horizontal_wrapped(|ui| {
                     ui.monospace(&c.hash);
                     ui.weak(&c.date);
                     ui.strong(&c.author);
                     ui.label(&c.subject);
                     if ui
-                        .add_enabled(!state.running, egui::Button::new("⏪ Soft Reset"))
+                        .add_enabled(!running, egui::Button::new("Soft Reset").small())
                         .on_hover_text("软回退到此次提交（保留工作区改动，需确认）")
                         .clicked()
                     {
-                        state.pending_confirm = Some(PendingConfirm::SoftReset {
-                            hash: c.hash.clone(),
-                            subject: c.subject.clone(),
-                        });
+                        soft_reset = Some((c.hash.clone(), c.subject.clone()));
                     }
                     if ui
-                        .add_enabled(!state.running, egui::Button::new("⚠ Hard Reset"))
+                        .add_enabled(!running, egui::Button::new("Hard Reset").small())
                         .on_hover_text("强制回退并丢弃工作区改动（需二次确认）")
                         .clicked()
                     {
-                        state.pending_confirm = Some(PendingConfirm::HardReset {
-                            hash: c.hash.clone(),
-                            subject: c.subject.clone(),
-                        });
+                        hard_reset = Some((c.hash.clone(), c.subject.clone()));
                     }
                     if ui
-                        .add_enabled(!state.running, egui::Button::new("↩ Revert"))
+                        .add_enabled(!running, egui::Button::new("Revert").small())
                         .on_hover_text("生成反向提交撤销此次更改")
                         .clicked()
                     {
-                        let r = repo.clone();
-                        let h = c.hash.clone();
-                        state.spawn_job(move || match r.revert_commit(&h) {
-                            Ok(_) => GitJobDone::Command {
-                                ok: true,
-                                message: format!("已 revert 提交 {h}"),
-                                refresh_repo: true,
-                                open_dir: None,
-                                pull_conflict: false,
-                                mutated_worktree: true,
-                                synced_remote: false,
-                            },
-                            Err(e) => GitJobDone::Command {
-                                ok: false,
-                                message: e.to_string(),
-                                refresh_repo: false,
-                                open_dir: None,
-                                pull_conflict: false,
-                                mutated_worktree: false,
-                                synced_remote: false,
-                            },
-                        });
+                        revert_hash = Some(c.hash.clone());
                     }
                 });
             }
         });
+    if let Some((hash, subject)) = soft_reset {
+        state.pending_confirm = Some(PendingConfirm::SoftReset { hash, subject });
+    } else if let Some((hash, subject)) = hard_reset {
+        state.pending_confirm = Some(PendingConfirm::HardReset { hash, subject });
+    } else if let Some(h) = revert_hash {
+        let r = repo.clone();
+        state.spawn_job(move || match r.revert_commit(&h) {
+            Ok(_) => GitJobDone::Command {
+                ok: true,
+                message: format!("已 revert 提交 {h}"),
+                refresh_repo: true,
+                open_dir: None,
+                pull_conflict: false,
+                mutated_worktree: true,
+                synced_remote: false,
+            },
+            Err(e) => GitJobDone::Command {
+                ok: false,
+                message: e.to_string(),
+                refresh_repo: false,
+                open_dir: None,
+                pull_conflict: false,
+                mutated_worktree: false,
+                synced_remote: false,
+            },
+        });
+    }
 }
 
 #[derive(Default)]
@@ -1176,50 +1385,81 @@ impl FileTreeNode {
             }
         }
     }
+
+    fn flatten_into(
+        &self,
+        depth: usize,
+        prefix_id: &str,
+        force_open: bool,
+        overrides: &HashMap<String, bool>,
+        out: &mut Vec<FlatFileRow>,
+    ) {
+        for (dir_name, child) in &self.dirs {
+            let id = format!("{prefix_id}/{dir_name}");
+            let open = if force_open {
+                true
+            } else {
+                overrides.get(&id).copied().unwrap_or(depth == 0)
+            };
+            let child_count = child.dirs.len() + child.files.len();
+            out.push(FlatFileRow::Dir {
+                depth,
+                id: id.clone(),
+                name: dir_name.clone(),
+                open,
+                child_count,
+            });
+            if open {
+                child.flatten_into(depth + 1, &id, force_open, overrides, out);
+            }
+        }
+        for (fname, full_rel) in &self.files {
+            out.push(FlatFileRow::File {
+                depth,
+                name: fname.clone(),
+                full_rel: full_rel.clone(),
+                is_index_json: fname == "index.json",
+            });
+        }
+    }
 }
 
-fn render_file_tree(
-    ui: &mut Ui,
-    node: &FileTreeNode,
-    local_root: &Path,
-    prefix_id: &str,
-    action: &mut GitLibraryAction,
-    open_viewer: &mut Option<(String, String)>,
-) {
-    for (dir_name, child) in &node.dirs {
-        let id = format!("{prefix_id}/{dir_name}");
-        egui::CollapsingHeader::new(format!("📁 {dir_name}"))
-            .id_salt(&id)
-            .default_open(prefix_id.is_empty())
-            .show(ui, |ui| {
-                render_file_tree(ui, child, local_root, &id, action, open_viewer);
-            });
-    }
-    for (fname, full_rel) in &node.files {
-        ui.horizontal(|ui| {
-            let lbl = ui.selectable_label(false, RichText::new(fname).monospace());
-            if lbl.double_clicked() {
-                let abs = local_root.join(full_rel);
-                if let Ok(bytes) = std::fs::read(&abs) {
-                    let text = if bytes.len() > 256 * 1024 {
-                        format!(
-                            "{}\n\n... (文件过大，已截断前 256 KB)",
-                            String::from_utf8_lossy(&bytes[..256 * 1024])
-                        )
-                    } else {
-                        String::from_utf8_lossy(&bytes).into_owned()
-                    };
-                    *open_viewer = Some((full_rel.clone(), text));
+impl GitLibraryState {
+    fn ensure_file_tree_rows(&mut self) {
+        let need_tree = !self.file_tree_valid
+            || self.file_tree_cached_rev != self.repo_files_rev
+            || self.file_tree_cached_len != self.repo_files.len()
+            || self.file_tree_cached_filter != self.file_filter;
+        if need_tree {
+            let q = self.file_filter.trim().to_lowercase();
+            let mut tree = FileTreeNode::default();
+            for rel in &self.repo_files {
+                if q.is_empty() || rel.to_lowercase().contains(&q) {
+                    tree.insert(rel);
                 }
             }
-            if fname == "index.json" {
-                if let Some(dir) = local_root.join(full_rel).parent().map(PathBuf::from) {
-                    if ui.small_button("📖 打开此课程").clicked() {
-                        *action = GitLibraryAction::RequestOpenCourse(dir);
-                    }
-                }
-            }
-        });
+            self.cached_file_tree = tree;
+            self.file_tree_cached_rev = self.repo_files_rev;
+            self.file_tree_cached_len = self.repo_files.len();
+            self.file_tree_cached_filter.clear();
+            self.file_tree_cached_filter.push_str(&self.file_filter);
+            self.file_tree_valid = true;
+            self.flat_rows_valid = false;
+        }
+        let flat_key = (self.repo_files_rev, self.dir_toggle_rev);
+        if !self.flat_rows_valid || self.flat_rows_cached_rev != flat_key {
+            self.flat_file_rows.clear();
+            let force_open = !self.file_filter.trim().is_empty();
+            self.cached_file_tree.flatten_into(
+                0,
+                "",
+                force_open,
+                &self.dir_open_overrides,
+                &mut self.flat_file_rows,
+            );
+            self.flat_rows_cached_rev = flat_key;
+            self.flat_rows_valid = true;
+        }
     }
 }
 
@@ -1242,24 +1482,92 @@ fn show_files_tab(
     });
     ui.separator();
 
-    let q = state.file_filter.trim().to_lowercase();
-    let mut tree = FileTreeNode::default();
-    for rel in &state.repo_files {
-        if q.is_empty() || rel.to_lowercase().contains(&q) {
-            tree.insert(rel);
-        }
-    }
+    state.ensure_file_tree_rows();
     let local_root = PathBuf::from(state.local_dir.trim());
     let mut open_viewer: Option<(String, String)> = None;
+    let mut toggle_dir: Option<(String, bool)> = None;
+    let row_height = 22.0_f32;
+    let total_rows = state.flat_file_rows.len();
     ScrollArea::vertical()
         .id_salt("git_files_browser_scroll")
-        .show(ui, |ui| {
-            render_file_tree(ui, &tree, &local_root, "", &mut action, &mut open_viewer);
+        .show_rows(ui, row_height, total_rows, |ui, row_range| {
+            for row_idx in row_range {
+                let Some(row) = state.flat_file_rows.get(row_idx) else {
+                    continue;
+                };
+                ui.push_id(row_idx, |ui| {
+                    ui.horizontal(|ui| {
+                        match row {
+                            FlatFileRow::Dir {
+                                depth,
+                                id,
+                                name,
+                                open,
+                                child_count,
+                            } => {
+                                if *depth > 0 {
+                                    ui.add_space((*depth as f32) * 16.0);
+                                }
+                                let arrow = if *open { "▾" } else { "▸" };
+                                if ui
+                                    .selectable_label(
+                                        false,
+                                        RichText::new(format!("{arrow} 📁 {name} ({child_count})")),
+                                    )
+                                    .clicked()
+                                {
+                                    toggle_dir = Some((id.clone(), !*open));
+                                }
+                            }
+                            FlatFileRow::File {
+                                depth,
+                                name,
+                                full_rel,
+                                is_index_json,
+                            } => {
+                                if *depth > 0 {
+                                    ui.add_space((*depth as f32) * 16.0);
+                                }
+                                let lbl = ui.selectable_label(false, RichText::new(name).monospace());
+                                if lbl.double_clicked() {
+                                    let abs = local_root.join(full_rel);
+                                    if let Ok(bytes) = std::fs::read(&abs) {
+                                        let text = if bytes.len() > 256 * 1024 {
+                                            format!(
+                                                "{}\n\n... (文件过大，已截断前 256 KB)",
+                                                String::from_utf8_lossy(&bytes[..256 * 1024])
+                                            )
+                                        } else {
+                                            String::from_utf8_lossy(&bytes).into_owned()
+                                        };
+                                        open_viewer = Some((full_rel.clone(), text));
+                                    }
+                                }
+                                if *is_index_json {
+                                    if let Some(dir) =
+                                        local_root.join(full_rel).parent().map(PathBuf::from)
+                                    {
+                                        if ui.small_button("📖 打开此课程").clicked() {
+                                            action = GitLibraryAction::RequestOpenCourse(dir);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    });
+                });
+            }
         });
+    if let Some((dir_id, new_open)) = toggle_dir {
+        state.dir_open_overrides.insert(dir_id, new_open);
+        state.dir_toggle_rev = state.dir_toggle_rev.wrapping_add(1);
+        state.flat_rows_valid = false;
+    }
     if let Some(v) = open_viewer {
         state.viewing_file = Some(v);
     }
-    if let Some((rel, content)) = state.viewing_file.clone() {
+    let mut close_viewer = false;
+    if let Some((ref rel, ref content)) = state.viewing_file {
         let mut open = true;
         egui::Window::new(format!("📄 仓库文件预览: {rel}"))
             .open(&mut open)
@@ -1267,12 +1575,15 @@ fn show_files_tab(
             .resizable(true)
             .show(ui.ctx(), |ui| {
                 ScrollArea::both().show(ui, |ui| {
-                    ui.monospace(&content);
+                    ui.monospace(content.as_str());
                 });
             });
         if !open {
-            state.viewing_file = None;
+            close_viewer = true;
         }
+    }
+    if close_viewer {
+        state.viewing_file = None;
     }
     action
 }
@@ -1321,7 +1632,17 @@ fn show_lan_share_tab(
 
     ui.horizontal(|ui| {
         if state.lan_handle.is_none() {
-            if ui.button("🚀 启动 LAN Git Smart HTTP 服务").clicked() {
+            if ui
+                .add_enabled(
+                    !state.lan_starting,
+                    egui::Button::new(if state.lan_starting {
+                        "⏳ 正在启动 LAN 服务..."
+                    } else {
+                        "🚀 启动 LAN Git Smart HTTP 服务"
+                    }),
+                )
+                .clicked()
+            {
                 let mut cfg = state.lan_cfg.clone();
                 cfg.repo_dir = PathBuf::from(state.local_dir.trim());
                 cfg.git_bin = if settings.git_bin.trim().is_empty() {
@@ -1336,17 +1657,23 @@ fn show_lan_share_tab(
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
                     .collect();
-                match rt.block_on(start_lan_share(cfg)) {
-                    Ok(h) => {
-                        state.cached_local_ips = get_local_ips();
-                        state.feedback = Some((
-                            true,
-                            format!("LAN 服务已启动：http://{}", h.bound_addr),
-                        ));
-                        state.lan_handle = Some(h);
-                    }
-                    Err(e) => state.feedback = Some((false, e)),
-                }
+                let (tx, rx) = mpsc::channel();
+                state.lan_starting = true;
+                state.lan_rx = Some(rx);
+                let ctx = ui.ctx().clone();
+                rt.spawn(async move {
+                    let msg = match start_lan_share(cfg).await {
+                        Ok(h) => {
+                            let ips = tokio::task::spawn_blocking(get_local_ips)
+                                .await
+                                .unwrap_or_default();
+                            LanJobDone::Started { handle: h, ips }
+                        }
+                        Err(e) => LanJobDone::Failed(e),
+                    };
+                    let _ = tx.send(msg);
+                    ctx.request_repaint();
+                });
             }
         } else {
             if ui.button("⏹ 停止 LAN 服务").clicked() {
@@ -1355,16 +1682,19 @@ fn show_lan_share_tab(
                 }
                 state.feedback = Some((true, "LAN 服务已停止".to_string()));
             }
-            if ui.small_button("🔄 刷新本机 IP").clicked() {
-                state.cached_local_ips = get_local_ips();
+            if ui
+                .add_enabled(!state.ips_fetching, egui::Button::new("🔄 刷新本机 IP").small())
+                .clicked()
+            {
+                state.spawn_ips_refresh();
             }
         }
     });
 
+    if state.lan_handle.is_some() && state.cached_local_ips.is_empty() && !state.ips_fetching {
+        state.spawn_ips_refresh();
+    }
     if let Some(handle) = &state.lan_handle {
-        if state.cached_local_ips.is_empty() {
-            state.cached_local_ips = get_local_ips();
-        }
         ui.separator();
         let port = handle.bound_addr.port();
         ui.label(RichText::new("本机局域网共享地址:").strong().color(BRAND_TEAL));
@@ -1391,6 +1721,37 @@ fn show_lan_share_tab(
     }
 }
 
+impl GitLibraryState {
+    fn ensure_memo_threads(&mut self) {
+        if self.memo_cache_valid
+            && self.memo_cache_rev == self.memos_rev
+            && self.memo_cache_len == self.memos.len()
+            && self.memo_cache_search == self.memo_search
+        {
+            return;
+        }
+        fn thread_matches(node: &MemoThreadNode, q: &str) -> bool {
+            if q.is_empty() {
+                return true;
+            }
+            node.entry.content.to_lowercase().contains(q)
+                || node.entry.author.to_lowercase().contains(q)
+                || node.replies.iter().any(|r| thread_matches(r, q))
+        }
+        let q = self.memo_search.trim().to_lowercase();
+        let forest = build_memo_threads(&self.memos);
+        self.cached_memo_roots = forest
+            .into_iter()
+            .filter(|root| thread_matches(root, &q))
+            .collect();
+        self.memo_cache_rev = self.memos_rev;
+        self.memo_cache_len = self.memos.len();
+        self.memo_cache_search.clear();
+        self.memo_cache_search.push_str(&self.memo_search);
+        self.memo_cache_valid = true;
+    }
+}
+
 fn show_memo_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSettings) {
     let Some(repo) = state.repo(settings) else {
         ui.weak("请先在「同步」标签选择本地 Git 仓库。");
@@ -1399,14 +1760,15 @@ fn show_memo_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSetting
 
     // Locked system username (matches Python getpass.getuser() — cannot impersonate other authors)
     let locked_user = state.memo_author.clone();
-    ui.horizontal(|ui| {
+    let p_memo = crate::theme::palette(ui.ctx());
+    ui.horizontal_wrapped(|ui| {
         ui.label("当前系统用户 (已锁定):");
-        ui.colored_label(BRAND_TEAL, RichText::new(&locked_user).strong());
-        ui.separator();
+        ui.colored_label(p_memo.accent_text, RichText::new(&locked_user).strong());
         ui.label("搜索:");
-        ui.add(TextEdit::singleline(&mut state.memo_search).desired_width(180.0));
+        let sw = crate::ui_kit::clamped_width(ui, 180.0, 100.0);
+        ui.add(TextEdit::singleline(&mut state.memo_search).desired_width(sw));
         if ui
-            .add_enabled(!state.running, egui::Button::new("🔄 刷新留言"))
+            .add_enabled(!state.running, egui::Button::new("刷新留言"))
             .clicked()
         {
             state.refresh_async(settings);
@@ -1414,19 +1776,20 @@ fn show_memo_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSetting
     });
 
     if let Some(ref pid) = state.memo_reply_to.clone() {
-        ui.horizontal(|ui| {
-            ui.colored_label(BRAND_TEAL, format!("正在回复留言 {pid}"));
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(p_memo.accent_text, format!("正在回复留言 {pid}"));
             if ui.small_button("取消回复").clicked() {
                 state.memo_reply_to = None;
             }
         });
     }
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        let mw = crate::ui_kit::clamped_field_width(ui, 400.0, 108.0);
         let input_resp = ui.add(
             TextEdit::singleline(&mut state.memo_input)
                 .hint_text("输入团队留言（回车发送；仅提交 .collaboration_memo.json 并同步远端）...")
-                .desired_width(400.0),
+                .desired_width(mw),
         );
         let enter_send = input_resp.lost_focus()
             && ui.input(|i| i.key_pressed(Key::Enter))
@@ -1467,40 +1830,41 @@ fn show_memo_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSetting
     });
 
     ui.separator();
-    let q = state.memo_search.trim().to_lowercase();
-
-    // Build recursive arbitrary-depth thread forest and paginate top-level threads 20/page
-    fn thread_matches(node: &MemoThreadNode, q: &str) -> bool {
-        if q.is_empty() {
-            return true;
-        }
-        node.entry.content.to_lowercase().contains(q)
-            || node.entry.author.to_lowercase().contains(q)
-            || node.replies.iter().any(|r| thread_matches(r, q))
-    }
-    let forest = build_memo_threads(&state.memos);
-    let filtered_roots: Vec<MemoThreadNode> = forest
-        .into_iter()
-        .filter(|root| thread_matches(root, &q))
-        .collect();
+    state.ensure_memo_threads();
 
     const PAGE_SIZE: usize = 20;
-    let total_pages = (filtered_roots.len() + PAGE_SIZE - 1).max(1) / PAGE_SIZE;
+    let total_roots = state.cached_memo_roots.len();
+    let total_pages = (total_roots + PAGE_SIZE - 1).max(1) / PAGE_SIZE;
     if state.memo_page >= total_pages {
         state.memo_page = total_pages.saturating_sub(1);
     }
     let start = state.memo_page * PAGE_SIZE;
-    let end = (start + PAGE_SIZE).min(filtered_roots.len());
+    let end = (start + PAGE_SIZE).min(total_roots);
 
     let mut save_edit: Option<(String, String)> = None;
 
+    let roots = &state.cached_memo_roots[start..end];
+    let memo_edit_id = &mut state.memo_edit_id;
+    let memo_edit_draft = &mut state.memo_edit_draft;
+    let memo_reply_to = &mut state.memo_reply_to;
+    let pending_confirm = &mut state.pending_confirm;
     ScrollArea::vertical()
         .id_salt("git_memo_scroll")
         .max_height(260.0)
         .show(ui, |ui| {
-            for root in &filtered_roots[start..end] {
+            for root in roots {
                 for (depth, entry) in root.flatten() {
-                    render_memo_row(ui, entry, depth, &locked_user, state, &mut save_edit);
+                    render_memo_row(
+                        ui,
+                        entry,
+                        depth,
+                        &locked_user,
+                        memo_edit_id,
+                        memo_edit_draft,
+                        memo_reply_to,
+                        pending_confirm,
+                        &mut save_edit,
+                    );
                 }
             }
         });
@@ -1517,7 +1881,7 @@ fn show_memo_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSetting
                 "第 {} / {} 页（共 {} 个主帖）",
                 state.memo_page + 1,
                 total_pages,
-                filtered_roots.len()
+                total_roots
             ));
             if ui
                 .add_enabled(
@@ -1567,17 +1931,21 @@ fn show_memo_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSetting
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_memo_row(
     ui: &mut Ui,
     m: &MemoEntry,
     depth: usize,
     locked_user: &str,
-    state: &mut GitLibraryState,
+    memo_edit_id: &mut Option<String>,
+    memo_edit_draft: &mut String,
+    memo_reply_to: &mut Option<String>,
+    pending_confirm: &mut Option<PendingConfirm>,
     save_edit: &mut Option<(String, String)>,
 ) {
     ui.horizontal_wrapped(|ui| {
         if depth > 0 {
-            ui.add_space((depth as f32) * 22.0);
+            ui.add_space((depth.min(5) as f32) * 18.0);
             ui.weak("↳");
         }
         ui.strong(&m.author);
@@ -1588,27 +1956,28 @@ fn render_memo_row(
         if m.edited_at.is_some() {
             ui.weak("[已编辑]");
         }
-        if state.memo_edit_id.as_deref() == Some(m.id.as_str()) {
-            ui.add(TextEdit::singleline(&mut state.memo_edit_draft).desired_width(240.0));
+        if memo_edit_id.as_deref() == Some(m.id.as_str()) {
+            let ew = crate::ui_kit::clamped_width(ui, 240.0, 120.0);
+            ui.add(TextEdit::singleline(memo_edit_draft).desired_width(ew));
             if ui.small_button("保存").clicked() {
-                *save_edit = Some((m.id.clone(), state.memo_edit_draft.clone()));
+                *save_edit = Some((m.id.clone(), memo_edit_draft.clone()));
             }
             if ui.small_button("取消").clicked() {
-                state.memo_edit_id = None;
+                *memo_edit_id = None;
             }
         } else {
             ui.label(&m.content);
             if ui.small_button("回复").clicked() {
-                state.memo_reply_to = Some(m.id.clone());
+                *memo_reply_to = Some(m.id.clone());
             }
             if m.author == locked_user {
                 if ui.small_button("✏").clicked() {
-                    state.memo_edit_id = Some(m.id.clone());
-                    state.memo_edit_draft = m.content.clone();
+                    *memo_edit_id = Some(m.id.clone());
+                    *memo_edit_draft = m.content.clone();
                 }
                 if ui.small_button("🗑").clicked() {
                     let preview: String = m.content.chars().take(30).collect();
-                    state.pending_confirm = Some(PendingConfirm::DeleteMemo {
+                    *pending_confirm = Some(PendingConfirm::DeleteMemo {
                         id: m.id.clone(),
                         preview,
                     });
@@ -1628,7 +1997,7 @@ fn show_confirm_modal(
         return;
     };
     let mut close = false;
-    egui::Window::new("⚠ 操作确认")
+    crate::ui_kit::responsive_window("操作确认", ctx, [460.0, 260.0])
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])

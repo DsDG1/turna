@@ -95,6 +95,8 @@ enum PendingApply {
     },
 }
 
+type ScopeSummaryCache = (String, u64, String, Option<(String, bool)>);
+
 pub struct AiToolsState {
     // Node AI Edit modal
     pub node_edit_open: bool,
@@ -128,6 +130,8 @@ pub struct AiToolsState {
     pub status: Option<(bool, String)>,
     pub last_error_context: Option<(String, String)>,
     pub diff_state: DiffViewState,
+    /// Cached scope-resolution summary keyed by `(section_id, store_rev, node_edit_prompt)`.
+    cached_scope_summary: Option<ScopeSummaryCache>,
     pending_apply: Option<PendingApply>,
     rx: Option<mpsc::Receiver<AiToolEvent>>,
 }
@@ -158,6 +162,7 @@ impl Default for AiToolsState {
             status: None,
             last_error_context: None,
             diff_state: DiffViewState::default(),
+            cached_scope_summary: None,
             pending_apply: None,
             rx: None,
         }
@@ -714,7 +719,7 @@ pub fn show_ai_tools_dialogs(
 ) -> AiToolsExternalAction {
     state.poll(store);
     if state.running {
-        ctx.request_repaint();
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
     let mut ext = AiToolsExternalAction::None;
@@ -879,9 +884,8 @@ pub fn show_ai_tools_dialogs(
     // 2. Single-node AI Edit Dialog (Section / Unit / Lesson)
     if state.node_edit_open {
         let mut open = state.node_edit_open;
-        egui::Window::new("✨ 单节点 AI 局部编辑")
+        crate::ui_kit::responsive_window("单节点 AI 局部编辑", ctx, [560.0, 340.0])
             .open(&mut open)
-            .default_size([560.0, 340.0])
             .resizable(true)
             .show(ctx, |ui| {
                 let target_desc = match &state.node_edit_target {
@@ -928,17 +932,42 @@ pub fn show_ai_tools_dialogs(
                 );
                 if let SelectedNode::Section(ref sid) = state.node_edit_target {
                     if !state.node_edit_prompt.trim().is_empty() {
-                        if let Some(sec) = store.bundle.sections.iter().find(|s| s.id == *sid) {
-                            let scope = resolve_edit_scope_in_section(&state.node_edit_prompt, sec);
-                            if !scope.targets.is_empty() {
-                                let summary = format_scope_resolution(&scope);
-                                let color = if scope.needs_confirm {
-                                    WARN_AMBER
-                                } else {
-                                    BRAND_TEAL
-                                };
-                                ui.colored_label(color, RichText::new(summary).small());
-                            }
+                        let rev = store.revision();
+                        let hit = state.cached_scope_summary.as_ref().is_some_and(
+                            |(c_sid, c_rev, c_prompt, _)| {
+                                c_sid == sid && *c_rev == rev && c_prompt == &state.node_edit_prompt
+                            },
+                        );
+                        if !hit {
+                            let computed = store
+                                .bundle
+                                .sections
+                                .iter()
+                                .find(|s| s.id == *sid)
+                                .and_then(|sec| {
+                                    let scope =
+                                        resolve_edit_scope_in_section(&state.node_edit_prompt, sec);
+                                    if scope.targets.is_empty() {
+                                        None
+                                    } else {
+                                        Some((
+                                            format_scope_resolution(&scope),
+                                            scope.needs_confirm,
+                                        ))
+                                    }
+                                });
+                            state.cached_scope_summary = Some((
+                                sid.clone(),
+                                rev,
+                                state.node_edit_prompt.clone(),
+                                computed,
+                            ));
+                        }
+                        if let Some((_, _, _, Some((summary, needs_confirm)))) =
+                            state.cached_scope_summary.as_ref()
+                        {
+                            let color = if *needs_confirm { WARN_AMBER } else { BRAND_TEAL };
+                            ui.colored_label(color, RichText::new(summary).small());
                         }
                     }
                 }
@@ -1140,59 +1169,83 @@ pub fn show_ai_tools_dialogs(
     if state.batch_fix_open {
         let mut open = state.batch_fix_open;
         let mut run_selected = false;
-        egui::Window::new("🔧 批量 AI 校验错误修复（按节点分组）")
+        crate::ui_kit::responsive_window("批量 AI 校验错误修复（按节点分组）", ctx, [660.0, 460.0])
             .open(&mut open)
-            .default_size([660.0, 460.0])
             .resizable(true)
             .show(ctx, |ui| {
                 ui.weak(format!(
                     "已按课时 / 单元 / 章节归类为 {} 个待修复节点组（支持跨章节批量修复后统一三色 Diff 审阅）。",
                     state.batch_fix_groups.len()
                 ));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("高优先级修复指引 (可选):");
                     ui.add(
                         TextEdit::singleline(&mut state.batch_fix_hint)
                             .hint_text("例如：保留现有词表 ID，优先补齐缺失释义与听力原文...")
-                            .desired_width(f32::INFINITY),
+                            .desired_width(crate::ui_kit::clamped_width(ui, 420.0, 140.0)),
                     );
                 });
                 ui.separator();
+                state
+                    .batch_fix_selected
+                    .resize(state.batch_fix_groups.len(), true);
+                let total_groups = state.batch_fix_groups.len();
+                let group_row_h = 132.0;
                 ScrollArea::vertical()
                     .id_salt("batch_fix_groups_scroll")
-                    .max_height(260.0)
-                    .show(ui, |ui| {
-                        for (idx, grp) in state.batch_fix_groups.iter().enumerate() {
-                            if idx >= state.batch_fix_selected.len() {
-                                state.batch_fix_selected.push(true);
-                            }
-                            egui::Frame::group(ui.style()).show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let can_fix = !grp.section_id.is_empty();
-                                    ui.add_enabled(
-                                        can_fix,
-                                        egui::Checkbox::new(
-                                            &mut state.batch_fix_selected[idx],
-                                            format!(
-                                                "[{}] {} ({} 条问题)",
-                                                grp.kind,
-                                                grp.node_id,
-                                                grp.problems.len()
-                                            ),
-                                        ),
-                                    );
-                                    if !can_fix {
-                                        ui.weak("（全局资源问题请到资源库处理）");
-                                    }
-                                });
-                                for p in grp.problems.iter().take(4) {
-                                    ui.weak(format!("  • [{}] {}", p.path, p.message));
-                                }
-                                if grp.problems.len() > 4 {
-                                    ui.weak(format!("  … 另有 {} 条问题", grp.problems.len() - 4));
-                                }
+                    .max_height(crate::ui_kit::flexible_scroll_height(ui, 80.0, 120.0))
+                    .show_rows(ui, group_row_h, total_groups, |ui, row_range| {
+                        let start = row_range.start.min(total_groups);
+                        let end = row_range.end.min(total_groups);
+                        for idx in start..end {
+                            let grp = &state.batch_fix_groups[idx];
+                            ui.push_id(idx, |ui| {
+                                ui.allocate_ui_with_layout(
+                                    egui::Vec2::new(ui.available_width(), group_row_h),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        crate::ui_kit::inset_panel(ui, |ui| {
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            ui.horizontal(|ui| {
+                                                let can_fix = !grp.section_id.is_empty();
+                                                ui.add_enabled(
+                                                    can_fix,
+                                                    egui::Checkbox::new(
+                                                        &mut state.batch_fix_selected[idx],
+                                                        format!(
+                                                            "[{}] {} ({} 条问题)",
+                                                            grp.kind,
+                                                            grp.node_id,
+                                                            grp.problems.len()
+                                                        ),
+                                                    ),
+                                                );
+                                                if !can_fix {
+                                                    ui.weak("（全局资源问题请到资源库处理）");
+                                                }
+                                            });
+                                            for p in grp.problems.iter().take(4) {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!(
+                                                            "  • [{}] {}",
+                                                            p.path, p.message
+                                                        ))
+                                                        .weak(),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            }
+                                            if grp.problems.len() > 4 {
+                                                ui.weak(format!(
+                                                    "  … 另有 {} 条问题",
+                                                    grp.problems.len() - 4
+                                                ));
+                                            }
+                                        });
+                                    },
+                                );
                             });
-                            ui.add_space(4.0);
                         }
                     });
                 ui.separator();
@@ -1253,8 +1306,15 @@ pub fn show_ai_tools_dialogs(
                 })
                 .map(|(_, g)| g.clone())
                 .collect();
-            let mut section_map: std::collections::BTreeMap<String, Section> =
-                store.bundle.sections.iter().map(|s| (s.id.clone(), s.clone())).collect();
+            let needed_sids: std::collections::BTreeSet<&str> =
+                chosen.iter().map(|g| g.section_id.as_str()).collect();
+            let mut section_map: std::collections::BTreeMap<String, Section> = store
+                .bundle
+                .sections
+                .iter()
+                .filter(|s| needed_sids.contains(s.id.as_str()))
+                .map(|s| (s.id.clone(), s.clone()))
+                .collect();
             let lang = store.bundle.index.language.clone();
             let hint =
                 (!state.batch_fix_hint.trim().is_empty()).then(|| state.batch_fix_hint.clone());
@@ -1341,18 +1401,18 @@ pub fn show_ai_tools_dialogs(
     if state.campaign_open {
         let mut open = state.campaign_open;
         let mut trigger_ai_target: Option<(SelectedNode, String)> = None;
-        egui::Window::new("🎯 质量专项战役 (最差 N 章节治理队列)")
+        crate::ui_kit::responsive_window("质量专项战役 (最差 N 章节治理队列)", ctx, [700.0, 460.0])
             .open(&mut open)
-            .default_size([700.0, 460.0])
             .resizable(true)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                let p_qc = crate::theme::palette(ui.ctx());
+                ui.horizontal_wrapped(|ui| {
                     ui.label("显示最差前 N 章:");
                     ui.add(egui::DragValue::new(&mut state.campaign_limit).range(1..=20));
                     let changed = ui
                         .checkbox(&mut state.campaign_only_low, "仅显示 < 70% 或含空课章节")
                         .changed();
-                    if changed || ui.button("🔄 重新评估排序").clicked() {
+                    if changed || crate::ui_kit::secondary_button(ui, Some(crate::icons::Icon::RefreshCw), "重新评估排序").clicked() {
                         let th = state.campaign_only_low.then_some(0.70);
                         state.campaign_items = build_quality_campaign_items_filtered(
                             &store.bundle,
@@ -1367,42 +1427,41 @@ pub fn show_ai_tools_dialogs(
                     .show(ui, |ui| {
                         if state.campaign_items.is_empty() {
                             ui.colored_label(
-                                SUCCESS_GREEN,
-                                "✅ 所有章节均达到 ≥70% 且无空课时！",
+                                p_qc.success,
+                                "所有章节均达到 ≥70% 且无空课时。",
                             );
                         }
                         for item in &state.campaign_items {
-                            egui::Frame::group(ui.style()).show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let pct = (item.score * 100.0).round() as i32;
-                                    let col = if pct < 60 {
-                                        DANGER_RED
-                                    } else if pct < 80 {
-                                        WARN_AMBER
-                                    } else {
-                                        SUCCESS_GREEN
-                                    };
-                                    ui.colored_label(
-                                        col,
-                                        RichText::new(format!("{pct}%")).strong(),
-                                    );
-                                    ui.strong(&item.section_name);
-                                    ui.monospace(&item.section_id);
-                                    ui.weak(format!(
-                                        "({} 课，空 {})",
-                                        item.lesson_count, item.empty_lessons
-                                    ));
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.small_button("✨ AI 定向精修").clicked() {
-                                                let hint = if item.top_issues.is_empty() {
-                                                    "提升整体题型多样性与教学质量".to_string()
-                                                } else {
-                                                    format!(
-                                                        "重点修复以下质量短板：{}",
-                                                        item.top_issues.join("；")
-                                                    )
+                            let pct = (item.score * 100.0).round() as i32;
+                            let col = if pct < 60 {
+                                p_qc.danger
+                            } else if pct < 80 {
+                                p_qc.warn
+                            } else {
+                                p_qc.success
+                            };
+                            crate::ui_kit::accent_card(ui, col, |ui| {
+                                crate::ui_kit::responsive_action_row(
+                                    ui,
+                                    460.0,
+                                    |ui| {
+                                        crate::ui_kit::soft_badge(ui, &format!("{pct}%"), col);
+                                        ui.strong(&item.section_name);
+                                        ui.monospace(&item.section_id);
+                                        ui.weak(format!(
+                                            "({} 课，空 {})",
+                                            item.lesson_count, item.empty_lessons
+                                        ));
+                                    },
+                                    |ui| {
+                                        if ui.small_button("AI 定向精修").clicked() {
+                                            let hint = if item.top_issues.is_empty() {
+                                                "提升整体题型多样性与教学质量".to_string()
+                                            } else {
+                                                format!(
+                                                    "重点修复以下质量短板：{}",
+                                                    item.top_issues.join("；")
+                                                )
                                                 };
                                                 trigger_ai_target = Some((
                                                     SelectedNode::Section(item.section_id.clone()),
@@ -1416,7 +1475,6 @@ pub fn show_ai_tools_dialogs(
                                             }
                                         },
                                     );
-                                });
                                 if !item.empty_lesson_ids.is_empty() {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.colored_label(WARN_AMBER, "空课目标:");
@@ -1467,9 +1525,8 @@ pub fn show_ai_tools_dialogs(
     // 4. Streamed AI Error Analyzer Dialog (with last 80 redacted op-log lines)
     if state.error_analyzer_open {
         let mut open = state.error_analyzer_open;
-        egui::Window::new("🩺 AI 错误诊断分析器（自动脱敏 + 附带操作日志）")
+        crate::ui_kit::responsive_window("AI 错误诊断分析器（自动脱敏 + 操作日志）", ctx, [580.0, 420.0])
             .open(&mut open)
-            .default_size([580.0, 420.0])
             .resizable(true)
             .show(ctx, |ui| {
                 ui.label("原始报错信息:");
@@ -1478,7 +1535,7 @@ pub fn show_ai_tools_dialogs(
                         .desired_rows(4)
                         .desired_width(f32::INFINITY),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut state.include_op_logs, "附带最近 80 条脱敏操作日志");
                     if ui
                         .add_enabled(

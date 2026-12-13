@@ -12,11 +12,11 @@
 //!   web preview, Diff, AI fix, quality fix, restore previous draft, and flexible import target
 //!   (new section / merge / force replace / append lessons into chosen Unit + resource merge).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use egui::{Color32, ComboBox, Context, Key, Modifiers, RichText, ScrollArea, TextEdit, Ui};
@@ -25,22 +25,24 @@ use tokio::runtime::Runtime;
 use turna_ai::{
     ai_edit_section, ai_fill_needs_review, ai_fix_section_problems, analyze_extraction_quality,
     classify_document_with_ai, compute_draft_coverage, convert_chapters_to_sections,
-    count_pool_kinds, evaluate_unit_spiral, extract_chapter_knowledge_with_preset,
+    evaluate_unit_spiral, extract_chapter_knowledge_with_preset,
     extract_chapters_concurrent_with_progress, format_hygiene_line, load_last_project_id,
     load_source_text, probe_section_hygiene, profile_document, reextract_chapter_by_quality,
     reextract_knowledge_targeted, regenerate_lesson_in_section, regenerate_unit_in_section,
     run_generation_pipeline_resumable, save_last_project_id, score_section_quality,
     split_chapters_auto, validate_section_with_native, AiClient, AiConfig, ChatMessage,
-    ContentPart, DocumentKind, DocumentProfile, DraftGenerationRequest, ExtractionContext,
-    GenerationMode, GenerationSummary, KnowledgeItem, KnowledgePromptTemplates, ModelRole,
-    PipelineResumeState, PipelineStep, PromptLibrary, QualityReport, StepStatus, TextbookPreset,
-    TextbookProject, WorkshopStage,
+    ContentPart, DocumentKind, DocumentProfile, DraftCoverageReport, DraftGenerationRequest,
+    ExtractionContext, ExtractionQualitySummary, GenerationMode, GenerationSummary, KnowledgeItem,
+    KnowledgePromptTemplates, ModelRole, PipelineResumeState, PipelineStep, PoolKindCounts,
+    PromptLibrary, QualityReport, SectionHygieneReport, StepStatus, TextbookPreset,
+    TextbookProject, UnitSpiralReport, WorkshopStage,
 };
 use turna_course_core::{
     apply_bulk_import, apply_lessons_into_unit, apply_section_merge, apply_units_into_section,
     build_section_merge_plan, diff_sections, merge_section_resources_into_bundle,
     parse_section_draft, plan_bulk_import, preview_section_merge, validate_section_for_merge,
-    CourseStore, ImportStrategy, MergeItemAction, Problem, ProblemLevel, Section,
+    BulkImportPlan, CourseStore, ImportStrategy, MergeItemAction, MergePreviewSummary, Problem,
+    ProblemLevel, Section, SectionMergePlan,
 };
 
 const MAX_ATTACHMENTS: usize = 50;
@@ -49,8 +51,15 @@ const ATTACHMENT_IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "b
 const ATTACHMENT_DOC_EXTS: &[&str] = &["pdf", "doc", "docx", "md", "txt", "csv", "json"];
 
 use crate::dialogs::diff_view::{show_diff_view_dialog, DiffDialogOutcome, DiffViewState};
+use crate::icons::Icon;
 use crate::settings::AppSettings;
-use crate::theme::{BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
+use crate::theme::{palette, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
+use crate::ui_kit::{
+    accent_card, accent_subtle_button, clamped_field_width, clamped_width, flexible_scroll_height,
+    icon_only_button, inset_panel, pane_header, primary_button, readable_tint_fg,
+    responsive_action_row, responsive_two_col, responsive_window, secondary_button, soft_badge,
+    stat_pill, step_indicator, surface_card,
+};
 use crate::views::SelectedNode;
 
 #[derive(Debug, Clone)]
@@ -133,6 +142,141 @@ pub enum WorkshopEvent {
     Error(String),
 }
 
+fn direct_pool_counts(knowledge: &[KnowledgeItem]) -> PoolKindCounts {
+    let mut vocab = 0usize;
+    let mut expressions = 0usize;
+    let mut grammar = 0usize;
+    for k in knowledge {
+        if !k.selected {
+            continue;
+        }
+        match k.kind.as_str() {
+            "vocab" => vocab += 1,
+            "expression" => expressions += 1,
+            "grammar" => grammar += 1,
+            _ => {}
+        }
+    }
+    let vocab = vocab.min(120);
+    let expressions = expressions.min(60);
+    let grammar = grammar.min(40);
+    PoolKindCounts {
+        vocab,
+        expressions,
+        grammar,
+        total: vocab + expressions + grammar,
+    }
+}
+
+fn knowledge_item_haystack(k: &KnowledgeItem) -> String {
+    let mut s = String::with_capacity(k.term.len() + k.translation.len() + k.notes.len() + 4);
+    s.push_str(&k.term);
+    s.push('\n');
+    s.push_str(&k.translation);
+    s.push('\n');
+    s.push_str(&k.notes);
+    s.to_lowercase()
+}
+
+fn throttled_workshop_spinner(ui: &mut Ui, color: Color32) {
+    const FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
+    let t = ui.ctx().input(|i| i.time);
+    let idx = ((t * 8.0) as usize) % FRAMES.len();
+    ui.colored_label(color, FRAMES[idx]);
+    ui.ctx().request_repaint_after(Duration::from_millis(120));
+}
+
+#[derive(Default)]
+struct Stage1Cache {
+    valid: bool,
+    project_id: String,
+    chapters_rev: u64,
+    knowledge_rev: u64,
+    chapters_len: usize,
+    knowledge_len: usize,
+    char_counts: Vec<usize>,
+    knowledge_counts_by_chapter: HashMap<usize, usize>,
+}
+
+#[derive(Default)]
+struct Stage2Cache {
+    eq_valid: bool,
+    eq_project_id: String,
+    eq_knowledge_rev: u64,
+    eq_chapters_rev: u64,
+    eq_knowledge_len: usize,
+    eq_store_loaded: bool,
+    eq_resources_rev: u64,
+    extraction_quality: Option<ExtractionQualitySummary>,
+    pool_counts: PoolKindCounts,
+    haystacks_valid: bool,
+    haystacks_project_id: String,
+    haystacks_rev: u64,
+    haystacks_len: usize,
+    haystacks: Vec<String>,
+    filter_valid: bool,
+    filter_project_id: String,
+    filter_rev: u64,
+    filter_len: usize,
+    filter_search: String,
+    filter_kind: String,
+    filter_chapter: Option<usize>,
+    filtered_indices: Vec<usize>,
+}
+
+struct CachedBulkPreview {
+    project_id: String,
+    chapters_rev: u64,
+    knowledge_rev: u64,
+    store_rev: u64,
+    strategy: ImportStrategy,
+    level: String,
+    template: String,
+    sections: Vec<Section>,
+    plan: BulkImportPlan,
+}
+
+struct CachedMergeAnalysis {
+    store_rev: u64,
+    strategy: ImportStrategy,
+    target_mode: ImportTargetMode,
+    preview: MergePreviewSummary,
+    merge_errs: Vec<String>,
+    detailed_plan: SectionMergePlan,
+}
+
+#[derive(Default)]
+struct Stage4Cache {
+    draft_valid: bool,
+    project_id: String,
+    draft_rev: u64,
+    knowledge_rev: u64,
+    has_draft: bool,
+    parsed_section: Option<Result<Section, String>>,
+    hygiene: Option<SectionHygieneReport>,
+    hygiene_line: String,
+    quality: Option<QualityReport>,
+    coverage: Option<DraftCoverageReport>,
+    lesson_item_counts: Vec<Vec<usize>>,
+    // Lazily computed only when 6-dim drilldown CollapsingHeader is expanded
+    spiral: Option<UnitSpiralReport>,
+    // Cached merge preview/validation/plan for ImportTargetMode::Section
+    merge_analysis: Option<CachedMergeAnalysis>,
+    // Lazily computed only when show_bulk_preview is open
+    bulk_preview: Option<CachedBulkPreview>,
+}
+
+#[derive(Default)]
+struct FooterStatsCache {
+    last_refresh: Option<Instant>,
+    last_spend_bits: u64,
+    today_tokens: u64,
+    today_cny: f64,
+    today_usd: f64,
+    cache_hits: u64,
+    cache_total: u64,
+}
+
 pub struct WorkshopState {
     pub projects_root: PathBuf,
     pub projects: Vec<TextbookProject>,
@@ -205,23 +349,33 @@ pub struct WorkshopState {
     pub cancel_flag: Arc<AtomicBool>,
     rx: mpsc::Receiver<WorkshopEvent>,
     tx: mpsc::Sender<WorkshopEvent>,
+
+    // Lazy startup + per-stage caches & virtualization state
+    projects_loaded: bool,
+    chapters_rev: u64,
+    knowledge_rev: u64,
+    draft_rev: u64,
+    stage1_cache: Stage1Cache,
+    stage2_cache: Stage2Cache,
+    stage4_cache: Stage4Cache,
+    chat_heights_inline: Vec<f32>,
+    chat_width_bucket_inline: i32,
+    chat_heights_modal: Vec<f32>,
+    chat_width_bucket_modal: i32,
+    footer_stats: FooterStatsCache,
 }
 
 impl WorkshopState {
     pub fn new(projects_root: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel();
-        let projects = TextbookProject::load_all(&projects_root);
-        let active_project = load_last_project_id(&projects_root)
-            .and_then(|last_id| projects.iter().find(|p| p.id == last_id).cloned());
         let prompt_lib_path = projects_root
             .parent()
             .unwrap_or(&projects_root)
             .join("prompt_library.json");
-        let prompt_library = PromptLibrary::load(&prompt_lib_path);
         Self {
             projects_root,
-            projects,
-            active_project,
+            projects: Vec::new(),
+            active_project: None,
             new_project_name: "新 AI 课程项目".to_string(),
             new_project_lang: "tr".to_string(),
             textbook_preset: TextbookPreset::General,
@@ -248,7 +402,7 @@ impl WorkshopState {
             raw_json_open: false,
             raw_json_buf: String::new(),
             prompt_lib_path,
-            prompt_library,
+            prompt_library: PromptLibrary::default(),
             new_tpl_name: String::new(),
             attachments: Vec::new(),
             preview_attachment_idx: None,
@@ -277,7 +431,51 @@ impl WorkshopState {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             rx,
             tx,
+            projects_loaded: false,
+            chapters_rev: 1,
+            knowledge_rev: 1,
+            draft_rev: 1,
+            stage1_cache: Stage1Cache::default(),
+            stage2_cache: Stage2Cache::default(),
+            stage4_cache: Stage4Cache::default(),
+            chat_heights_inline: Vec::new(),
+            chat_width_bucket_inline: 0,
+            chat_heights_modal: Vec::new(),
+            chat_width_bucket_modal: 0,
+            footer_stats: FooterStatsCache::default(),
         }
+    }
+
+    pub fn ensure_loaded(&mut self) {
+        if self.projects_loaded {
+            return;
+        }
+        self.projects_loaded = true;
+        self.projects = TextbookProject::load_all(&self.projects_root);
+        if self.active_project.is_none() {
+            self.active_project = load_last_project_id(&self.projects_root)
+                .and_then(|last_id| self.projects.iter().find(|p| p.id == last_id).cloned());
+        }
+        self.prompt_library = PromptLibrary::load(&self.prompt_lib_path);
+        self.bump_all_revs();
+    }
+
+    fn bump_chapters_rev(&mut self) {
+        self.chapters_rev = self.chapters_rev.wrapping_add(1);
+    }
+
+    fn bump_knowledge_rev(&mut self) {
+        self.knowledge_rev = self.knowledge_rev.wrapping_add(1);
+    }
+
+    fn bump_draft_rev(&mut self) {
+        self.draft_rev = self.draft_rev.wrapping_add(1);
+    }
+
+    fn bump_all_revs(&mut self) {
+        self.bump_chapters_rev();
+        self.bump_knowledge_rev();
+        self.bump_draft_rev();
     }
 
     pub fn image_attachment_count(&self) -> usize {
@@ -334,6 +532,7 @@ impl WorkshopState {
                         proj.stage = WorkshopStage::Knowledge;
                         let _ = proj.save_to_dir(&self.projects_root);
                     }
+                    self.bump_knowledge_rev();
                     let extra = if cascaded {
                         "（部分窗口自动降级为仅词汇抽取）"
                     } else {
@@ -352,6 +551,7 @@ impl WorkshopState {
                         proj.knowledge.extend(items);
                         let _ = proj.save_to_dir(&self.projects_root);
                     }
+                    self.bump_knowledge_rev();
                     self.status_notice = Some((
                         format!("第 {chapter_idx} 章质量回灌重抽完成：共 {count} 条修正知识点"),
                         false,
@@ -376,6 +576,9 @@ impl WorkshopState {
                         }
                         let _ = proj.save_to_dir(&self.projects_root);
                     }
+                    if added > 0 {
+                        self.bump_knowledge_rev();
+                    }
                     self.status_notice = Some((
                         format!("第 {chapter_idx} 章定向补抽 [{kind}] 完成：新增 {added} 条"),
                         false,
@@ -393,6 +596,7 @@ impl WorkshopState {
                         proj.knowledge.extend(items);
                         let _ = proj.save_to_dir(&self.projects_root);
                     }
+                    self.bump_knowledge_rev();
                     self.busy_label = format!(
                         "批量抽取中 [{done}/{total}] · 预计剩余 ~{eta_secs}s"
                     );
@@ -455,6 +659,7 @@ impl WorkshopState {
                         proj.stage = WorkshopStage::Import;
                         let _ = proj.save_to_dir(&self.projects_root);
                     }
+                    self.bump_draft_rev();
                     self.status_notice = Some((
                         "7 步流水线草稿生成完成，已切换至「④ 导入与审阅」".to_string(),
                         false,
@@ -523,6 +728,7 @@ pub fn show_workshop_view(
     ai_cfg: &AiConfig,
     rt: &Runtime,
 ) -> WorkshopAction {
+    state.ensure_loaded();
     if !state.mode_initialized {
         state.mode = if settings
             .ai_pipeline_default_mode
@@ -537,7 +743,7 @@ pub fn show_workshop_view(
     state.poll_events();
     state.sync_chapter_keep();
     if state.busy {
-        ctx.request_repaint();
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
     }
 
     // Handle drag-and-drop files onto the Workshop window
@@ -595,8 +801,10 @@ pub fn show_workshop_view(
                     proj.is_blank = false;
                     state.chapter_keep = proj.chapters.iter().map(|c| c.idx).collect();
                     let _ = proj.save_to_dir(&state.projects_root);
+                    let ch_len = proj.chapters.len();
+                    state.chapters_rev = state.chapters_rev.wrapping_add(1);
                     state.status_notice = Some((
-                        format!("已拖入教材：共切分 {} 章", proj.chapters.len()),
+                        format!("已拖入教材：共切分 {} 章", ch_len),
                         false,
                     ));
                 }
@@ -609,56 +817,72 @@ pub fn show_workshop_view(
         return WorkshopAction::None;
     }
 
+    let p = palette(ui.ctx());
     let mut action = WorkshopAction::None;
+    let mut back_to_library = false;
 
-    // Header: Back to library + 4-stage indicator buttons
-    ui.horizontal(|ui| {
-        if ui.button("← 项目库").clicked() {
-            if let Some(proj) = state.active_project.take() {
-                let _ = proj.save_to_dir(&state.projects_root);
-                state.projects = TextbookProject::load_all(&state.projects_root);
-            }
-            state.chapter_keep.clear();
-            state.focus_item_ids.clear();
-            return;
-        }
-        if let Some(proj) = &mut state.active_project {
-            ui.heading(format!("✨ {}", proj.name));
-            ui.separator();
-            let stages = [
-                (WorkshopStage::Materials, "① 素材"),
-                (WorkshopStage::Knowledge, "② 知识"),
-                (WorkshopStage::Draft, "③ 草稿"),
-                (WorkshopStage::Import, "④ 导入审阅"),
-            ];
-            for (st, label) in stages {
-                let active = proj.stage == st;
-                let text = if active {
-                    RichText::new(label).strong().color(BRAND_TEAL)
-                } else {
-                    RichText::new(label)
-                };
-                if ui.selectable_label(active, text).clicked() {
-                    proj.stage = st;
-                    let _ = proj.save_to_dir(&state.projects_root);
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    if let Some(proj) = &mut state.active_project {
+        let stage_idx = match proj.stage {
+            WorkshopStage::Materials => 0,
+            WorkshopStage::Knowledge => 1,
+            WorkshopStage::Draft => 2,
+            WorkshopStage::Import => 3,
+        };
+        pane_header(
+            ui,
+            p.domain_workshop,
+            Icon::Sparkles,
+            &proj.name,
+            Some("AI 课程工坊 · 四阶段创作画布"),
+            |ui| {
                 if state.busy {
-                    if ui.small_button("⏹ 取消任务").clicked() {
+                    if accent_subtle_button(ui, Some(Icon::X), "取消任务", p.danger).clicked() {
                         state.cancel_flag.store(true, Ordering::Relaxed);
                     }
-                    ui.spinner();
+                    throttled_workshop_spinner(ui, p.domain_workshop);
                     ui.label(&state.busy_label);
                 }
-            });
+                if secondary_button(ui, Some(Icon::FolderOpen), "← 项目库").clicked() {
+                    back_to_library = true;
+                }
+            },
+        );
+        ui.add_space(6.0);
+        if let Some(clicked_stage) = step_indicator(
+            ui,
+            stage_idx,
+            &[
+                ("素材切章", "文档切分"),
+                ("知识池", "词汇与语法"),
+                ("AI 草稿", "流水线生成"),
+                ("导入审阅", "校验与合并"),
+            ],
+            p.domain_workshop,
+        ) {
+            proj.stage = match clicked_stage {
+                0 => WorkshopStage::Materials,
+                1 => WorkshopStage::Knowledge,
+                2 => WorkshopStage::Draft,
+                _ => WorkshopStage::Import,
+            };
+            let _ = proj.save_to_dir(&state.projects_root);
         }
-    });
+    }
+    if back_to_library {
+        if let Some(proj) = state.active_project.take() {
+            let _ = proj.save_to_dir(&state.projects_root);
+            state.projects = TextbookProject::load_all(&state.projects_root);
+        }
+        state.chapter_keep.clear();
+        state.focus_item_ids.clear();
+        return WorkshopAction::None;
+    }
 
     if let Some((msg, is_err)) = &state.status_notice {
+        ui.add_space(4.0);
         ui.colored_label(if *is_err { DANGER_RED } else { SUCCESS_GREEN }, msg);
     }
-    ui.separator();
+    ui.add_space(6.0);
 
     let Some(stage) = state.active_project.as_ref().map(|p| p.stage) else {
         return WorkshopAction::None;
@@ -679,41 +903,75 @@ pub fn show_workshop_view(
         }
     }
 
-    // Footer bar: model / cache / token usage (USD + CNY)
-    ui.separator();
-    ui.horizontal(|ui| {
+    // Footer bar: model / cache / token usage (USD + CNY) — lock-free fast spend check + 500ms throttled stats refresh
+    ui.add_space(6.0);
+    let fast_spend_bits = ai_client.usage.today_spend_usd_fast().to_bits();
+    let need_footer_refresh = state.footer_stats.last_refresh.is_none_or(|t| {
+        t.elapsed() >= Duration::from_millis(500)
+            || state.footer_stats.last_spend_bits != fast_spend_bits
+    });
+    if need_footer_refresh {
         let sum = ai_client.usage.summary();
         let cache = ai_client.cache.stats();
-        ui.weak(format!(
-            "JSON: {} · Chat: {} · 缓存命中 {}/{} · 今日 Tokens: {} (~¥{:.3} / ${:.4})",
-            ai_cfg.model_for(ModelRole::Json),
-            ai_cfg.model_for(ModelRole::Chat),
-            cache.hits,
-            cache.hits + cache.misses,
-            sum.today.total_tokens,
-            sum.today.estimated_cost_cny,
-            sum.today.estimated_cost_usd
-        ));
+        state.footer_stats = FooterStatsCache {
+            last_refresh: Some(Instant::now()),
+            last_spend_bits: fast_spend_bits,
+            today_tokens: sum.today.total_tokens,
+            today_cny: sum.today.estimated_cost_cny,
+            today_usd: sum.today.estimated_cost_usd,
+            cache_hits: cache.hits,
+            cache_total: cache.hits + cache.misses,
+        };
+    }
+    let fs = &state.footer_stats;
+    inset_panel(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            stat_pill(ui, p.domain_workshop, "JSON", ai_cfg.model_for(ModelRole::Json));
+            stat_pill(ui, p.domain_copilot, "Chat", ai_cfg.model_for(ModelRole::Chat));
+            stat_pill(
+                ui,
+                p.domain_overview,
+                "缓存",
+                &format!("{}/{}", fs.cache_hits, fs.cache_total),
+            );
+            stat_pill(
+                ui,
+                p.domain_resources,
+                "今日",
+                &format!(
+                    "{} tok · ¥{:.3} / ${:.4}",
+                    fs.today_tokens, fs.today_cny, fs.today_usd
+                ),
+            );
+        });
     });
 
     action
 }
 
 fn show_project_library(ui: &mut Ui, state: &mut WorkshopState) {
-    ui.heading("✨ 课程工坊 · 项目库");
-    ui.weak(format!(
+    let p = palette(ui.ctx());
+    let sub = format!(
         "存储目录：{} · 双轨道创作（教材切章抽取 / 空白 AI 对话创作）",
         state.projects_root.display()
-    ));
-    ui.separator();
+    );
+    pane_header(
+        ui,
+        p.domain_workshop,
+        Icon::Sparkles,
+        "AI 课程工坊 · 项目库",
+        Some(&sub),
+        |_| {},
+    );
+    ui.add_space(8.0);
 
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    surface_card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label("项目名:");
             ui.add(TextEdit::singleline(&mut state.new_project_name).desired_width(200.0));
             ui.label("目标语言:");
             ui.add(TextEdit::singleline(&mut state.new_project_lang).desired_width(60.0));
-            if ui.button("✨ 新建空白 AI 项目").clicked() {
+            if primary_button(ui, Some(Icon::Sparkles), "新建空白 AI 项目").clicked() {
                 let proj = TextbookProject::new_blank(
                     state.new_project_name.clone(),
                     state.new_project_lang.clone(),
@@ -722,8 +980,16 @@ fn show_project_library(ui: &mut Ui, state: &mut WorkshopState) {
                 save_last_project_id(&state.projects_root, &proj.id);
                 state.active_project = Some(proj);
                 state.projects = TextbookProject::load_all(&state.projects_root);
+                state.bump_all_revs();
             }
-            if ui.button("📖 从教材新建 (.md/.txt/.docx/.pdf)...").clicked() {
+            if accent_subtle_button(
+                ui,
+                Some(Icon::BookOpen),
+                "从教材新建 (.md/.txt/.docx/.pdf)...",
+                p.domain_workshop,
+            )
+            .clicked()
+            {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("教材文档", &["md", "txt", "docx", "pdf"])
                     .pick_file()
@@ -747,6 +1013,7 @@ fn show_project_library(ui: &mut Ui, state: &mut WorkshopState) {
                             save_last_project_id(&state.projects_root, &proj.id);
                             state.active_project = Some(proj);
                             state.projects = TextbookProject::load_all(&state.projects_root);
+                            state.bump_all_revs();
                         }
                         Err(e) => {
                             state.status_notice = Some((format!("读取教材失败: {e}"), true));
@@ -765,32 +1032,48 @@ fn show_project_library(ui: &mut Ui, state: &mut WorkshopState) {
         } else {
             let mut open_idx = None;
             let mut delete_id = None;
-            for (i, p) in state.projects.iter().enumerate() {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let badge = if p.is_blank { "空白 AI" } else { "教材" };
-                        ui.colored_label(BRAND_TEAL, format!("[{badge}]"));
-                        ui.strong(&p.name);
-                        ui.weak(format!(
-                            "({}) · {} 章 · {} 知识点{}",
-                            p.target_lang,
-                            p.chapters.len(),
-                            p.knowledge.len(),
-                            if p.draft_section_json.is_some() {
-                                " · 有草稿"
-                            } else {
-                                ""
+            for (i, proj) in state.projects.iter().enumerate() {
+                let badge = if proj.is_blank { "空白 AI" } else { "教材" };
+                let proj_acc = if proj.is_blank {
+                    p.domain_workshop
+                } else {
+                    p.domain_overview
+                };
+                accent_card(ui, proj_acc, |ui| {
+                    responsive_action_row(
+                        ui,
+                        420.0,
+                        |ui| {
+                            soft_badge(ui, badge, proj_acc);
+                            ui.strong(&proj.name);
+                            soft_badge(ui, &proj.target_lang.to_uppercase(), p.accent_text);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} 章 · {} 知识点{}",
+                                    proj.chapters.len(),
+                                    proj.knowledge.len(),
+                                    if proj.draft_section_json.is_some() {
+                                        " · 有草稿"
+                                    } else {
+                                        ""
+                                    }
+                                ))
+                                .small()
+                                .color(p.text_muted),
+                            );
+                        },
+                        |ui| {
+                            if icon_only_button(ui, Icon::Trash, 14.0, false)
+                                .on_hover_text("删除此工坊项目")
+                                .clicked()
+                            {
+                                delete_id = Some(proj.id.clone());
                             }
-                        ));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("🗑").on_hover_text("删除此工坊项目").clicked() {
-                                delete_id = Some(p.id.clone());
-                            }
-                            if ui.button("打开 →").clicked() {
+                            if secondary_button(ui, Some(Icon::ExternalLink), "打开").clicked() {
                                 open_idx = Some(i);
                             }
-                        });
-                    });
+                        },
+                    );
                 });
                 ui.add_space(4.0);
             }
@@ -798,6 +1081,7 @@ fn show_project_library(ui: &mut Ui, state: &mut WorkshopState) {
                 let p = state.projects[idx].clone();
                 save_last_project_id(&state.projects_root, &p.id);
                 state.active_project = Some(p);
+                state.bump_all_revs();
             } else if let Some(pid) = delete_id {
                 let dir = state.projects_root.join(&pid);
                 if dir.exists() {
@@ -841,6 +1125,7 @@ fn show_materials_stage(
                         proj.source_file = Some(path.display().to_string());
                         state.chapter_keep = proj.chapters.iter().map(|c| c.idx).collect();
                         let _ = proj.save_to_dir(&state.projects_root);
+                        state.chapters_rev = state.chapters_rev.wrapping_add(1);
                     }
                     Err(e) => {
                         state.status_notice = Some((format!("读取失败: {e}"), true));
@@ -907,17 +1192,53 @@ fn show_materials_stage(
     ui.weak("支持直接拖入 .md/.txt/.docx/.pdf 教材文件或 .png/.jpg 图片附件。");
     ui.separator();
 
+    // Update Stage 1 chapter char counts & knowledge counts cache only when chapters/knowledge change
+    let s1 = &mut state.stage1_cache;
+    let s1_hit = s1.valid
+        && s1.project_id == proj.id
+        && s1.chapters_rev == state.chapters_rev
+        && s1.knowledge_rev == state.knowledge_rev
+        && s1.chapters_len == proj.chapters.len()
+        && s1.knowledge_len == proj.knowledge.len();
+    if !s1_hit {
+        s1.char_counts = proj
+            .chapters
+            .iter()
+            .map(|c| c.markdown.chars().count())
+            .collect();
+        s1.knowledge_counts_by_chapter.clear();
+        for k in &proj.knowledge {
+            *s1.knowledge_counts_by_chapter
+                .entry(k.chapter_idx)
+                .or_insert(0) += 1;
+        }
+        s1.project_id.clear();
+        s1.project_id.push_str(&proj.id);
+        s1.chapters_rev = state.chapters_rev;
+        s1.knowledge_rev = state.knowledge_rev;
+        s1.chapters_len = proj.chapters.len();
+        s1.knowledge_len = proj.knowledge.len();
+        s1.valid = true;
+    }
+
     let mut trigger_extract: Option<usize> = None;
     ScrollArea::vertical().show(ui, |ui| {
         if proj.chapters.is_empty() {
             ui.weak("尚未载入教材章节（空白项目可直接跳至「③ 草稿」阶段，或直接拖入文档）。");
         } else {
-            for ch in &proj.chapters {
-                let extracted_cnt = proj
-                    .knowledge
-                    .iter()
-                    .filter(|k| k.chapter_idx == ch.idx)
-                    .count();
+            for (ch_i, ch) in proj.chapters.iter().enumerate() {
+                let extracted_cnt = state
+                    .stage1_cache
+                    .knowledge_counts_by_chapter
+                    .get(&ch.idx)
+                    .copied()
+                    .unwrap_or(0);
+                let char_cnt = state
+                    .stage1_cache
+                    .char_counts
+                    .get(ch_i)
+                    .copied()
+                    .unwrap_or(0);
                 let mut keep = state.chapter_keep.contains(&ch.idx);
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -930,11 +1251,7 @@ fn show_materials_stage(
                         }
                         ui.colored_label(BRAND_TEAL, format!("Ch.{}", ch.idx));
                         ui.strong(&ch.title);
-                        ui.weak(format!(
-                            "({} 字符 · 已抽 {} 条)",
-                            ch.markdown.chars().count(),
-                            extracted_cnt
-                        ));
+                        ui.weak(format!("({char_cnt} 字符 · 已抽 {extracted_cnt} 条)"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .add_enabled(!state.busy, egui::Button::new("🤖 AI 抽取本章"))
@@ -978,12 +1295,6 @@ fn show_materials_stage(
         .unwrap_or_else(|| state.textbook_preset.spec().document_kind);
     let preset = state.textbook_preset;
     let concurrency = state.extract_concurrency.clamp(1, 3);
-    let resolved_prompt = KnowledgePromptTemplates::resolve_from_settings_map(
-        &settings.extraction_prompts,
-        &proj.target_lang,
-        &proj.source_lang,
-        doc_kind,
-    );
 
     if trigger_ai_classify {
         let sample: String = proj
@@ -1024,6 +1335,12 @@ fn show_materials_stage(
             ctx_c.request_repaint();
         });
     } else if trigger_batch_all {
+        let resolved_prompt = KnowledgePromptTemplates::resolve_from_settings_map(
+            &settings.extraction_prompts,
+            &proj.target_lang,
+            &proj.source_lang,
+            doc_kind,
+        );
         let chapters: Vec<_> = proj
             .chapters
             .iter()
@@ -1108,6 +1425,12 @@ fn show_materials_stage(
         });
     } else if let Some(ch_idx) = trigger_extract {
         if let Some(ch) = proj.chapters.iter().find(|c| c.idx == ch_idx).cloned() {
+            let resolved_prompt = KnowledgePromptTemplates::resolve_from_settings_map(
+                &settings.extraction_prompts,
+                &proj.target_lang,
+                &proj.source_lang,
+                doc_kind,
+            );
             let client = Arc::clone(ai_client);
             let cfg = ai_cfg.clone();
             let tx = state.tx.clone();
@@ -1167,8 +1490,38 @@ fn show_knowledge_stage(
         return;
     };
 
-    let eq = analyze_extraction_quality(proj, store.is_loaded().then_some(&store.bundle));
-    let pool_counts = count_pool_kinds(&proj.grounded_pool_json());
+    // Update Stage 2 extraction quality + direct pool counts cache (NO grounded_pool_json()!)
+    let s2 = &mut state.stage2_cache;
+    let store_loaded = store.is_loaded();
+    let res_rev = store.resources_revision();
+    let eq_hit = s2.eq_valid
+        && s2.eq_project_id == proj.id
+        && s2.eq_knowledge_rev == state.knowledge_rev
+        && s2.eq_chapters_rev == state.chapters_rev
+        && s2.eq_knowledge_len == proj.knowledge.len()
+        && s2.eq_store_loaded == store_loaded
+        && s2.eq_resources_rev == res_rev;
+    if !eq_hit {
+        s2.extraction_quality = Some(analyze_extraction_quality(
+            proj,
+            store_loaded.then_some(&store.bundle),
+        ));
+        s2.pool_counts = direct_pool_counts(&proj.knowledge);
+        s2.eq_project_id.clear();
+        s2.eq_project_id.push_str(&proj.id);
+        s2.eq_knowledge_rev = state.knowledge_rev;
+        s2.eq_chapters_rev = state.chapters_rev;
+        s2.eq_knowledge_len = proj.knowledge.len();
+        s2.eq_store_loaded = store_loaded;
+        s2.eq_resources_rev = res_rev;
+        s2.eq_valid = true;
+    }
+    let pool_counts = s2.pool_counts;
+    let Some(eq) = s2.extraction_quality.as_ref() else {
+        return;
+    };
+
+    let mut knowledge_mutated = false;
 
     ui.horizontal_wrapped(|ui| {
         ui.label(
@@ -1186,11 +1539,13 @@ fn show_knowledge_stage(
             for k in &mut proj.knowledge {
                 k.selected = true;
             }
+            knowledge_mutated = true;
         }
         if ui.small_button("清空勾选").clicked() {
             for k in &mut proj.knowledge {
                 k.selected = false;
             }
+            knowledge_mutated = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("带着勾选池去生成草稿 →").clicked() {
@@ -1308,7 +1663,13 @@ fn show_knowledge_stage(
             ("expression", "表达"),
             ("grammar", "语法"),
         ] {
-            ui.selectable_value(&mut state.knowledge_kind_filter, k.to_string(), lbl);
+            if ui
+                .selectable_label(state.knowledge_kind_filter == k, lbl)
+                .clicked()
+            {
+                state.knowledge_kind_filter.clear();
+                state.knowledge_kind_filter.push_str(k);
+            }
         }
         ComboBox::from_id_salt("ws_kn_ch_filter")
             .selected_text(match state.knowledge_chapter_filter {
@@ -1329,106 +1690,226 @@ fn show_knowledge_stage(
         if ui.small_button("🗑 批量删除未勾选").clicked() {
             proj.knowledge.retain(|k| k.selected);
             let _ = proj.save_to_dir(&state.projects_root);
+            knowledge_mutated = true;
         }
     });
     ui.separator();
 
-    let q_lower = state.knowledge_search.trim().to_lowercase();
-    let kind_f = state.knowledge_kind_filter.clone();
-    let ch_f = state.knowledge_chapter_filter;
+    // Update pre-lowercased haystacks & filtered indices cache (zero String allocs on cache hit)
+    let hay_hit = s2.haystacks_valid
+        && s2.haystacks_project_id == proj.id
+        && s2.haystacks_rev == state.knowledge_rev
+        && s2.haystacks_len == proj.knowledge.len();
+    if !hay_hit {
+        s2.haystacks = proj.knowledge.iter().map(knowledge_item_haystack).collect();
+        s2.haystacks_project_id.clear();
+        s2.haystacks_project_id.push_str(&proj.id);
+        s2.haystacks_rev = state.knowledge_rev;
+        s2.haystacks_len = proj.knowledge.len();
+        s2.haystacks_valid = true;
+    }
 
-    ui.columns(2, |cols| {
-        ScrollArea::vertical()
-            .id_salt("knowledge_review_scroll")
-            .show(&mut cols[0], |ui| {
-                let mut rm_idx = None;
-                for (i, item) in proj.knowledge.iter_mut().enumerate() {
-                    if kind_f != "all" && item.kind != kind_f {
-                        continue;
-                    }
-                    if let Some(cid) = ch_f {
-                        if item.chapter_idx != cid {
-                            continue;
-                        }
-                    }
-                    if !q_lower.is_empty()
-                        && !item.term.to_lowercase().contains(&q_lower)
-                        && !item.translation.to_lowercase().contains(&q_lower)
-                        && !item.notes.to_lowercase().contains(&q_lower)
-                    {
-                        continue;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut item.selected, "");
-                        ui.weak(format!("C{}", item.chapter_idx));
-                        ui.colored_label(BRAND_TEAL, format!("[{}]", item.kind));
-                        ui.add(TextEdit::singleline(&mut item.term).desired_width(105.0));
-                        ui.add(TextEdit::singleline(&mut item.translation).desired_width(105.0));
-                        ui.add(
-                            TextEdit::singleline(&mut item.notes)
-                                .hint_text("发音/标签备注")
-                                .desired_width(88.0),
-                        );
-                        if ui.small_button("🗑").clicked() {
-                            rm_idx = Some(i);
-                        }
-                    });
-                }
-                if let Some(i) = rm_idx {
-                    proj.knowledge.remove(i);
-                }
-            });
-
-        cols[1].horizontal(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "🫧 互动气泡池 (词 {} · 表达 {} · 语法 {} · 已聚焦 {})",
-                    pool_counts.vocab,
-                    pool_counts.expressions,
-                    pool_counts.grammar,
-                    state.focus_item_ids.len()
-                ))
-                .strong()
-                .color(BRAND_TEAL),
-            );
-            if !state.focus_item_ids.is_empty() && ui.small_button("清空聚焦").clicked() {
-                state.focus_item_ids.clear();
+    let filt_hit = s2.filter_valid
+        && s2.filter_project_id == proj.id
+        && s2.filter_rev == state.knowledge_rev
+        && s2.filter_len == proj.knowledge.len()
+        && s2.filter_search == state.knowledge_search
+        && s2.filter_kind == state.knowledge_kind_filter
+        && s2.filter_chapter == state.knowledge_chapter_filter;
+    if !filt_hit {
+        let q_lower = state.knowledge_search.trim().to_lowercase();
+        let kind_f = state.knowledge_kind_filter.as_str();
+        let ch_f = state.knowledge_chapter_filter;
+        s2.filtered_indices.clear();
+        for (i, item) in proj.knowledge.iter().enumerate() {
+            if kind_f != "all" && item.kind != kind_f {
+                continue;
             }
-        });
-        cols[1].weak("点击任意气泡可加入/移出「③ 草稿」AI Orbit 重点聚焦子集。");
-        ScrollArea::vertical()
-            .id_salt("knowledge_bubble_scroll")
-            .show(&mut cols[1], |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for item in proj.knowledge.iter().filter(|k| k.selected).take(200) {
-                        let key = if item.id.is_empty() {
-                            item.term.clone()
-                        } else {
-                            item.id.clone()
+            if let Some(cid) = ch_f {
+                if item.chapter_idx != cid {
+                    continue;
+                }
+            }
+            if !q_lower.is_empty() && !s2.haystacks[i].contains(&q_lower) {
+                continue;
+            }
+            s2.filtered_indices.push(i);
+        }
+        s2.filter_project_id.clear();
+        s2.filter_project_id.push_str(&proj.id);
+        s2.filter_rev = state.knowledge_rev;
+        s2.filter_len = proj.knowledge.len();
+        s2.filter_search.clear();
+        s2.filter_search.push_str(&state.knowledge_search);
+        s2.filter_kind.clear();
+        s2.filter_kind.push_str(&state.knowledge_kind_filter);
+        s2.filter_chapter = state.knowledge_chapter_filter;
+        s2.filter_valid = true;
+    }
+
+    let p_k = palette(ui.ctx());
+    let mut edited_idx: Option<usize> = None;
+    let mut rm_idx: Option<usize> = None;
+    responsive_two_col(ui, 680.0, |ui, col| {
+        if col == 0 {
+            let total_rows = s2.filtered_indices.len();
+            let row_h = 26.0_f32;
+            ScrollArea::vertical()
+                .id_salt("knowledge_review_scroll")
+                .max_height(flexible_scroll_height(ui, 30.0, 220.0))
+                .show_rows(ui, row_h, total_rows, |ui, row_range| {
+                    let start = row_range.start.min(total_rows);
+                    let end = row_range.end.min(total_rows);
+                    for vis_i in start..end {
+                        let i = s2.filtered_indices[vis_i];
+                        let Some(item) = proj.knowledge.get_mut(i) else {
+                            continue;
                         };
-                        let focused = state.focus_item_ids.contains(&key);
-                        let lbl = if focused {
-                            format!("★ {} · {}", item.term, item.translation)
-                        } else {
-                            format!("{} · {}", item.term, item.translation)
-                        };
-                        let btn = egui::Button::new(
-                            RichText::new(lbl)
-                                .small()
-                                .color(if focused { Color32::WHITE } else { ui.visuals().text_color() }),
-                        )
-                        .fill(if focused { BRAND_TEAL } else { ui.visuals().widgets.inactive.bg_fill });
-                        if ui.add(btn).clicked() {
-                            if focused {
-                                state.focus_item_ids.remove(&key);
-                            } else {
-                                state.focus_item_ids.insert(key);
-                            }
-                        }
+                        ui.push_id(i, |ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), row_h),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    let mut row_changed = false;
+                                    if ui.checkbox(&mut item.selected, "").changed() {
+                                        row_changed = true;
+                                    }
+                                    ui.label(
+                                        RichText::new(format!("C{}", item.chapter_idx))
+                                            .small()
+                                            .color(p_k.text_muted),
+                                    );
+                                    soft_badge(ui, &item.kind, p_k.domain_workshop);
+                                    if ui
+                                        .add(
+                                            TextEdit::singleline(&mut item.term)
+                                                .desired_width(clamped_width(ui, 105.0, 72.0)),
+                                        )
+                                        .changed()
+                                    {
+                                        row_changed = true;
+                                    }
+                                    if ui
+                                        .add(
+                                            TextEdit::singleline(&mut item.translation)
+                                                .desired_width(clamped_width(ui, 105.0, 72.0)),
+                                        )
+                                        .changed()
+                                    {
+                                        row_changed = true;
+                                    }
+                                    if ui
+                                        .add(
+                                            TextEdit::singleline(&mut item.notes)
+                                                .hint_text("发音/标签备注")
+                                                .desired_width(clamped_width(ui, 88.0, 64.0)),
+                                        )
+                                        .changed()
+                                    {
+                                        row_changed = true;
+                                    }
+                                    if icon_only_button(ui, Icon::Trash, 13.0, false)
+                                        .on_hover_text("删除知识点")
+                                        .clicked()
+                                    {
+                                        rm_idx = Some(i);
+                                    }
+                                    if row_changed {
+                                        edited_idx = Some(i);
+                                    }
+                                },
+                            );
+                        });
                     }
                 });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "互动气泡池 (词 {} · 表达 {} · 语法 {} · 已聚焦 {})",
+                        pool_counts.vocab,
+                        pool_counts.expressions,
+                        pool_counts.grammar,
+                        state.focus_item_ids.len()
+                    ))
+                    .strong()
+                    .color(p_k.text),
+                );
+                if !state.focus_item_ids.is_empty() && ui.small_button("清空聚焦").clicked() {
+                    state.focus_item_ids.clear();
+                }
             });
+            ui.label(
+                RichText::new("点击任意气泡可加入/移出「草稿」AI Orbit 重点聚焦子集。")
+                    .small()
+                    .color(p_k.text_muted),
+            );
+            ui.add_space(4.0);
+            ScrollArea::vertical()
+                .id_salt("knowledge_bubble_scroll")
+                .max_height(flexible_scroll_height(ui, 60.0, 180.0))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for item in proj.knowledge.iter().filter(|k| k.selected).take(200) {
+                            let key = if item.id.is_empty() {
+                                item.term.clone()
+                            } else {
+                                item.id.clone()
+                            };
+                            let focused = state.focus_item_ids.contains(&key);
+                            let lbl = if focused {
+                                format!("★ {} · {}", item.term, item.translation)
+                            } else {
+                                format!("{} · {}", item.term, item.translation)
+                            };
+                            let btn = egui::Button::new(
+                                RichText::new(lbl).small().color(if focused {
+                                    readable_tint_fg(p_k.domain_workshop, p_k.is_dark())
+                                } else {
+                                    p_k.text_secondary
+                                }),
+                            )
+                            .fill(if focused {
+                                p_k.soft_chip_bg(p_k.domain_workshop)
+                            } else {
+                                p_k.bg_surface
+                            })
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                if focused {
+                                    crate::theme::soft_tint(p_k.domain_workshop, 90)
+                                } else {
+                                    p_k.border_subtle
+                                },
+                            ));
+                            if ui.add(btn).clicked() {
+                                if focused {
+                                    state.focus_item_ids.remove(&key);
+                                } else {
+                                    state.focus_item_ids.insert(key);
+                                }
+                            }
+                        }
+                    });
+                });
+        }
     });
+
+    if let Some(i) = rm_idx {
+        proj.knowledge.remove(i);
+        knowledge_mutated = true;
+    } else if let Some(i) = edited_idx {
+        if let (Some(slot), Some(item)) = (s2.haystacks.get_mut(i), proj.knowledge.get(i)) {
+            *slot = knowledge_item_haystack(item);
+        }
+        knowledge_mutated = true;
+    }
+    if knowledge_mutated {
+        state.knowledge_rev = state.knowledge_rev.wrapping_add(1);
+        if edited_idx.is_some() && rm_idx.is_none() {
+            s2.haystacks_rev = state.knowledge_rev;
+        }
+    }
 
     if let Some((ch_idx, issues)) = trigger_quality_reextract {
         if let Some(ch) = proj.chapters.iter().find(|c| c.idx == ch_idx).cloned() {
@@ -1565,7 +2046,7 @@ fn show_draft_stage(
         .as_ref()
         .map(|p| p.kind.label())
         .unwrap_or("教材");
-    let pool_counts = count_pool_kinds(&proj.grounded_pool_json());
+    let pool_counts = direct_pool_counts(&proj.knowledge);
 
     let mut trigger_generate = false;
     let mut use_resume = false;
@@ -1864,49 +2345,65 @@ fn show_draft_stage(
     // Interactive Bubble Pool Popover window
     if state.bubble_popover_open {
         let mut pop_open = state.bubble_popover_open;
-        egui::Window::new(format!("🫧 Grounded 气泡池 ({} 项)", pool_counts.total))
-            .open(&mut pop_open)
-            .default_size([440.0, 280.0])
-            .show(ctx, |ui| {
-                ui.weak(format!(
+        let p_pop = palette(ctx);
+        responsive_window(
+            format!("Grounded 气泡池 ({} 项)", pool_counts.total),
+            ctx,
+            [440.0, 280.0],
+        )
+        .open(&mut pop_open)
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new(format!(
                     "词汇 {} · 表达 {} · 语法 {}（点击气泡加入/移除 AI Orbit 重点聚焦）",
                     pool_counts.vocab, pool_counts.expressions, pool_counts.grammar
-                ));
-                ui.separator();
-                ScrollArea::vertical().show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for item in proj.knowledge.iter().filter(|k| k.selected).take(150) {
-                            let key = if item.id.is_empty() {
-                                item.term.clone()
-                            } else {
-                                item.id.clone()
-                            };
-                            let focused = state.focus_item_ids.contains(&key);
-                            let btn = egui::Button::new(
-                                RichText::new(format!("{} · {}", item.term, item.translation))
-                                    .small()
-                                    .color(if focused {
-                                        Color32::WHITE
-                                    } else {
-                                        ui.visuals().text_color()
-                                    }),
-                            )
-                            .fill(if focused {
-                                BRAND_TEAL
-                            } else {
-                                ui.visuals().widgets.inactive.bg_fill
-                            });
-                            if ui.add(btn).clicked() {
-                                if focused {
-                                    state.focus_item_ids.remove(&key);
+                ))
+                .small()
+                .color(p_pop.text_muted),
+            );
+            ui.separator();
+            ScrollArea::vertical().show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for item in proj.knowledge.iter().filter(|k| k.selected).take(150) {
+                        let key = if item.id.is_empty() {
+                            item.term.clone()
+                        } else {
+                            item.id.clone()
+                        };
+                        let focused = state.focus_item_ids.contains(&key);
+                        let btn = egui::Button::new(
+                            RichText::new(format!("{} · {}", item.term, item.translation))
+                                .small()
+                                .color(if focused {
+                                    readable_tint_fg(p_pop.domain_workshop, p_pop.is_dark())
                                 } else {
-                                    state.focus_item_ids.insert(key);
-                                }
+                                    p_pop.text_secondary
+                                }),
+                        )
+                        .fill(if focused {
+                            p_pop.soft_chip_bg(p_pop.domain_workshop)
+                        } else {
+                            p_pop.bg_surface
+                        })
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            if focused {
+                                crate::theme::soft_tint(p_pop.domain_workshop, 90)
+                            } else {
+                                p_pop.border_subtle
+                            },
+                        ));
+                        if ui.add(btn).clicked() {
+                            if focused {
+                                state.focus_item_ids.remove(&key);
+                            } else {
+                                state.focus_item_ids.insert(key);
                             }
                         }
-                    });
+                    }
                 });
             });
+        });
         state.bubble_popover_open = pop_open;
     }
 
@@ -1940,29 +2437,27 @@ fn show_draft_stage(
 
     // Collapsible raw Draft JSON editor
     if proj.draft_section_json.is_some() {
-        ui.toggle_value(&mut state.raw_json_open, "📝 展开/收起原始草稿 JSON 编辑器");
+        ui.toggle_value(&mut state.raw_json_open, "原始草稿 JSON 编辑器");
         if state.raw_json_open {
-            egui::CollapsingHeader::new("📝 原始草稿 JSON 审阅与手改")
-                .id_salt("ws_raw_draft_json_hdr")
-                .default_open(true)
-                .show(ui, |ui| {
-                    if state.raw_json_buf.is_empty() {
-                        if let Some(ref d) = proj.draft_section_json {
-                            state.raw_json_buf = serde_json::to_string_pretty(d).unwrap_or_default();
-                        }
+            inset_panel(ui, |ui| {
+                if state.raw_json_buf.is_empty() {
+                    if let Some(ref d) = proj.draft_section_json {
+                        state.raw_json_buf = serde_json::to_string_pretty(d).unwrap_or_default();
                     }
-                ui.horizontal(|ui| {
-                    if ui.small_button("🔄 从草稿重载").clicked() {
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if secondary_button(ui, Some(Icon::RefreshCw), "从草稿重载").clicked() {
                         if let Some(ref d) = proj.draft_section_json {
                             state.raw_json_buf =
                                 serde_json::to_string_pretty(d).unwrap_or_default();
                         }
                     }
-                    if ui.small_button("✅ 解析并写回草稿").clicked() {
+                    if primary_button(ui, Some(Icon::Check), "解析并写回草稿").clicked() {
                         match serde_json::from_str::<Value>(&state.raw_json_buf) {
                             Ok(val) => {
                                 proj.set_draft_preserving_previous(val);
                                 let _ = proj.save_to_dir(&state.projects_root);
+                                state.draft_rev = state.draft_rev.wrapping_add(1);
                                 state.status_notice =
                                     Some(("已手改并写回草稿 JSON".to_string(), false));
                             }
@@ -1973,6 +2468,7 @@ fn show_draft_stage(
                         }
                     }
                 });
+                ui.add_space(4.0);
                 ScrollArea::vertical()
                     .id_salt("ws_raw_json_scroll")
                     .max_height(150.0)
@@ -1987,48 +2483,72 @@ fn show_draft_stage(
         }
     }
 
-    ui.separator();
+    ui.add_space(6.0);
 
     // Streaming chat area + Expand button
-    ui.horizontal(|ui| {
-        ui.weak("AI 教研共创对话（支持附带多图/文档、Enter 发送、对话共识自动注入草稿生成）：");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("⛶ 放大交互对话").clicked() {
+    responsive_action_row(
+        ui,
+        420.0,
+        |ui| {
+            ui.label(
+                RichText::new("AI 教研共创对话（支持多图/文档，共识自动注入草稿生成）")
+                    .small()
+                    .color(palette(ui.ctx()).text_muted),
+            );
+        },
+        |ui| {
+            if secondary_button(ui, Some(Icon::Maximize2), "放大对话").clicked() {
                 state.chat_expanded = true;
             }
-        });
-    });
+        },
+    );
 
     let p = crate::theme::palette(ui.ctx());
-    ScrollArea::vertical()
-        .max_height(210.0)
-        .id_salt("workshop_chat_scroll")
-        .show(ui, |ui| {
-            render_chat_messages(ui, &proj.chat_history, &state.streaming_reply, &p);
+    if !state.chat_expanded {
+        let inline_h = flexible_scroll_height(ui, 120.0, 140.0).min(260.0);
+        render_chat_scroll_virtualized(
+            ui,
+            "workshop_chat_scroll",
+            inline_h,
+            &proj.chat_history,
+            &state.streaming_reply,
+            &p,
+            &mut state.chat_heights_inline,
+            &mut state.chat_width_bucket_inline,
+        );
+    } else {
+        inset_panel(ui, |ui| {
+            ui.weak("对话已在放大窗口中打开...");
         });
+    }
 
     let mut trigger_chat_send = false;
 
     // Interactive ChatExpand full modal (with live input + send!)
     if state.chat_expanded {
         let mut exp_open = state.chat_expanded;
-        egui::Window::new("💬 教研共创对话（全屏交互视图）")
+        responsive_window("教研共创对话", ctx, [760.0, 560.0])
             .open(&mut exp_open)
-            .default_size([760.0, 560.0])
             .resizable(true)
             .show(ctx, |ui| {
-                ScrollArea::vertical()
-                    .id_salt("workshop_chat_expanded_scroll")
-                    .max_height(440.0)
-                    .show(ui, |ui| {
-                        render_chat_messages(ui, &proj.chat_history, &state.streaming_reply, &p);
-                    });
+                let msg_h = flexible_scroll_height(ui, 56.0, 120.0);
+                render_chat_scroll_virtualized(
+                    ui,
+                    "workshop_chat_expanded_scroll",
+                    msg_h,
+                    &proj.chat_history,
+                    &state.streaming_reply,
+                    &p,
+                    &mut state.chat_heights_modal,
+                    &mut state.chat_width_bucket_modal,
+                );
                 ui.separator();
                 ui.horizontal(|ui| {
+                    let input_w = clamped_field_width(ui, 660.0, 74.0);
                     let resp = ui.add(
                         TextEdit::singleline(&mut state.chat_input)
                             .hint_text("输入消息并按 Enter 发送...")
-                            .desired_width(ui.available_width() - 72.0),
+                            .desired_width(input_w),
                     );
                     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     if (enter
@@ -2145,9 +2665,10 @@ fn show_draft_stage(
         }
     });
 
-    // Attachment preview modal
+    // Attachment preview modal (borrows &state.attachments[aidx] without cloning multi-MB base64!)
     if let Some(aidx) = state.preview_attachment_idx {
-        if let Some(att) = state.attachments.get(aidx).cloned() {
+        let mut close_att = false;
+        if let Some(att) = state.attachments.get(aidx) {
             let mut open = true;
             egui::Window::new(format!("📎 附件预览：{}", att.name))
                 .open(&mut open)
@@ -2177,8 +2698,13 @@ fn show_draft_stage(
                     }
                 });
             if !open {
-                state.preview_attachment_idx = None;
+                close_att = true;
             }
+        } else {
+            close_att = true;
+        }
+        if close_att {
+            state.preview_attachment_idx = None;
         }
     }
 
@@ -2290,54 +2816,212 @@ fn show_draft_stage(
     action
 }
 
-fn render_chat_messages(
+#[allow(clippy::too_many_arguments)]
+fn render_chat_scroll_virtualized(
     ui: &mut Ui,
+    id_salt: &str,
+    max_height: f32,
     history: &[ChatMessage],
     streaming_reply: &str,
     p: &crate::theme::TurnaPalette,
+    heights: &mut Vec<f32>,
+    width_bucket: &mut i32,
 ) {
-    for m in history {
-        let is_user = m.role == "user";
-        let (fill, stroke, title) = if is_user {
-            (p.accent_subtle, p.accent, "你")
-        } else {
-            (p.bg_elevated, p.border_subtle, "Turna AI")
-        };
-        egui::Frame::new()
-            .fill(fill)
-            .stroke(egui::Stroke::new(1.0_f32, stroke))
-            .corner_radius(egui::CornerRadius::same(8))
-            .inner_margin(egui::Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(title)
-                        .size(11.5)
-                        .strong()
-                        .color(if is_user {
-                            p.accent_text
-                        } else {
-                            p.text_secondary
-                        }),
-                );
-                ui.label(&m.content);
-            });
-        ui.add_space(6.0);
+    let w_bucket = (ui.available_width() / 16.0).round() as i32;
+    if *width_bucket != w_bucket || heights.len() != history.len() {
+        *width_bucket = w_bucket;
+        *heights = vec![68.0; history.len()];
     }
-    if !streaming_reply.is_empty() {
-        egui::Frame::new()
-            .fill(p.bg_elevated)
-            .stroke(egui::Stroke::new(1.0_f32, p.accent))
-            .corner_radius(egui::CornerRadius::same(8))
-            .inner_margin(egui::Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new("Turna AI · 生成中...")
-                        .size(11.5)
-                        .strong()
-                        .color(p.accent_text),
-                );
-                ui.label(streaming_reply);
-            });
+    ScrollArea::vertical()
+        .max_height(max_height)
+        .id_salt(id_salt)
+        .show_viewport(ui, |ui, viewport| {
+            let content_top = ui.cursor().min.y;
+            let spacing_y = ui.spacing().item_spacing.y;
+            let overscan = 180.0_f32;
+            let avail_w = ui.available_width().max(1.0);
+            for (i, m) in history.iter().enumerate() {
+                let est_h = heights.get(i).copied().unwrap_or(68.0);
+                let local_y = ui.cursor().min.y - content_top;
+                if local_y + est_h < viewport.min.y - overscan
+                    || local_y > viewport.max.y + overscan
+                {
+                    ui.allocate_exact_size(
+                        egui::vec2(avail_w, (est_h - spacing_y).max(0.0)),
+                        egui::Sense::hover(),
+                    );
+                    continue;
+                }
+                let is_user = m.role == "user";
+                let (fill, title) = if is_user {
+                    (p.soft_surface(p.accent), "你")
+                } else {
+                    (p.bg_surface, "Turna AI")
+                };
+                let start_y = ui.cursor().min.y;
+                ui.push_id(i, |ui| {
+                    egui::Frame::new()
+                        .fill(fill)
+                        .stroke(egui::Stroke::new(1.0_f32, p.border_subtle))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(title)
+                                    .size(11.5)
+                                    .strong()
+                                    .color(if is_user {
+                                        p.accent_text
+                                    } else {
+                                        p.text_secondary
+                                    }),
+                            );
+                            ui.label(&m.content);
+                        });
+                    ui.add_space(6.0);
+                });
+                let measured_h = (ui.cursor().min.y - start_y).max(32.0);
+                if let Some(slot) = heights.get_mut(i) {
+                    *slot = measured_h;
+                }
+            }
+            if !streaming_reply.is_empty() {
+                egui::Frame::new()
+                    .fill(p.soft_surface(p.domain_workshop))
+                    .stroke(egui::Stroke::new(1.0_f32, p.border_subtle))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Turna AI · 生成中...")
+                                .size(11.5)
+                                .strong()
+                                .color(p.accent_text),
+                        );
+                        ui.label(streaming_reply);
+                    });
+            }
+        });
+}
+
+impl WorkshopState {
+    fn ensure_stage4_draft_cache(&mut self) {
+        let Some(proj) = self.active_project.as_ref() else {
+            return;
+        };
+        let has_draft = proj.draft_section_json.is_some();
+        let s4 = &mut self.stage4_cache;
+        let hit = s4.draft_valid
+            && s4.project_id == proj.id
+            && s4.draft_rev == self.draft_rev
+            && s4.knowledge_rev == self.knowledge_rev
+            && s4.has_draft == has_draft;
+        if hit {
+            return;
+        }
+        s4.project_id.clear();
+        s4.project_id.push_str(&proj.id);
+        s4.draft_rev = self.draft_rev;
+        s4.knowledge_rev = self.knowledge_rev;
+        s4.has_draft = has_draft;
+        s4.spiral = None;
+        s4.merge_analysis = None;
+        s4.hygiene = None;
+        s4.hygiene_line.clear();
+        s4.quality = None;
+        s4.coverage = None;
+        s4.lesson_item_counts.clear();
+
+        if let Some(ref draft_val) = proj.draft_section_json {
+            match parse_section_draft(draft_val) {
+                Ok(sec) => {
+                    let hygiene = probe_section_hygiene(&sec);
+                    s4.hygiene_line = format_hygiene_line(&hygiene);
+                    s4.hygiene = Some(hygiene);
+                    s4.quality = Some(score_section_quality(&sec));
+                    let pool_json = proj.grounded_pool_json();
+                    s4.coverage = Some(compute_draft_coverage(&sec, &pool_json));
+                    s4.lesson_item_counts = sec
+                        .units
+                        .iter()
+                        .map(|u| u.lessons.iter().map(|l| l.item_count()).collect())
+                        .collect();
+                    s4.parsed_section = Some(Ok(sec));
+                }
+                Err(e) => {
+                    s4.parsed_section = Some(Err(e.to_string()));
+                }
+            }
+        } else {
+            s4.parsed_section = None;
+        }
+        s4.draft_valid = true;
+    }
+
+    fn ensure_stage4_merge_analysis(&mut self, store: &CourseStore) {
+        if !store.is_loaded() || self.import_target_mode != ImportTargetMode::Section {
+            return;
+        }
+        let store_rev = store.revision();
+        let strat = self.import_strategy;
+        let mode = self.import_target_mode;
+        let s4 = &mut self.stage4_cache;
+        let hit = matches!(
+            &s4.merge_analysis,
+            Some(m) if m.store_rev == store_rev && m.strategy == strat && m.target_mode == mode
+        );
+        if hit {
+            return;
+        }
+        let Some(Ok(ref sec)) = s4.parsed_section else {
+            return;
+        };
+        let preview = preview_section_merge(&store.bundle, sec, strat);
+        let merge_errs = validate_section_for_merge(&store.bundle, sec, false);
+        let detailed_plan = build_section_merge_plan(&store.bundle, sec, strat);
+        s4.merge_analysis = Some(CachedMergeAnalysis {
+            store_rev,
+            strategy: strat,
+            target_mode: mode,
+            preview,
+            merge_errs,
+            detailed_plan,
+        });
+    }
+
+    fn ensure_stage4_bulk_preview(&mut self, store: &CourseStore) {
+        let Some(proj) = self.active_project.as_ref() else {
+            return;
+        };
+        let store_rev = store.revision();
+        let strat = self.import_strategy;
+        let hit = matches!(
+            &self.stage4_cache.bulk_preview,
+            Some(b)
+                if b.project_id == proj.id
+                    && b.chapters_rev == self.chapters_rev
+                    && b.knowledge_rev == self.knowledge_rev
+                    && b.store_rev == store_rev
+                    && b.strategy == strat
+                    && b.level == self.level
+                    && b.template == self.template
+        );
+        if hit {
+            return;
+        }
+        let sections = convert_chapters_to_sections(proj, &self.level, &self.template);
+        let plan = plan_bulk_import(&store.bundle, &sections, strat);
+        self.stage4_cache.bulk_preview = Some(CachedBulkPreview {
+            project_id: proj.id.clone(),
+            chapters_rev: self.chapters_rev,
+            knowledge_rev: self.knowledge_rev,
+            store_rev,
+            strategy: strat,
+            level: self.level.clone(),
+            template: self.template.clone(),
+            sections,
+            plan,
+        });
     }
 }
 
@@ -2361,6 +3045,7 @@ fn show_import_stage(
                         proj.set_draft_preserving_previous(v);
                         let _ = proj.save_to_dir(&state.projects_root);
                     }
+                    state.bump_draft_rev();
                     state.status_notice = Some((notice, false));
                 }
             }
@@ -2371,28 +3056,33 @@ fn show_import_stage(
         DiffDialogOutcome::None => {}
     }
 
-    let Some(proj) = &state.active_project else {
+    let Some(proj_meta) = state.active_project.as_ref().map(|p| {
+        (
+            !p.chapters.is_empty(),
+            p.draft_section_json.is_some(),
+            p.previous_draft_json.is_some(),
+            p.target_lang.clone(),
+            p.source_lang.clone(),
+        )
+    }) else {
         return WorkshopAction::None;
     };
+    let (has_chapters, has_draft, has_prev_draft, target_lang, source_lang) = proj_meta;
     let mut action = WorkshopAction::None;
 
-    // Allow bulk chapter import directly even when no single AI draft exists
-    let has_chapters = !proj.chapters.is_empty();
-    let proj_snapshot = proj.clone();
-    let Some(draft_val) = proj.draft_section_json.clone() else {
+    // Allow bulk chapter import directly even when no single AI draft exists (ZERO proj.clone()!)
+    if !has_draft {
         ui.weak("尚未生成 AI 章节草稿，请先在「③ 草稿」阶段生成章节 JSON。");
         if has_chapters && store.is_loaded() {
             ui.add_space(6.0);
-            if let Some(act) = render_bulk_import_controls(ui, store, state, &proj_snapshot) {
+            if let Some(act) = render_bulk_import_controls(ui, store, state) {
                 action = act;
             }
         }
         return action;
-    };
-    let pool_json = proj.grounded_pool_json();
-    let target_lang = proj.target_lang.clone();
-    let source_lang = proj.source_lang.clone();
-    let has_prev_draft = proj.previous_draft_json.is_some();
+    }
+
+    state.ensure_stage4_draft_cache();
 
     let mut trigger_regen_unit: Option<(Section, String)> = None;
     let mut trigger_regen_lesson: Option<(Section, String, String)> = None;
@@ -2400,17 +3090,24 @@ fn show_import_stage(
     let mut trigger_ai_fix_quality: Option<(Section, String)> = None;
     let mut trigger_clean_stubs: Option<Section> = None;
     let mut do_restore_prev = false;
+    let mut new_diff_modal: Option<String> = None;
 
-    // Stage 4 action toolbar
-    if let Ok(sec) = parse_section_draft(&draft_val) {
-        let hygiene = probe_section_hygiene(&sec);
+    // Stage 4 action toolbar (reads cached parsed_section, hygiene, quality — ZERO per-frame parse/probe/score!)
+    if let Some(Ok(ref sec)) = state.stage4_cache.parsed_section {
+        let busy = state.busy;
+        let stub_cnt = state
+            .stage4_cache
+            .hygiene
+            .as_ref()
+            .map(|h| h.placeholder_count + h.needs_review_count)
+            .unwrap_or(0);
         ui.horizontal_wrapped(|ui| {
             if ui.small_button("🌐 网页预览草稿").clicked() {
                 if store.bundle.sections.iter().any(|s| s.id == sec.id) {
                     action = WorkshopAction::OpenWebPreview(sec.id.clone());
                 } else {
                     let html = turna_media::render_section_preview_html_with_vocab(
-                        &sec,
+                        sec,
                         &target_lang,
                         &store.bundle.vocab,
                         false,
@@ -2428,41 +3125,50 @@ fn show_import_stage(
             }
             if ui.small_button("🔍 对比同 ID 现有章节").clicked() {
                 if let Some(existing) = store.bundle.sections.iter().find(|s| s.id == sec.id) {
-                    let rep = diff_sections(existing, &sec);
+                    let rep = diff_sections(existing, sec);
                     let lines: Vec<String> = rep
                         .entries
                         .iter()
                         .take(60)
                         .map(|e| format!("[{:?}] {} ({}) — {}", e.kind, e.label, e.id, e.detail))
                         .collect();
-                    state.draft_diff_modal = Some(if lines.is_empty() {
+                    new_diff_modal = Some(if lines.is_empty() {
                         "与现有章节完全一致，无差异。".to_string()
                     } else {
                         lines.join("\n")
                     });
                 } else {
-                    state.draft_diff_modal = Some(format!(
+                    new_diff_modal = Some(format!(
                         "当前课程中尚无同 ID 章节 `{}`，将作为全新章节导入。",
                         sec.id
                     ));
                 }
             }
             if ui
-                .add_enabled(!state.busy, egui::Button::new("🔧 AI 修正校验错误"))
+                .add_enabled(!busy, egui::Button::new("🔧 AI 修正校验错误"))
                 .clicked()
             {
                 trigger_ai_fix_val = Some(sec.clone());
             }
             if ui
-                .add_enabled(!state.busy, egui::Button::new("✨ AI 质量精修"))
+                .add_enabled(!busy, egui::Button::new("✨ AI 质量精修"))
                 .clicked()
             {
-                let q = score_section_quality(&sec);
-                let hints: Vec<String> = q
-                    .dimensions
-                    .iter()
-                    .filter_map(|d| d.fix_hint.as_ref().map(|h| format!("[{}] {}", d.label, h)))
-                    .collect();
+                let hints: Vec<String> = state
+                    .stage4_cache
+                    .quality
+                    .as_ref()
+                    .map(|q| {
+                        q.dimensions
+                            .iter()
+                            .filter_map(|d| {
+                                d.fix_hint
+                                    .as_ref()
+                                    .map(|h| format!("[{}] {}", d.label, h))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 trigger_ai_fix_quality = Some((
                     sec.clone(),
                     if hints.is_empty() {
@@ -2472,11 +3178,10 @@ fn show_import_stage(
                     },
                 ));
             }
-            let stub_cnt = hygiene.placeholder_count + hygiene.needs_review_count;
             if stub_cnt > 0
                 && ui
                     .add_enabled(
-                        !state.busy,
+                        !busy,
                         egui::Button::new(format!("🧹 清待补 ({stub_cnt})")),
                     )
                     .clicked()
@@ -2492,7 +3197,7 @@ fn show_import_stage(
                 }
             }
         });
-        ui.weak(format!("资源卫生探针：{}", format_hygiene_line(&hygiene)));
+        ui.weak(format!("资源卫生探针：{}", state.stage4_cache.hygiene_line));
         if let Some(ref sum) = state.last_summary {
             ui.weak(format!(
                 "流水线统计：{} 单元 / {} 课（空 {}）/ {} 题 · 校验错误 {} · 耗时 {:.1}s",
@@ -2505,447 +3210,521 @@ fn show_import_stage(
             ));
         }
     }
+    if let Some(diff_txt) = new_diff_modal {
+        state.draft_diff_modal = Some(diff_txt);
+    }
 
-    if let Some(ref diff_txt) = state.draft_diff_modal.clone() {
+    let mut close_diff_modal = false;
+    if let Some(ref diff_txt) = state.draft_diff_modal {
         let mut open = true;
-        egui::Window::new("🔍 草稿结构 Diff 对比")
+        responsive_window("草稿结构 Diff 对比", ctx, [600.0, 380.0])
             .open(&mut open)
-            .default_size([600.0, 380.0])
             .show(ctx, |ui| {
                 ScrollArea::vertical().show(ui, |ui| {
-                    ui.monospace(diff_txt);
+                    ui.monospace(diff_txt.as_str());
                 });
             });
         if !open {
-            state.draft_diff_modal = None;
+            close_diff_modal = true;
         }
     }
+    if close_diff_modal {
+        state.draft_diff_modal = None;
+    }
 
-    ui.separator();
+    ui.add_space(4.0);
 
-    ui.columns(2, |cols| {
-        // Left: draft outline + Grounded Coverage + 6-dim quality drilldown + local regen
-        cols[0].label(RichText::new("📋 质量钻取、覆盖率与局部重生").strong().color(BRAND_TEAL));
-        if !state.last_explanation.is_empty() {
-            cols[0].label(&state.last_explanation);
-            cols[0].separator();
-        }
-        match parse_section_draft(&draft_val) {
-            Ok(sec) => {
-                let q = score_section_quality(&sec);
-                let cov = compute_draft_coverage(&sec, &pool_json);
-                cols[0].colored_label(
-                    if q.mean >= 0.7 {
-                        SUCCESS_GREEN
-                    } else {
-                        WARN_AMBER
-                    },
-                    format!(
-                        "6 维均分：{:.0}% · {} 课（空 {}）· {} 种题型",
-                        q.mean * 100.0,
-                        q.lesson_count,
-                        q.empty_lessons,
-                        q.unique_interaction_types
-                    ),
-                );
-                if cov.pool_total > 0 {
-                    cols[0].label(format!(
-                        "Grounded 覆盖率：{}/{} ({:.0}%) · 精准度 {:.0}% · 池外新词 {}",
-                        cov.covered_count,
-                        cov.pool_total,
-                        cov.coverage_ratio * 100.0,
-                        cov.draft_precision * 100.0,
-                        cov.new_tagged
-                    ));
-                    if !cov.missing_terms.is_empty() {
-                        cols[0].weak(format!(
-                            "未覆盖词条：{}",
-                            cov.missing_terms
-                                .iter()
-                                .take(8)
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .join("、")
-                        ));
+    enum Stage4ImportClick {
+        IntoExistingUnit,
+        IntoExistingSection,
+        SectionMerge,
+    }
+    let mut import_click: Option<Stage4ImportClick> = None;
+
+    let p_imp = palette(ui.ctx());
+    responsive_two_col(ui, 680.0, |ui, col| {
+        if col == 0 {
+            // Left: draft outline + Grounded Coverage + 6-dim quality drilldown (spiral lazy!) + local regen
+            ui.label(RichText::new("质量钻取、覆盖率与局部重生").strong().color(p_imp.text));
+            if !state.last_explanation.is_empty() {
+                ui.label(&state.last_explanation);
+                ui.separator();
+            }
+            let busy = state.busy;
+            let regen_instruction = &mut state.regen_instruction;
+            let s4 = &mut state.stage4_cache;
+            match s4.parsed_section.as_ref() {
+                Some(Ok(sec)) => {
+                    if let Some(ref q) = s4.quality {
+                        ui.colored_label(
+                            if q.mean >= 0.7 {
+                                p_imp.success
+                            } else {
+                                p_imp.warn
+                            },
+                            format!(
+                                "6 维均分：{:.0}% · {} 课（空 {}）· {} 种题型",
+                                q.mean * 100.0,
+                                q.lesson_count,
+                                q.empty_lessons,
+                                q.unique_interaction_types
+                            ),
+                        );
                     }
-                }
-
-                // 6-dimension drilldown + unit spiral report
-                let spiral = evaluate_unit_spiral(&sec);
-                egui::CollapsingHeader::new("6 维明细与教学法提示")
-                    .id_salt("stage4_6dim_drill")
-                    .show(&mut cols[0], |ui| {
-                        for d in &q.dimensions {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.strong(format!("{}: {:.0}%", d.label, d.score * 100.0));
-                                if let Some(ref h) = d.fix_hint {
-                                    ui.colored_label(WARN_AMBER, h);
-                                }
-                            });
-                        }
-                        if !spiral.unsurfaced.is_empty() {
-                            let prev: Vec<String> = spiral
-                                .unsurfaced
-                                .iter()
-                                .take(6)
-                                .map(|w| w.term.clone())
-                                .collect();
-                            ui.colored_label(
-                                WARN_AMBER,
-                                format!(
-                                    "螺旋复现缺口 ({} 词未复现)：{}",
-                                    spiral.unsurfaced.len(),
-                                    prev.join("、")
-                                ),
-                            );
-                        }
-                        for iss in q.issues.iter().take(10) {
-                            ui.weak(format!("• [{}] {}", iss.lesson_id, iss.message));
-                        }
-                    });
-
-                cols[0].horizontal(|ui| {
-                    ui.weak("局部重生指令:");
-                    ui.add(TextEdit::singleline(&mut state.regen_instruction).desired_width(220.0));
-                });
-                cols[0].separator();
-                ScrollArea::vertical()
-                    .max_height(220.0)
-                    .id_salt("draft_outline_scroll")
-                    .show(&mut cols[0], |ui| {
-                        ui.strong(format!("📂 {} ({})", sec.name, sec.id));
-                        for u in &sec.units {
-                            ui.horizontal(|ui| {
-                                ui.label(format!("  📁 {} ({} 课)", u.name, u.lessons.len()));
-                                if ui
-                                    .add_enabled(!state.busy, egui::Button::new("🔄 重生单元").small())
-                                    .clicked()
-                                {
-                                    trigger_regen_unit = Some((sec.clone(), u.id.clone()));
-                                }
-                            });
-                            for l in &u.lessons {
-                                ui.horizontal(|ui| {
-                                    ui.weak(format!(
-                                        "      📄 {} [{}] ({} 题)",
-                                        l.name,
-                                        l.template_type().label(),
-                                        l.item_count()
-                                    ));
-                                    if ui
-                                        .add_enabled(!state.busy, egui::Button::new("🔄 重生").small())
-                                        .clicked()
-                                    {
-                                        trigger_regen_lesson =
-                                            Some((sec.clone(), u.id.clone(), l.id.clone()));
-                                    }
-                                });
+                    if let Some(ref cov) = s4.coverage {
+                        if cov.pool_total > 0 {
+                            ui.label(format!(
+                                "Grounded 覆盖率：{}/{} ({:.0}%) · 精准度 {:.0}% · 池外新词 {}",
+                                cov.covered_count,
+                                cov.pool_total,
+                                cov.coverage_ratio * 100.0,
+                                cov.draft_precision * 100.0,
+                                cov.new_tagged
+                            ));
+                            if !cov.missing_terms.is_empty() {
+                                ui.weak(format!(
+                                    "未覆盖词条：{}",
+                                    cov.missing_terms
+                                        .iter()
+                                        .take(8)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .join("、")
+                                ));
                             }
                         }
-                    });
-            }
-            Err(e) => {
-                cols[0].colored_label(DANGER_RED, format!("草稿 JSON 结构异常：{e}"));
-            }
-        }
+                    }
 
-        // Right: Mutually-exclusive 3-way ImportTargetMode + validate_section_for_merge + bulk import
-        cols[1].label(RichText::new("🔀 幂等合并目标与导入").strong().color(BRAND_TEAL));
-        cols[1].horizontal_wrapped(|ui| {
-            ui.radio_value(
-                &mut state.import_target_mode,
-                ImportTargetMode::Section,
-                "新建 / 合并章节",
-            );
-            ui.radio_value(
-                &mut state.import_target_mode,
-                ImportTargetMode::IntoExistingSection,
-                "单元并入指定章节",
-            );
-            ui.radio_value(
-                &mut state.import_target_mode,
-                ImportTargetMode::IntoExistingUnit,
-                "课时并入指定单元",
-            );
-        });
-
-        if state.import_target_mode != ImportTargetMode::Section && store.is_loaded() {
-            if state.target_section_id.is_empty()
-                || !store
-                    .bundle
-                    .sections
-                    .iter()
-                    .any(|s| s.id == state.target_section_id)
-            {
-                state.target_section_id = store
-                    .bundle
-                    .sections
-                    .first()
-                    .map(|s| s.id.clone())
-                    .unwrap_or_default();
-            }
-            cols[1].horizontal(|ui| {
-                ui.label("目标 Section:");
-                ComboBox::from_id_salt("ws_target_sec")
-                    .selected_text(&state.target_section_id)
-                    .show_ui(ui, |ui| {
-                        for s in &store.bundle.sections {
-                            ui.selectable_value(&mut state.target_section_id, s.id.clone(), &s.name);
-                        }
-                    });
-            });
-            if state.import_target_mode == ImportTargetMode::IntoExistingUnit {
-                let units_for_sec: Vec<(String, String)> = store
-                    .bundle
-                    .sections
-                    .iter()
-                    .find(|s| s.id == state.target_section_id)
-                    .map(|s| {
-                        s.units
-                            .iter()
-                            .map(|u| (u.id.clone(), u.name.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if !units_for_sec.iter().any(|(id, _)| id == &state.target_unit_id) {
-                    state.target_unit_id = units_for_sec
-                        .first()
-                        .map(|(id, _)| id.clone())
-                        .unwrap_or_default();
-                }
-                cols[1].horizontal(|ui| {
-                    ui.label("目标 Unit:");
-                    ComboBox::from_id_salt("ws_target_unit")
-                        .selected_text(&state.target_unit_id)
-                        .show_ui(ui, |ui| {
-                            for (uid, uname) in &units_for_sec {
-                                ui.selectable_value(&mut state.target_unit_id, uid.clone(), uname);
+                    // 6-dimension drilldown + LAZY unit spiral report (computed ONLY when expanded!)
+                    let quality_ref = s4.quality.as_ref();
+                    let spiral_slot = &mut s4.spiral;
+                    egui::CollapsingHeader::new("6 维明细与教学法提示")
+                        .id_salt("stage4_6dim_drill")
+                        .show(ui, |ui| {
+                            if let Some(q) = quality_ref {
+                                for d in &q.dimensions {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.strong(format!("{}: {:.0}%", d.label, d.score * 100.0));
+                                        if let Some(ref h) = d.fix_hint {
+                                            ui.colored_label(p_imp.warn, h);
+                                        }
+                                    });
+                                }
+                            }
+                            let spiral = spiral_slot.get_or_insert_with(|| evaluate_unit_spiral(sec));
+                            if !spiral.unsurfaced.is_empty() {
+                                let prev: Vec<&str> = spiral
+                                    .unsurfaced
+                                    .iter()
+                                    .take(6)
+                                    .map(|w| w.term.as_str())
+                                    .collect();
+                                ui.colored_label(
+                                    p_imp.warn,
+                                    format!(
+                                        "螺旋复现缺口 ({} 词未复现)：{}",
+                                        spiral.unsurfaced.len(),
+                                        prev.join("、")
+                                    ),
+                                );
+                            }
+                            if let Some(q) = quality_ref {
+                                for iss in q.issues.iter().take(10) {
+                                    ui.weak(format!("• [{}] {}", iss.lesson_id, iss.message));
+                                }
                             }
                         });
-                });
-            }
-            cols[1].horizontal(|ui| {
-                ui.label("同 ID 策略:");
-                ui.selectable_value(
-                    &mut state.import_strategy,
-                    ImportStrategy::MergeSkipExisting,
-                    "跳过已有",
-                );
-                ui.selectable_value(
-                    &mut state.import_strategy,
-                    ImportStrategy::MergeOverwriteExisting,
-                    "覆盖已有",
-                );
-            });
-        } else {
-            cols[1].radio_value(
-                &mut state.import_strategy,
-                ImportStrategy::AppendAsNew,
-                "作为新 Section 追加（冲突 ID 自动改写）",
-            );
-            cols[1].radio_value(
-                &mut state.import_strategy,
-                ImportStrategy::SkipExisting,
-                "跳过已存在 Section（若同 ID 已存在则忽略）",
-            );
-            cols[1].radio_value(
-                &mut state.import_strategy,
-                ImportStrategy::MergeSkipExisting,
-                "并入同 ID Section（跳过已有 Unit/Lesson）",
-            );
-            cols[1].radio_value(
-                &mut state.import_strategy,
-                ImportStrategy::MergeOverwriteExisting,
-                "并入同 ID Section（覆盖同 ID Unit/Lesson）",
-            );
-            cols[1].radio_value(
-                &mut state.import_strategy,
-                ImportStrategy::ForceReplace,
-                "整节强制替换（覆盖同 ID Section）",
-            );
-        }
-        cols[1].separator();
 
-        if !store.is_loaded() {
-            cols[1].colored_label(WARN_AMBER, "请先在主窗口打开或新建一个课程目录，再执行导入。");
-        } else if let Ok(mut sec) = parse_section_draft(&draft_val) {
-            let overwrite = state.import_strategy == ImportStrategy::MergeOverwriteExisting;
-            match state.import_target_mode {
-                ImportTargetMode::IntoExistingUnit => {
-                    let lesson_cnt: usize = sec.units.iter().map(|u| u.lessons.len()).sum();
-                    cols[1].label(format!(
-                        "将提取草稿中的 {lesson_cnt} 节课时并追加至 `{}` / `{}`，并自动合并内嵌词汇/表达/语法。",
-                        state.target_section_id, state.target_unit_id
-                    ));
-                    cols[1].add_space(6.0);
-                    if cols[1]
-                        .add_enabled(
-                            !state.target_section_id.is_empty() && !state.target_unit_id.is_empty(),
-                            egui::Button::new("✅ 导入课时至目标 Unit (支持 Ctrl+Z 撤销)"),
-                        )
-                        .clicked()
-                    {
-                        let (v_add, e_add, g_add) =
-                            merge_section_resources_into_bundle(&mut store.bundle, &mut sec);
-                        let (added, replaced) = apply_lessons_into_unit(
-                            store,
-                            &state.target_section_id,
-                            &state.target_unit_id,
-                            sec,
-                            overwrite,
-                        );
-                        let node = SelectedNode::Unit {
-                            section_id: state.target_section_id.clone(),
-                            unit_id: state.target_unit_id.clone(),
-                        };
-                        state.last_imported_node = Some(node.clone());
-                        state.status_notice = Some((
-                            format!(
-                                "已导入 +{added}/覆{replaced} 节课时到 `{}`，并合入资源（词+{v_add} 表达+{e_add} 语法+{g_add}）",
-                                state.target_unit_id
-                            ),
-                            false,
-                        ));
-                        action = WorkshopAction::JumpToEditor(node);
-                    }
-                }
-                ImportTargetMode::IntoExistingSection => {
-                    let unit_cnt = sec.units.len();
-                    cols[1].label(format!(
-                        "将提取草稿中的 {unit_cnt} 个单元并入现有章节 `{}`，并自动合并内嵌词汇/表达/语法。",
-                        state.target_section_id
-                    ));
-                    cols[1].add_space(6.0);
-                    if cols[1]
-                        .add_enabled(
-                            !state.target_section_id.is_empty(),
-                            egui::Button::new("✅ 导入单元至目标 Section (支持 Ctrl+Z 撤销)"),
-                        )
-                        .clicked()
-                    {
-                        let (v_add, e_add, g_add) =
-                            merge_section_resources_into_bundle(&mut store.bundle, &mut sec);
-                        let (added_units, replaced_units) = apply_units_into_section(
-                            store,
-                            &state.target_section_id,
-                            sec,
-                            overwrite,
-                        );
-                        let node = SelectedNode::Section(state.target_section_id.clone());
-                        state.last_imported_node = Some(node.clone());
-                        state.status_notice = Some((
-                            format!(
-                                "已将单元并入 `{}`（Units +{added_units}/覆{replaced_units}，资源 词+{v_add}/表+{e_add}/语+{g_add}）",
-                                state.target_section_id,
-                            ),
-                            false,
-                        ));
-                        action = WorkshopAction::JumpToEditor(node);
-                    }
-                }
-                ImportTargetMode::Section => {
-                    let preview =
-                        preview_section_merge(&store.bundle, &sec, state.import_strategy);
-                    let merge_errs = validate_section_for_merge(&store.bundle, &sec, false);
-                    cols[1].label(format!(
-                        "合并预估：{} | Units +{} / 覆 {} / 跳 {} | Lessons +{} / 覆 {} / 跳 {}",
-                        if preview.will_create_section {
-                            "新建 Section"
-                        } else {
-                            "并入已有 Section"
-                        },
-                        preview.units_added,
-                        preview.units_replaced,
-                        preview.units_skipped,
-                        preview.lessons_added,
-                        preview.lessons_replaced,
-                        preview.lessons_skipped
-                    ));
-                    let detailed_plan =
-                        build_section_merge_plan(&store.bundle, &sec, state.import_strategy);
-                    if detailed_plan.target_section_id.is_some()
-                        && (!detailed_plan.unit_plans.is_empty())
-                    {
-                        egui::CollapsingHeader::new(format!(
-                            "🔍 单元 / 课时冲突明细（词+{} 表达+{} 语法+{}）",
-                            detailed_plan.words_to_add,
-                            detailed_plan.expressions_to_add,
-                            detailed_plan.grammar_to_add
-                        ))
-                        .id_salt("workshop_unit_lesson_conflict_plan")
-                        .show(&mut cols[1], |ui| {
-                            let badge = |act: MergeItemAction| -> (&'static str, Color32) {
-                                match act {
-                                    MergeItemAction::Add => ("新增", SUCCESS_GREEN),
-                                    MergeItemAction::Replace => ("覆盖", WARN_AMBER),
-                                    MergeItemAction::Skip => ("跳过", Color32::GRAY),
-                                }
-                            };
-                            for up in &detailed_plan.unit_plans {
-                                let (ulbl, ucol) = badge(up.action);
-                                ui.horizontal(|ui| {
-                                    ui.colored_label(ucol, format!("[{ulbl}]"));
-                                    ui.strong(format!("{} ({})", up.unit_name, up.unit_id));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak("局部重生指令:");
+                        let rw = clamped_field_width(ui, 220.0, 20.0);
+                        ui.add(TextEdit::singleline(regen_instruction).desired_width(rw));
+                    });
+                    ui.separator();
+                    ScrollArea::vertical()
+                        .max_height(220.0)
+                        .id_salt("draft_outline_scroll")
+                        .show(ui, |ui| {
+                            ui.strong(format!("{} ({})", sec.name, sec.id));
+                            for (u_i, u) in sec.units.iter().enumerate() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(format!("  {} ({} 课)", u.name, u.lessons.len()));
+                                    if ui
+                                        .add_enabled(!busy, egui::Button::new("重生单元").small())
+                                        .clicked()
+                                    {
+                                        trigger_regen_unit = Some((sec.clone(), u.id.clone()));
+                                    }
                                 });
-                                for lp in &up.lesson_plans {
-                                    let (llbl, lcol) = badge(lp.action);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(16.0);
-                                        ui.colored_label(lcol, format!("[{llbl}]"));
-                                        ui.weak(format!("{} ({})", lp.lesson_name, lp.lesson_id));
+                                for (l_i, l) in u.lessons.iter().enumerate() {
+                                    let ic = s4
+                                        .lesson_item_counts
+                                        .get(u_i)
+                                        .and_then(|v| v.get(l_i))
+                                        .copied()
+                                        .unwrap_or(0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.weak(format!(
+                                            "      {} [{}] ({} 题)",
+                                            l.name,
+                                            l.template_type().label(),
+                                            ic
+                                        ));
+                                        if ui
+                                            .add_enabled(!busy, egui::Button::new("重生").small())
+                                            .clicked()
+                                        {
+                                            trigger_regen_lesson =
+                                                Some((sec.clone(), u.id.clone(), l.id.clone()));
+                                        }
                                     });
                                 }
                             }
                         });
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(p_imp.danger, format!("草稿 JSON 结构异常：{e}"));
+                }
+                None => {}
+            }
+        } else {
+            // Right: Mutually-exclusive 3-way ImportTargetMode + cached merge preview/validation/plan + lazy bulk import
+            ui.label(RichText::new("幂等合并目标与导入").strong().color(p_imp.text));
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(
+                    &mut state.import_target_mode,
+                    ImportTargetMode::Section,
+                    "新建 / 合并章节",
+                );
+                ui.radio_value(
+                    &mut state.import_target_mode,
+                    ImportTargetMode::IntoExistingSection,
+                    "单元并入指定章节",
+                );
+                ui.radio_value(
+                    &mut state.import_target_mode,
+                    ImportTargetMode::IntoExistingUnit,
+                    "课时并入指定单元",
+                );
+            });
+
+            if state.import_target_mode != ImportTargetMode::Section && store.is_loaded() {
+                if state.target_section_id.is_empty()
+                    || !store
+                        .bundle
+                        .sections
+                        .iter()
+                        .any(|s| s.id == state.target_section_id)
+                {
+                    state.target_section_id = store
+                        .bundle
+                        .sections
+                        .first()
+                        .map(|s| s.id.clone())
+                        .unwrap_or_default();
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("目标 Section:");
+                    ComboBox::from_id_salt("ws_target_sec")
+                        .selected_text(&state.target_section_id)
+                        .show_ui(ui, |ui| {
+                            for s in &store.bundle.sections {
+                                ui.selectable_value(&mut state.target_section_id, s.id.clone(), &s.name);
+                            }
+                        });
+                });
+                if state.import_target_mode == ImportTargetMode::IntoExistingUnit {
+                    let units_for_sec: Vec<(String, String)> = store
+                        .bundle
+                        .sections
+                        .iter()
+                        .find(|s| s.id == state.target_section_id)
+                        .map(|s| {
+                            s.units
+                                .iter()
+                                .map(|u| (u.id.clone(), u.name.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !units_for_sec.iter().any(|(id, _)| id == &state.target_unit_id) {
+                        state.target_unit_id = units_for_sec
+                            .first()
+                            .map(|(id, _)| id.clone())
+                            .unwrap_or_default();
                     }
-                    if !merge_errs.is_empty() {
-                        cols[1].colored_label(
-                            WARN_AMBER,
-                            format!(
-                                "⚠ 合并前校验发现 {} 项问题（如：{}）",
-                                merge_errs.len(),
-                                merge_errs[0]
-                            ),
-                        );
-                    }
-                    cols[1].add_space(6.0);
-                    if cols[1]
-                        .button("✅ 确认导入到当前课程并合并内嵌资源 (支持 Ctrl+Z 撤销)")
-                        .clicked()
-                    {
-                        let (v_add, e_add, g_add) =
-                            merge_section_resources_into_bundle(&mut store.bundle, &mut sec);
-                        let (sid, _) = apply_section_merge(store, sec, state.import_strategy);
-                        let node = SelectedNode::Section(sid.clone());
-                        state.last_imported_node = Some(node.clone());
-                        state.status_notice = Some((
-                            format!(
-                                "已导入章节 `{sid}` 并合入资源（词+{v_add} 表达+{e_add} 语法+{g_add}），可点击「🎓 去教师模式试做」或 Ctrl+S 保存。"
-                            ),
-                            false,
-                        ));
-                        action = WorkshopAction::JumpToEditor(node);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("目标 Unit:");
+                        ComboBox::from_id_salt("ws_target_unit")
+                            .selected_text(&state.target_unit_id)
+                            .show_ui(ui, |ui| {
+                                for (uid, uname) in &units_for_sec {
+                                    ui.selectable_value(&mut state.target_unit_id, uid.clone(), uname);
+                                }
+                            });
+                    });
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("同 ID 策略:");
+                    ui.selectable_value(
+                        &mut state.import_strategy,
+                        ImportStrategy::MergeSkipExisting,
+                        "跳过已有",
+                    );
+                    ui.selectable_value(
+                        &mut state.import_strategy,
+                        ImportStrategy::MergeOverwriteExisting,
+                        "覆盖已有",
+                    );
+                });
+            } else {
+                ui.radio_value(
+                    &mut state.import_strategy,
+                    ImportStrategy::AppendAsNew,
+                    "作为新 Section 追加（冲突 ID 自动改写）",
+                );
+                ui.radio_value(
+                    &mut state.import_strategy,
+                    ImportStrategy::SkipExisting,
+                    "跳过已存在 Section（若同 ID 已存在则忽略）",
+                );
+                ui.radio_value(
+                    &mut state.import_strategy,
+                    ImportStrategy::MergeSkipExisting,
+                    "并入同 ID Section（跳过已有 Unit/Lesson）",
+                );
+                ui.radio_value(
+                    &mut state.import_strategy,
+                    ImportStrategy::MergeOverwriteExisting,
+                    "并入同 ID Section（覆盖同 ID Unit/Lesson）",
+                );
+                ui.radio_value(
+                    &mut state.import_strategy,
+                    ImportStrategy::ForceReplace,
+                    "整节强制替换（覆盖同 ID Section）",
+                );
+            }
+            ui.separator();
+
+            if !store.is_loaded() {
+                ui.colored_label(p_imp.warn, "请先在主窗口打开或新建一个课程目录，再执行导入。");
+            } else {
+                state.ensure_stage4_merge_analysis(store);
+                let has_parsed_ok = matches!(state.stage4_cache.parsed_section, Some(Ok(_)));
+                if let Some(Ok(ref sec)) = state.stage4_cache.parsed_section {
+                    match state.import_target_mode {
+                        ImportTargetMode::IntoExistingUnit => {
+                            let lesson_cnt: usize = sec.units.iter().map(|u| u.lessons.len()).sum();
+                            ui.label(format!(
+                                "将提取草稿中的 {lesson_cnt} 节课时并追加至 `{}` / `{}`，并自动合并内嵌词汇/表达/语法。",
+                                state.target_section_id, state.target_unit_id
+                            ));
+                            ui.add_space(6.0);
+                            if ui
+                                .add_enabled_ui(
+                                    !state.target_section_id.is_empty()
+                                        && !state.target_unit_id.is_empty(),
+                                    |ui| {
+                                        primary_button(ui, Some(Icon::Check), "导入课时至目标 Unit")
+                                            .clicked()
+                                    },
+                                )
+                                .inner
+                            {
+                                import_click = Some(Stage4ImportClick::IntoExistingUnit);
+                            }
+                        }
+                        ImportTargetMode::IntoExistingSection => {
+                            let unit_cnt = sec.units.len();
+                            ui.label(format!(
+                                "将提取草稿中的 {unit_cnt} 个单元并入现有章节 `{}`，并自动合并内嵌词汇/表达/语法。",
+                                state.target_section_id
+                            ));
+                            ui.add_space(6.0);
+                            if ui
+                                .add_enabled_ui(!state.target_section_id.is_empty(), |ui| {
+                                    primary_button(
+                                        ui,
+                                        Some(Icon::Check),
+                                        "导入单元至目标 Section",
+                                    )
+                                    .clicked()
+                                })
+                                .inner
+                            {
+                                import_click = Some(Stage4ImportClick::IntoExistingSection);
+                            }
+                        }
+                        ImportTargetMode::Section => {
+                            if let Some(ref ma) = state.stage4_cache.merge_analysis {
+                                let preview = &ma.preview;
+                                let merge_errs = &ma.merge_errs;
+                                let detailed_plan = &ma.detailed_plan;
+                                ui.label(format!(
+                                    "合并预估：{} | Units +{} / 覆 {} / 跳 {} | Lessons +{} / 覆 {} / 跳 {}",
+                                    if preview.will_create_section {
+                                        "新建 Section"
+                                    } else {
+                                        "并入已有 Section"
+                                    },
+                                    preview.units_added,
+                                    preview.units_replaced,
+                                    preview.units_skipped,
+                                    preview.lessons_added,
+                                    preview.lessons_replaced,
+                                    preview.lessons_skipped
+                                ));
+                                if detailed_plan.target_section_id.is_some()
+                                    && (!detailed_plan.unit_plans.is_empty())
+                                {
+                                    egui::CollapsingHeader::new(format!(
+                                        "单元 / 课时冲突明细（词+{} 表达+{} 语法+{}）",
+                                        detailed_plan.words_to_add,
+                                        detailed_plan.expressions_to_add,
+                                        detailed_plan.grammar_to_add
+                                    ))
+                                    .id_salt("workshop_unit_lesson_conflict_plan")
+                                    .show(ui, |ui| {
+                                        let badge = |act: MergeItemAction| -> (&'static str, Color32) {
+                                            match act {
+                                                MergeItemAction::Add => ("新增", p_imp.success),
+                                                MergeItemAction::Replace => ("覆盖", p_imp.warn),
+                                                MergeItemAction::Skip => ("跳过", p_imp.text_muted),
+                                            }
+                                        };
+                                        for up in &detailed_plan.unit_plans {
+                                            let (ulbl, ucol) = badge(up.action);
+                                            ui.horizontal_wrapped(|ui| {
+                                                soft_badge(ui, ulbl, ucol);
+                                                ui.strong(format!("{} ({})", up.unit_name, up.unit_id));
+                                            });
+                                            for lp in &up.lesson_plans {
+                                                let (llbl, lcol) = badge(lp.action);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.add_space(16.0);
+                                                    soft_badge(ui, llbl, lcol);
+                                                    ui.weak(format!(
+                                                        "{} ({})",
+                                                        lp.lesson_name, lp.lesson_id
+                                                    ));
+                                                });
+                                            }
+                                        }
+                                    });
+                                }
+                                if !merge_errs.is_empty() {
+                                    ui.colored_label(
+                                        p_imp.warn,
+                                        format!(
+                                            "合并前校验发现 {} 项问题（如：{}）",
+                                            merge_errs.len(),
+                                            merge_errs[0]
+                                        ),
+                                    );
+                                }
+                                ui.add_space(6.0);
+                                if primary_button(
+                                    ui,
+                                    Some(Icon::Check),
+                                    "确认导入到当前课程并合并内嵌资源",
+                                )
+                                .clicked()
+                                {
+                                    import_click = Some(Stage4ImportClick::SectionMerge);
+                                }
+                            }
+                        }
                     }
                 }
-            }
-
-            if has_chapters {
-                cols[1].add_space(6.0);
-                cols[1].separator();
-                if let Some(act) = render_bulk_import_controls(&mut cols[1], store, state, &proj_snapshot) {
-                    action = act;
+                if has_parsed_ok && has_chapters {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    if let Some(act) = render_bulk_import_controls(ui, store, state) {
+                        action = act;
+                    }
                 }
             }
         }
     });
 
+    // Apply deferred single-draft import click (clones parsed Section ONLY on click!)
+    if let Some(click) = import_click {
+        if let Some(Ok(mut sec)) = state.stage4_cache.parsed_section.clone() {
+            let overwrite = state.import_strategy == ImportStrategy::MergeOverwriteExisting;
+            match click {
+                Stage4ImportClick::IntoExistingUnit => {
+                    let (v_add, e_add, g_add) =
+                        merge_section_resources_into_bundle(&mut store.bundle, &mut sec);
+                    let (added, replaced) = apply_lessons_into_unit(
+                        store,
+                        &state.target_section_id,
+                        &state.target_unit_id,
+                        sec,
+                        overwrite,
+                    );
+                    let node = SelectedNode::Unit {
+                        section_id: state.target_section_id.clone(),
+                        unit_id: state.target_unit_id.clone(),
+                    };
+                    state.last_imported_node = Some(node.clone());
+                    state.status_notice = Some((
+                        format!(
+                            "已导入 +{added}/覆{replaced} 节课时到 `{}`，并合入资源（词+{v_add} 表达+{e_add} 语法+{g_add}）",
+                            state.target_unit_id
+                        ),
+                        false,
+                    ));
+                    action = WorkshopAction::JumpToEditor(node);
+                }
+                Stage4ImportClick::IntoExistingSection => {
+                    let (v_add, e_add, g_add) =
+                        merge_section_resources_into_bundle(&mut store.bundle, &mut sec);
+                    let (added_units, replaced_units) = apply_units_into_section(
+                        store,
+                        &state.target_section_id,
+                        sec,
+                        overwrite,
+                    );
+                    let node = SelectedNode::Section(state.target_section_id.clone());
+                    state.last_imported_node = Some(node.clone());
+                    state.status_notice = Some((
+                        format!(
+                            "已将单元并入 `{}`（Units +{added_units}/覆{replaced_units}，资源 词+{v_add}/表+{e_add}/语+{g_add}）",
+                            state.target_section_id,
+                        ),
+                        false,
+                    ));
+                    action = WorkshopAction::JumpToEditor(node);
+                }
+                Stage4ImportClick::SectionMerge => {
+                    let (v_add, e_add, g_add) =
+                        merge_section_resources_into_bundle(&mut store.bundle, &mut sec);
+                    let (sid, _) = apply_section_merge(store, sec, state.import_strategy);
+                    let node = SelectedNode::Section(sid.clone());
+                    state.last_imported_node = Some(node.clone());
+                    state.status_notice = Some((
+                        format!(
+                            "已导入章节 `{sid}` 并合入资源（词+{v_add} 表达+{e_add} 语法+{g_add}），可前往教师模式试做或 Ctrl+S 保存。"
+                        ),
+                        false,
+                    ));
+                    action = WorkshopAction::JumpToEditor(node);
+                }
+            }
+        }
+    }
+
     // Dispatch async Stage 4 operations (all propose via three-color Diff modal before applying!)
     if do_restore_prev {
+        let mut restored = false;
         if let Some(proj) = &mut state.active_project {
             if proj.restore_previous_draft() {
                 let _ = proj.save_to_dir(&state.projects_root);
-                state.status_notice = Some(("已恢复上一版草稿".to_string(), false));
+                restored = true;
             }
+        }
+        if restored {
+            state.bump_draft_rev();
+            state.status_notice = Some(("已恢复上一版草稿".to_string(), false));
         }
     } else if let Some(mut sec) = trigger_clean_stubs {
         let before = sec.clone();
@@ -3136,10 +3915,13 @@ fn render_bulk_import_controls(
     ui: &mut Ui,
     store: &mut CourseStore,
     state: &mut WorkshopState,
-    proj_snapshot: &TextbookProject,
 ) -> Option<WorkshopAction> {
     let mut action = None;
-    let chap_count = proj_snapshot.chapters.len();
+    let chap_count = state
+        .active_project
+        .as_ref()
+        .map(|p| p.chapters.len())
+        .unwrap_or(0);
     ui.horizontal(|ui| {
         if ui
             .small_button(if state.show_bulk_preview {
@@ -3158,72 +3940,81 @@ fn render_bulk_import_controls(
                 ))
                 .clicked()
         {
-            let sections =
-                convert_chapters_to_sections(proj_snapshot, &state.level, &state.template);
-            let results = apply_bulk_import(store, sections, state.import_strategy);
-            if let Some((first_sid, _)) = results.first() {
-                let node = SelectedNode::Section(first_sid.clone());
-                state.last_imported_node = Some(node.clone());
-                state.status_notice = Some((
-                    format!(
-                        "已批量转换并导入 {} 个教材章节（支持单步 Ctrl+Z 撤销）",
-                        results.len()
-                    ),
-                    false,
-                ));
-                action = Some(WorkshopAction::JumpToEditor(node));
+            if let Some(proj) = state.active_project.as_ref() {
+                let sections = convert_chapters_to_sections(proj, &state.level, &state.template);
+                let results = apply_bulk_import(store, sections, state.import_strategy);
+                if let Some((first_sid, _)) = results.first() {
+                    let node = SelectedNode::Section(first_sid.clone());
+                    state.last_imported_node = Some(node.clone());
+                    state.status_notice = Some((
+                        format!(
+                            "已批量转换并导入 {} 个教材章节（支持单步 Ctrl+Z 撤销）",
+                            results.len()
+                        ),
+                        false,
+                    ));
+                    action = Some(WorkshopAction::JumpToEditor(node));
+                }
             }
         }
     });
 
     if state.show_bulk_preview {
-        let sections = convert_chapters_to_sections(proj_snapshot, &state.level, &state.template);
-        let plan = plan_bulk_import(&store.bundle, &sections, state.import_strategy);
-        let err_cnt = plan.total_errors();
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(format!(
-                "批量导入预演（{} 章 · 校验问题 {} 项）：",
-                plan.items.len(),
-                err_cnt
-            ));
-            ScrollArea::vertical()
-                .max_height(150.0)
-                .id_salt("workshop_bulk_preview_scroll")
-                .show(ui, |ui| {
-                    for it in &plan.items {
-                        let status = if !it.validation_errors.is_empty() {
-                            (DANGER_RED, format!("⚠ {} 错", it.validation_errors.len()))
-                        } else if it.preview.will_create_section {
-                            (
-                                SUCCESS_GREEN,
-                                format!("新建 → {}", it.preview.target_section_id),
-                            )
-                        } else {
-                            (
-                                WARN_AMBER,
-                                format!(
-                                    "并入 {} (U+{} / 覆{} / L+{})",
-                                    it.preview.target_section_id,
-                                    it.preview.units_added,
-                                    it.preview.units_replaced,
-                                    it.preview.lessons_added
-                                ),
-                            )
-                        };
-                        ui.horizontal(|ui| {
-                            ui.colored_label(status.0, status.1);
-                            ui.label(format!("{} ({})", it.incoming_name, it.incoming_id));
-                        });
-                    }
-                });
-            if ui
-                .button(format!(
-                    "✅ 确认导入全部 {} 章到当前课程（单步 Undo）",
-                    sections.len()
-                ))
-                .clicked()
-            {
-                let results = apply_bulk_import(store, sections, state.import_strategy);
+        state.ensure_stage4_bulk_preview(store);
+        let mut confirm_bulk_import = false;
+        if let Some(ref bulk) = state.stage4_cache.bulk_preview {
+            let plan = &bulk.plan;
+            let err_cnt = plan.total_errors();
+            let sec_count = bulk.sections.len();
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.label(format!(
+                    "批量导入预演（{} 章 · 校验问题 {} 项）：",
+                    plan.items.len(),
+                    err_cnt
+                ));
+                ScrollArea::vertical()
+                    .max_height(150.0)
+                    .id_salt("workshop_bulk_preview_scroll")
+                    .show(ui, |ui| {
+                        for it in &plan.items {
+                            let status = if !it.validation_errors.is_empty() {
+                                (DANGER_RED, format!("⚠ {} 错", it.validation_errors.len()))
+                            } else if it.preview.will_create_section {
+                                (
+                                    SUCCESS_GREEN,
+                                    format!("新建 → {}", it.preview.target_section_id),
+                                )
+                            } else {
+                                (
+                                    WARN_AMBER,
+                                    format!(
+                                        "并入 {} (U+{} / 覆{} / L+{})",
+                                        it.preview.target_section_id,
+                                        it.preview.units_added,
+                                        it.preview.units_replaced,
+                                        it.preview.lessons_added
+                                    ),
+                                )
+                            };
+                            ui.horizontal(|ui| {
+                                ui.colored_label(status.0, status.1);
+                                ui.label(format!("{} ({})", it.incoming_name, it.incoming_id));
+                            });
+                        }
+                    });
+                if ui
+                    .button(format!(
+                        "✅ 确认导入全部 {sec_count} 章到当前课程（单步 Undo）"
+                    ))
+                    .clicked()
+                {
+                    confirm_bulk_import = true;
+                }
+            });
+        }
+        if confirm_bulk_import {
+            if let Some(bulk) = state.stage4_cache.bulk_preview.take() {
+                let results = apply_bulk_import(store, bulk.sections, state.import_strategy);
                 if let Some((first_sid, _)) = results.first() {
                     let node = SelectedNode::Section(first_sid.clone());
                     state.last_imported_node = Some(node.clone());
@@ -3238,7 +4029,7 @@ fn render_bulk_import_controls(
                     action = Some(WorkshopAction::JumpToEditor(node));
                 }
             }
-        });
+        }
     }
     action
 }

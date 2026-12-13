@@ -7,15 +7,16 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
-use egui::{Color32, Key, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Key, RichText, ScrollArea, TextEdit, Ui};
 use tokio::runtime::Runtime;
 use turna_ai::{AiClient, AiConfig};
 use turna_course_core::CourseStore;
 use turna_experience::{
-    active_suggestion_id_set, apply_goal_subset, build_goal_plan, build_goal_plan_with_mode,
-    classify_intent_llm, compute_proactive_suggestions_with_ctx, expand_goal_with_llm,
-    field_diff_lines, preview_soft_autopilot_items, route_user_intent_meta, run_goal_in_sandbox,
+    apply_goal_subset, build_goal_plan, build_goal_plan_with_mode, classify_intent_llm,
+    compute_suggestions_and_active_ids, expand_goal_with_llm, field_diff_lines,
+    preview_soft_autopilot_items, route_user_intent_meta, run_goal_in_sandbox,
     run_goal_in_sandbox_async, run_ocr_on_pdf_or_image, run_screenshot_skill, run_voice_skill,
     ConflictGuard, ContextBus, CoursePatch, ExperienceMode, GoalPlan, GoalSandboxPreview,
     IntentMeta, MemoryStore, PolicyDecision, PolicyEngine, Priority, RoutedIntent, SoftFixPreview,
@@ -24,9 +25,10 @@ use turna_experience::{
 };
 
 use crate::icons::Icon;
-use crate::theme::{palette, BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
+use crate::theme::{palette, BRAND_TEAL, DANGER_RED};
 use crate::ui_kit::{
-    icon_only_button, inset_panel, pill_badge, primary_button, secondary_button,
+    accent_card, flexible_scroll_height, icon_only_button, inset_panel, pane_header,
+    primary_button, responsive_action_row, responsive_window, secondary_button, soft_badge,
 };
 
 #[allow(clippy::large_enum_variant, clippy::enum_variant_names)]
@@ -123,6 +125,14 @@ pub struct CopilotState {
 
     pub bg_tx: mpsc::Sender<CopilotBgEvent>,
     bg_rx: mpsc::Receiver<CopilotBgEvent>,
+    repaint_ctx: Option<egui::Context>,
+    // Cached UI layout/formatting state
+    cached_slash_sig: Option<(usize, u32)>,
+    cached_slash_summary: String,
+    suggestion_heights: Vec<f32>,
+    last_sug_width_bucket: i32,
+    job_heights: Vec<f32>,
+    last_job_width_bucket: i32,
 }
 
 impl Default for CopilotState {
@@ -166,8 +176,23 @@ impl Default for CopilotState {
             outline_text: String::new(),
             bg_tx,
             bg_rx,
+            repaint_ctx: None,
+            cached_slash_sig: None,
+            cached_slash_summary: String::new(),
+            suggestion_heights: Vec::new(),
+            last_sug_width_bucket: 0,
+            job_heights: Vec::new(),
+            last_job_width_bucket: 0,
         }
     }
+}
+
+fn throttled_busy_indicator(ui: &mut Ui, color: egui::Color32) {
+    const FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
+    let t = ui.ctx().input(|i| i.time);
+    let idx = ((t * 8.0) as usize) % FRAMES.len();
+    ui.colored_label(color, FRAMES[idx]);
+    ui.ctx().request_repaint_after(Duration::from_millis(120));
 }
 
 impl CopilotState {
@@ -177,12 +202,14 @@ impl CopilotState {
             let _ = self
                 .bus
                 .precog
-                .refresh_from_bundle(&store.bundle, budget <= 0.0 || budget > 0.0);
+                .refresh_from_store(store, budget <= 0.0 || budget > 0.0);
         }
-        let active_ids = active_suggestion_id_set(store, &self.policy, &self.suggestion_ctx);
-        self.bus.purge_resolved(&active_ids);
-        self.suggestions =
-            compute_proactive_suggestions_with_ctx(store, &self.bus, &self.policy, &self.suggestion_ctx);
+        self.suggestions = compute_suggestions_and_active_ids(
+            store,
+            &mut self.bus,
+            &self.policy,
+            &self.suggestion_ctx,
+        );
         if self.selected_idx >= self.suggestions.len() && !self.suggestions.is_empty() {
             self.selected_idx = self.suggestions.len() - 1;
         }
@@ -397,6 +424,7 @@ impl CopilotState {
         self.voice_status = VoiceStatus::Listening;
         let _ = self.register_cancellable_job("skill.voice", "离线语音识别 (5s)", None);
         let tx = self.bg_tx.clone();
+        let ctx = self.repaint_ctx.clone();
         std::thread::spawn(move || {
             let cli = if whisper_cli.trim().is_empty() {
                 None
@@ -408,6 +436,9 @@ impl CopilotState {
                 result: res,
                 for_palette,
             });
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
         });
     }
 
@@ -418,9 +449,13 @@ impl CopilotState {
         }
         let _ = self.register_cancellable_job("skill.ocr", "本地离线 OCR (图片/PDF)", None);
         let tx = self.bg_tx.clone();
+        let ctx = self.repaint_ctx.clone();
         std::thread::spawn(move || {
             let res = run_ocr_on_pdf_or_image(&path, &course_lang);
             let _ = tx.send(CopilotBgEvent::OcrDone(res));
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
         });
     }
 
@@ -438,11 +473,15 @@ impl CopilotState {
         }
         self.preview_busy = true;
         let _ = self.register_cancellable_job("skill.intent_llm", "LLM 辅助意图路由", None);
-        let store_snap = store.clone();
+        let store_snap = store.snapshot_without_history();
         let tx = self.bg_tx.clone();
+        let ctx = self.repaint_ctx.clone();
         rt.spawn(async move {
             let result = classify_intent_llm(&ai_client, &ai_cfg, &raw, &store_snap).await;
             let _ = tx.send(CopilotBgEvent::LlmIntentDone { raw, result });
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
         });
     }
 
@@ -462,11 +501,15 @@ impl CopilotState {
         self.goal_running = true;
         self.goal_error = None;
         let _ = self.register_cancellable_job("skill.goal_expand", "AI 目标规划扩展", None);
-        let store_snap = store.clone();
+        let store_snap = store.snapshot_without_history();
         let tx = self.bg_tx.clone();
+        let ctx = self.repaint_ctx.clone();
         rt.spawn(async move {
             let res = expand_goal_with_llm(&ai_client, &ai_cfg, &goal_text, &store_snap).await;
             let _ = tx.send(CopilotBgEvent::GoalExpanded(res));
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
         });
     }
 
@@ -488,10 +531,14 @@ impl CopilotState {
         self.preview_busy = true;
         self.bus.register_job("skill.screenshot", "多模态界面审校");
         let tx = self.bg_tx.clone();
+        let ctx = self.repaint_ctx.clone();
         rt.spawn(async move {
             let res = run_screenshot_skill(&ai_client, &ai_cfg, width, height, &rgba, &question)
                 .await;
             let _ = tx.send(CopilotBgEvent::ScreenshotReviewDone(res));
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
         });
     }
 
@@ -558,104 +605,137 @@ pub enum CopilotOutput {
 
 /// Non-modal 3-item Ambient Banner displayed at top of Editor (1 expanded + up to 2 collapsed pills).
 pub fn show_ambient_banner(ui: &mut Ui, store: &CourseStore, state: &mut CopilotState) {
+    state.repaint_ctx = Some(ui.ctx().clone());
     if !state.ambient_enabled
         || state.bus.is_muted()
         || state.policy.config.mode == ExperienceMode::Observer
     {
         return;
     }
-    let candidates: Vec<Suggestion> = state
-        .suggestions
-        .iter()
-        .filter(|s| matches!(s.priority, Priority::P0 | Priority::P1 | Priority::P2))
-        .take(3)
-        .cloned()
-        .collect();
-    let Some(top) = candidates.first().cloned() else {
+    let mut cand_indices = [0usize; 3];
+    let mut cand_len = 0usize;
+    for (idx, s) in state.suggestions.iter().enumerate() {
+        if matches!(s.priority, Priority::P0 | Priority::P1 | Priority::P2) {
+            cand_indices[cand_len] = idx;
+            cand_len += 1;
+            if cand_len == 3 {
+                break;
+            }
+        }
+    }
+    if cand_len == 0 {
         return;
-    };
+    }
+
+    enum AmbientAction {
+        MuteHours(u32),
+        MuteEndOfDay,
+        MuteForever,
+        ArchiveTop,
+        DeferTop,
+        StagePreview(usize),
+    }
+    let mut pending_act: Option<AmbientAction> = None;
 
     let p = palette(ui.ctx());
-    let (bg, col) = match top.priority {
-        Priority::P0 => (p.danger_subtle, p.danger),
-        Priority::P1 => (p.warn_subtle, p.warn),
-        _ => (p.bg_elevated, BRAND_TEAL),
-    };
-    let mut deferred_any = false;
+    {
+        let top = &state.suggestions[cand_indices[0]];
+        let col = match top.priority {
+            Priority::P0 => p.danger,
+            Priority::P1 => p.warn,
+            _ => p.domain_copilot,
+        };
+        let next_mins = match state.bus.defer_count(&top.id) {
+            0 => "15m",
+            1 => "30m",
+            2 => "60m",
+            _ => "归档",
+        };
 
-    egui::Frame::new()
-        .fill(bg)
-        .stroke(egui::Stroke::new(1.0_f32, col))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(12, 6))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                pill_badge(ui, &format!("{:?}", top.priority), col, Color32::WHITE);
-                ui.strong(&top.title);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        accent_card(ui, col, |ui| {
+            responsive_action_row(
+                ui,
+                480.0,
+                |ui| {
+                    soft_badge(ui, &format!("{:?}", top.priority), col);
+                    ui.strong(&top.title);
+                },
+                |ui| {
                     ui.menu_button("静音 ▾", |ui| {
                         if ui.button("静音 4 小时").clicked() {
-                            state.bus.mute_for_hours(4);
+                            pending_act = Some(AmbientAction::MuteHours(4));
                             ui.close_menu();
                         }
                         if ui.button("今日静音").clicked() {
-                            state.bus.mute_until_end_of_day();
+                            pending_act = Some(AmbientAction::MuteEndOfDay);
                             ui.close_menu();
                         }
                         if ui.button("永久静音").clicked() {
-                            state.bus.mute_permanently();
+                            pending_act = Some(AmbientAction::MuteForever);
                             ui.close_menu();
                         }
                     });
-                    if ui
-                        .small_button("✕")
+                    if icon_only_button(ui, Icon::X, 13.5, false)
                         .on_hover_text("不再提醒此项（归档）")
                         .clicked()
                     {
-                        state.bus.archive_suggestion(&top.id);
-                        state.memory.session.push_rejected(&top.id);
-                        deferred_any = true;
+                        pending_act = Some(AmbientAction::ArchiveTop);
                     }
-                    let next_mins = match state.bus.defer_count(&top.id) {
-                        0 => "15m",
-                        1 => "30m",
-                        2 => "60m",
-                        _ => "归档",
-                    };
                     if ui
                         .small_button(format!("稍后 ({next_mins})"))
                         .on_hover_text("升级退避暂缓：15m → 30m → 60m → 永久归档")
                         .clicked()
                     {
-                        state.bus.defer_suggestion(&top.id);
-                        deferred_any = true;
+                        pending_act = Some(AmbientAction::DeferTop);
                     }
                     if secondary_button(ui, Some(Icon::Eye), "预览待应用").clicked() {
-                        state.stage_suggestion_preview(top.clone(), store);
+                        pending_act = Some(AmbientAction::StagePreview(cand_indices[0]));
                     }
-                });
-            });
+                },
+            );
 
             // Up to 2 collapsed pills for secondary queue items
-            if candidates.len() > 1 {
+            if cand_len > 1 {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.weak("排队建议：");
-                    for extra in candidates.iter().skip(1) {
+                    for &c_idx in &cand_indices[1..cand_len] {
+                        let extra = &state.suggestions[c_idx];
                         if ui
                             .small_button(format!("[{:?}] {}", extra.priority, extra.title))
                             .on_hover_text(&extra.why)
                             .clicked()
                         {
-                            state.stage_suggestion_preview(extra.clone(), store);
+                            pending_act = Some(AmbientAction::StagePreview(c_idx));
                         }
                     }
                 });
             }
         });
+    }
 
-    if deferred_any {
-        state.refresh(store);
+    if let Some(act) = pending_act {
+        match act {
+            AmbientAction::MuteHours(h) => state.bus.mute_for_hours(h.into()),
+            AmbientAction::MuteEndOfDay => state.bus.mute_until_end_of_day(),
+            AmbientAction::MuteForever => state.bus.mute_permanently(),
+            AmbientAction::ArchiveTop => {
+                let id = state.suggestions[cand_indices[0]].id.clone();
+                state.bus.archive_suggestion(&id);
+                state.memory.session.push_rejected(&id);
+                state.refresh(store);
+            }
+            AmbientAction::DeferTop => {
+                let id = state.suggestions[cand_indices[0]].id.clone();
+                state.bus.defer_suggestion(&id);
+                state.refresh(store);
+            }
+            AmbientAction::StagePreview(idx) => {
+                if let Some(sug) = state.suggestions.get(idx).cloned() {
+                    state.stage_suggestion_preview(sug, store);
+                }
+            }
+        }
     }
     ui.add_space(6.0);
 }
@@ -665,49 +745,46 @@ pub fn show_copilot_dock(
     store: &CourseStore,
     state: &mut CopilotState,
 ) -> CopilotOutput {
+    state.repaint_ctx = Some(ui.ctx().clone());
     state.unread_count = 0;
     let mut output = CopilotOutput::None;
 
     let p = palette(ui.ctx());
+    let mode = state.policy.config.mode;
+    pane_header(
+        ui,
+        p.domain_copilot,
+        Icon::Bot,
+        "智能助手",
+        Some(mode.short_label()),
+        |ui| {
+            if icon_only_button(ui, Icon::X, 15.0, false)
+                .on_hover_text("收起 (Ctrl+J)")
+                .clicked()
+            {
+                state.open = false;
+                output = CopilotOutput::Close;
+            }
+            if icon_only_button(ui, Icon::RefreshCw, 15.0, false)
+                .on_hover_text("刷新建议")
+                .clicked()
+            {
+                state.refresh(store);
+            }
+            if state.bus.is_muted() {
+                if ui.small_button("🔊").on_hover_text("取消静音").clicked() {
+                    state.bus.unmute();
+                    state.refresh(store);
+                }
+            } else if ui.small_button("🔇").on_hover_text("静音建议 4 小时").clicked() {
+                state.bus.mute_for_hours(4);
+                state.refresh(store);
+            }
+        },
+    );
+    ui.add_space(6.0);
+
     inset_panel(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.add(Icon::Bot.widget(18.0, p.accent_text));
-            ui.heading("助手");
-            let mode = state.policy.config.mode;
-            let mode_col = match mode {
-                ExperienceMode::Observer => ui.visuals().weak_text_color(),
-                ExperienceMode::Copilot => BRAND_TEAL,
-                ExperienceMode::Active => SUCCESS_GREEN,
-                ExperienceMode::Immersive => WARN_AMBER,
-            };
-            pill_badge(ui, mode.short_label(), mode_col, Color32::WHITE);
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_only_button(ui, Icon::X, 15.0, false)
-                    .on_hover_text("收起 (Ctrl+J)")
-                    .clicked()
-                {
-                    state.open = false;
-                    output = CopilotOutput::Close;
-                }
-                if icon_only_button(ui, Icon::RefreshCw, 15.0, false)
-                    .on_hover_text("刷新建议")
-                    .clicked()
-                {
-                    state.refresh(store);
-                }
-                if state.bus.is_muted() {
-                    if ui.small_button("🔊").on_hover_text("取消静音").clicked() {
-                        state.bus.unmute();
-                        state.refresh(store);
-                    }
-                } else if ui.small_button("🔇").on_hover_text("静音建议 4 小时").clicked() {
-                    state.bus.mute_for_hours(4);
-                    state.refresh(store);
-                }
-            });
-        });
-
         // Metrics + focus / pin bar + peripheral quick triggers
         ui.horizontal_wrapped(|ui| {
             ui.weak(format!(
@@ -717,55 +794,54 @@ pub fn show_copilot_dock(
                 state.bus.metrics.commands_executed
             ));
             if let Some(ref pin) = state.bus.pinned_node {
-                ui.colored_label(BRAND_TEAL, format!("📌 {pin}"));
+                ui.colored_label(p.domain_copilot, format!("📌 {pin}"));
             }
         });
         ui.add_space(4.0);
 
         // Command / natural-language intent input box + Voice/Screenshot/OCR triggers
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let btn_clicked = ui.button("执行").clicked();
-                if ui
-                    .small_button("📷")
-                    .on_hover_text("截取主界面交由多模态 AI 只读审校 (/screenshot)")
-                    .clicked()
-                {
-                    output = CopilotOutput::Routed(RoutedIntent::RunScreenshotSkill(String::new()));
-                }
-                if ui
-                    .small_button("🎙")
-                    .on_hover_text(format!(
-                        "离线语音转写填入命令框（{}，绝不自动按 Enter）",
-                        state.voice_status.label()
-                    ))
-                    .clicked()
-                {
-                    output = CopilotOutput::Routed(RoutedIntent::RunVoiceSkill);
-                }
-                let resp = ui.add(
-                    TextEdit::singleline(&mut state.intent_input)
-                        .hint_text("输入 /help /why /fix /goal /ocr 或自然语言...")
-                        .desired_width(f32::INFINITY),
-                );
-                let submit =
-                    (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) || btn_clicked;
-                if submit && !state.intent_input.trim().is_empty() {
-                    let text = std::mem::take(&mut state.intent_input);
-                    let meta = route_user_intent_meta(&text, store);
-                    state.memory.session.push_intent(&text);
-                    if text.trim_start().starts_with('/') {
-                        let base = text.split_whitespace().next().unwrap_or(&text);
-                        state
-                            .memory
-                            .record_slash(base, state.policy.config.flags.persist_author_memory);
-                    }
-                    state.bus.emit("intent", text);
-                    state.bus.metrics.commands_executed += 1;
-                    output = CopilotOutput::Routed(meta.intent);
-                }
-            });
+        let mut submit_clicked = false;
+        let resp = ui.add(
+            TextEdit::singleline(&mut state.intent_input)
+                .hint_text("输入 /help /why /fix /goal /ocr 或自然语言...")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if primary_button(ui, Some(Icon::Zap), "执行").clicked() {
+                submit_clicked = true;
+            }
+            if icon_only_button(ui, Icon::Image, 14.5, false)
+                .on_hover_text("截取主界面交由多模态 AI 只读审校 (/screenshot)")
+                .clicked()
+            {
+                output = CopilotOutput::Routed(RoutedIntent::RunScreenshotSkill(String::new()));
+            }
+            if icon_only_button(ui, Icon::Mic, 14.5, false)
+                .on_hover_text(format!(
+                    "离线语音转写填入命令框（{}，绝不自动按 Enter）",
+                    state.voice_status.label()
+                ))
+                .clicked()
+            {
+                output = CopilotOutput::Routed(RoutedIntent::RunVoiceSkill);
+            }
         });
+        let submit = (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) || submit_clicked;
+        if submit && !state.intent_input.trim().is_empty() {
+            let text = std::mem::take(&mut state.intent_input);
+            let meta = route_user_intent_meta(&text, store);
+            state.memory.session.push_intent(&text);
+            if text.trim_start().starts_with('/') {
+                let base = text.split_whitespace().next().unwrap_or(&text);
+                state
+                    .memory
+                    .record_slash(base, state.policy.config.flags.persist_author_memory);
+            }
+            state.bus.emit("intent", text);
+            state.bus.metrics.commands_executed += 1;
+            output = CopilotOutput::Routed(meta.intent);
+        }
 
         // Slash command autocomplete chips when typing `/`
         if state.intent_input.trim_start().starts_with('/') {
@@ -799,18 +875,23 @@ pub fn show_copilot_dock(
     });
 
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(format!("主动建议 ({})", state.suggestions.len()))
-                .strong()
-                .color(p.accent_text),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    let sug_len = state.suggestions.len();
+    responsive_action_row(
+        ui,
+        290.0,
+        |ui| {
+            ui.label(
+                RichText::new(format!("主动建议 ({sug_len})"))
+                    .strong()
+                    .color(p.text),
+            );
+        },
+        |ui| {
             if ui.small_button("重置暂缓").clicked() {
                 state.bus.clear_deferred();
                 state.refresh(store);
             }
-            if ui.small_button("🎯 目标沙箱").clicked() {
+            if ui.small_button("目标沙箱").clicked() {
                 state.open_goal_sandbox("", store);
             }
             if ui
@@ -822,68 +903,95 @@ pub fn show_copilot_dock(
                     turna_experience::build_help_summary(),
                 ));
             }
-        });
-    });
+        },
+    );
     ui.add_space(4.0);
 
     let mut defer_id: Option<String> = None;
     let mut preview_sug: Option<Suggestion> = None;
 
+    let sug_max_h = flexible_scroll_height(ui, 130.0, 140.0);
+    let sug_w_bucket = (ui.available_width() / 16.0).round() as i32;
+    if state.last_sug_width_bucket != sug_w_bucket
+        || state.suggestion_heights.len() != state.suggestions.len()
+    {
+        state.last_sug_width_bucket = sug_w_bucket;
+        state.suggestion_heights = vec![84.0; state.suggestions.len()];
+    }
+    let is_observer = state.policy.config.mode == ExperienceMode::Observer;
+    let is_muted = state.bus.is_muted();
+    let suggestions = &state.suggestions;
+    let selected_idx = &mut state.selected_idx;
+    let sug_heights = &mut state.suggestion_heights;
     ScrollArea::vertical()
         .id_salt("copilot_suggestions_scroll")
-        .max_height(320.0)
-        .show(ui, |ui| {
-            if state.policy.config.mode == ExperienceMode::Observer {
-                ui.weak("👁 当前为 Observer 模式（零主动打扰），可输入 `/mode copilot` 恢复主动建议。");
-            } else if state.bus.is_muted() {
-                ui.weak("🔇 主动建议已静音，点击右上角 🔊 恢复。");
-            } else if state.suggestions.is_empty() {
-                ui.colored_label(SUCCESS_GREEN, "✨ 当前课程状态良好，暂无待处理建议！");
+        .max_height(sug_max_h)
+        .show_viewport(ui, |ui, viewport| {
+            if is_observer {
+                ui.weak("当前为 Observer 模式（零主动打扰），可输入 `/mode copilot` 恢复主动建议。");
+            } else if is_muted {
+                ui.weak("主动建议已静音，点击右上角静音按钮恢复。");
+            } else if suggestions.is_empty() {
+                ui.colored_label(p.success, "当前课程状态良好，暂无待处理建议。");
             } else {
-                for (i, s) in state.suggestions.iter().enumerate() {
-                    let is_sel = i == state.selected_idx;
+                let content_top = ui.cursor().min.y;
+                let spacing_y = ui.spacing().item_spacing.y;
+                let overscan = 160.0_f32;
+                let avail_w = ui.available_width().max(1.0);
+                for (i, s) in suggestions.iter().enumerate() {
+                    let est_h = sug_heights.get(i).copied().unwrap_or(84.0);
+                    let local_y = ui.cursor().min.y - content_top;
+                    if local_y + est_h < viewport.min.y - overscan
+                        || local_y > viewport.max.y + overscan
+                    {
+                        ui.allocate_exact_size(
+                            egui::vec2(avail_w, (est_h - spacing_y).max(0.0)),
+                            egui::Sense::hover(),
+                        );
+                        continue;
+                    }
+                    let is_sel = i == *selected_idx;
                     let badge_color = match s.priority {
-                        Priority::P0 => DANGER_RED,
-                        Priority::P1 => WARN_AMBER,
-                        Priority::P2 => BRAND_TEAL,
-                        Priority::P3 => ui.visuals().weak_text_color(),
+                        Priority::P0 => p.danger,
+                        Priority::P1 => p.warn,
+                        Priority::P2 => p.domain_copilot,
+                        Priority::P3 => p.text_muted,
                     };
-                    let frame = egui::Frame::new()
-                        .fill(if is_sel { p.bg_elevated } else { p.bg_surface })
-                        .stroke(egui::Stroke::new(
-                            if is_sel { 1.5_f32 } else { 1.0_f32 },
-                            if is_sel { p.accent } else { p.border_subtle },
-                        ))
-                        .corner_radius(egui::CornerRadius::same(8))
-                        .inner_margin(egui::Margin::same(10));
-                    frame.show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.colored_label(
-                                badge_color,
-                                RichText::new(format!("[{:?}]", s.priority)).strong(),
-                            );
-                            if ui
-                                .add(
-                                    egui::Label::new(RichText::new(&s.title).strong())
-                                        .sense(egui::Sense::click()),
-                                )
-                                .clicked()
-                            {
-                                state.selected_idx = i;
-                            }
+                    let start_y = ui.cursor().min.y;
+                    ui.push_id(i, |ui| {
+                        accent_card(ui, badge_color, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                soft_badge(ui, &format!("{:?}", s.priority), badge_color);
+                                let title_rt = if is_sel {
+                                    RichText::new(&s.title).strong().color(p.accent_text)
+                                } else {
+                                    RichText::new(&s.title).strong().color(p.text)
+                                };
+                                if ui
+                                    .add(egui::Label::new(title_rt).sense(egui::Sense::click()))
+                                    .clicked()
+                                {
+                                    *selected_idx = i;
+                                }
+                            });
+                            ui.label(RichText::new(&s.why).small().color(p.text_secondary));
+                            ui.add_space(2.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if secondary_button(ui, Some(Icon::Eye), "预览待应用").clicked() {
+                                    *selected_idx = i;
+                                    preview_sug = Some(s.clone());
+                                }
+                                if ui.small_button("稍后").clicked() {
+                                    defer_id = Some(s.id.clone());
+                                }
+                            });
                         });
-                        ui.weak(&s.why);
-                        ui.horizontal(|ui| {
-                            if ui.small_button("👁 预览待应用").clicked() {
-                                state.selected_idx = i;
-                                preview_sug = Some(s.clone());
-                            }
-                            if ui.small_button("稍后").clicked() {
-                                defer_id = Some(s.id.clone());
-                            }
-                        });
+                        ui.add_space(5.0);
                     });
-                    ui.add_space(4.0);
+                    let measured_h = (ui.cursor().min.y - start_y).max(32.0);
+                    if let Some(slot) = sug_heights.get_mut(i) {
+                        *slot = measured_h;
+                    }
                 }
             }
         });
@@ -903,25 +1011,38 @@ pub fn show_copilot_dock(
             .id_salt("copilot_timeline")
             .default_open(false)
             .show(ui, |ui| {
-                // AuthorMemory summary + clear button
-                let top_cmds: Vec<String> = {
+                // AuthorMemory summary + clear button (cached sorted slash_frequency)
+                let slash_sig = (
+                    state.memory.author.slash_frequency.len(),
+                    state
+                        .memory
+                        .author
+                        .slash_frequency
+                        .values()
+                        .copied()
+                        .fold(0u32, u32::wrapping_add),
+                );
+                if state.cached_slash_sig != Some(slash_sig) {
                     let mut pairs: Vec<(&String, &u32)> =
                         state.memory.author.slash_frequency.iter().collect();
                     pairs.sort_by(|a, b| b.1.cmp(a.1));
-                    pairs
+                    let joined = pairs
                         .into_iter()
                         .take(3)
                         .map(|(k, v)| format!("{k}({v})"))
-                        .collect()
-                };
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    state.cached_slash_summary = if joined.is_empty() {
+                        "无".to_string()
+                    } else {
+                        joined
+                    };
+                    state.cached_slash_sig = Some(slash_sig);
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.weak(format!(
                         "👤 作者画像：高频 {} · 风格线索 {}",
-                        if top_cmds.is_empty() {
-                            "无".to_string()
-                        } else {
-                            top_cmds.join(", ")
-                        },
+                        state.cached_slash_summary,
                         state.memory.author.style_hints.len()
                     ));
                     if !state.clear_author_confirm {
@@ -979,22 +1100,22 @@ pub fn show_copilot_dock(
 /// Render the floating PreviewHost confirmation strip above the status bar with Enter/Esc gate
 /// and expandable per-field diff for BOTH Suggestion previews and reversible CoursePatch previews.
 pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> PreviewHostOutcome {
+    state.repaint_ctx = Some(ui.ctx().clone());
+    let p = palette(ui.ctx());
     if state.preview_busy && state.pending_preview.is_none() && state.pending_patch.is_none() {
         let mut cancel_clicked = false;
-        egui::Frame::group(ui.style())
-            .stroke(egui::Stroke::new(1.5_f32, WARN_AMBER))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.colored_label(WARN_AMBER, "⏳ PreviewHost：技能执行中...");
-                    if ui.small_button("✕ 取消 (Esc)").clicked()
-                        || (!ui.ctx().wants_keyboard_input()
-                            && ui.input(|i| i.key_pressed(Key::Escape)))
-                    {
-                        cancel_clicked = true;
-                    }
-                });
+        accent_card(ui, p.warn, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                throttled_busy_indicator(ui, p.warn);
+                ui.colored_label(p.warn, "PreviewHost：技能执行中...");
+                if secondary_button(ui, Some(Icon::X), "取消 (Esc)").clicked()
+                    || (!ui.ctx().wants_keyboard_input()
+                        && ui.input(|i| i.key_pressed(Key::Escape)))
+                {
+                    cancel_clicked = true;
+                }
             });
+        });
         if cancel_clicked {
             state.preview_busy = false;
             let active_ids: Vec<String> = state.job_cancels.keys().cloned().collect();
@@ -1006,8 +1127,8 @@ pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> Preview
         return PreviewHostOutcome::None;
     }
 
-    // 1. Reversible CoursePatch preview takes precedence
-    if let Some((title, skill_id, patch, snap)) = state.pending_patch.clone() {
+    // 1. Reversible CoursePatch preview takes precedence (borrow without cloning TransactionSnapshot!)
+    if state.pending_patch.is_some() {
         let mut apply_now = false;
         let mut dismiss = false;
         if !ui.ctx().wants_keyboard_input() {
@@ -1018,34 +1139,42 @@ pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> Preview
                 dismiss = true;
             }
         }
-        egui::Frame::group(ui.style())
-            .stroke(egui::Stroke::new(1.5_f32, BRAND_TEAL))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(BRAND_TEAL, RichText::new("👁 PreviewHost 补丁确认：").strong());
-                    ui.strong(&title);
-                    ui.weak(format!("— {}", patch.summary()));
-                    if !state.pending_patch_lines.is_empty() {
-                        let lbl = if state.preview_diff_expanded {
-                            format!("▾ 收起字段 Diff ({})", state.pending_patch_lines.len())
-                        } else {
-                            format!("▸ 展开字段 Diff ({})", state.pending_patch_lines.len())
-                        };
-                        if ui.small_button(lbl).clicked() {
-                            state.preview_diff_expanded = !state.preview_diff_expanded;
+        if let Some((ref title, _, ref patch, _)) = state.pending_patch {
+            let summary_line = format!("— {}", patch.summary());
+            let title_str = title.as_str();
+            let diff_len = state.pending_patch_lines.len();
+            let mut toggle_diff = false;
+            accent_card(ui, p.accent, |ui| {
+                responsive_action_row(
+                    ui,
+                    560.0,
+                    |ui| {
+                        soft_badge(ui, "PreviewHost 补丁", p.accent);
+                        ui.strong(title_str);
+                        ui.label(RichText::new(&summary_line).small().color(p.text_secondary));
+                        if diff_len > 0 {
+                            let lbl = if state.preview_diff_expanded {
+                                format!("▾ 收起 Diff ({diff_len})")
+                            } else {
+                                format!("▸ 展开 Diff ({diff_len})")
+                            };
+                            if ui.small_button(lbl).clicked() {
+                                toggle_diff = true;
+                            }
                         }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("✕ 取消 (Esc)").clicked() {
+                    },
+                    |ui| {
+                        if secondary_button(ui, Some(Icon::X), "取消 (Esc)").clicked() {
                             dismiss = true;
                         }
                         if primary_button(ui, Some(Icon::Check), "确认应用补丁 (Enter)").clicked() {
                             apply_now = true;
                             dismiss = true;
                         }
-                    });
-                });
-                if state.preview_diff_expanded && !state.pending_patch_lines.is_empty() {
+                    },
+                );
+                if state.preview_diff_expanded && diff_len > 0 {
+                    ui.add_space(4.0);
                     ui.separator();
                     ScrollArea::vertical()
                         .id_salt("preview_host_patch_diff_scroll")
@@ -1057,68 +1186,79 @@ pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> Preview
                         });
                 }
             });
+            if toggle_diff {
+                state.preview_diff_expanded = !state.preview_diff_expanded;
+            }
+        }
         if dismiss {
-            state.pending_patch = None;
+            let taken = state.pending_patch.take();
             state.pending_patch_lines.clear();
             state.preview_diff_expanded = false;
-        }
-        if apply_now {
-            state.bus.metrics.suggestions_accepted += 1;
-            return PreviewHostOutcome::ApplyPendingPatch {
-                title,
-                skill_id,
-                patch: Box::new(patch),
-                snapshot: Box::new(snap),
-            };
+            if apply_now {
+                if let Some((title, skill_id, patch, snap)) = taken {
+                    state.bus.metrics.suggestions_accepted += 1;
+                    return PreviewHostOutcome::ApplyPendingPatch {
+                        title,
+                        skill_id,
+                        patch: Box::new(patch),
+                        snapshot: Box::new(snap),
+                    };
+                }
+            }
+            return PreviewHostOutcome::None;
         }
         return PreviewHostOutcome::None;
     }
 
-    let Some(sug) = state.pending_preview.clone() else {
+    if state.pending_preview.is_none() {
         return PreviewHostOutcome::None;
-    };
-    let mut confirmed = None;
+    }
+    let mut confirm_now = false;
     let mut dismiss = false;
 
     if !ui.ctx().wants_keyboard_input() {
         if ui.input(|i| i.key_pressed(Key::Enter)) {
-            confirmed = Some(sug.action.clone());
+            confirm_now = true;
             dismiss = true;
         } else if ui.input(|i| i.key_pressed(Key::Escape)) {
             dismiss = true;
         }
     }
 
-    egui::Frame::group(ui.style())
-        .stroke(egui::Stroke::new(1.5_f32, BRAND_TEAL))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(BRAND_TEAL, RichText::new("👁 PreviewHost 待应用：").strong());
-                ui.strong(&sug.title);
-                ui.weak("—");
-                ui.label(&sug.preview_summary);
-                if !state.pending_soft_diffs.is_empty() {
-                    let lbl = if state.preview_diff_expanded {
-                        format!("▾ 收起逐字段 Diff ({})", state.pending_soft_diffs.len())
-                    } else {
-                        format!("▸ 展开逐字段 Diff ({})", state.pending_soft_diffs.len())
-                    };
-                    if ui.small_button(lbl).clicked() {
-                        state.preview_diff_expanded = !state.preview_diff_expanded;
+    if let Some(ref sug) = state.pending_preview {
+        let mut toggle_diff = false;
+        accent_card(ui, p.accent, |ui| {
+            responsive_action_row(
+                ui,
+                560.0,
+                |ui| {
+                    soft_badge(ui, "PreviewHost", p.accent);
+                    ui.strong(&sug.title);
+                    ui.label(RichText::new(&sug.preview_summary).small().color(p.text_secondary));
+                    if !state.pending_soft_diffs.is_empty() {
+                        let lbl = if state.preview_diff_expanded {
+                            format!("▾ 收起 Diff ({})", state.pending_soft_diffs.len())
+                        } else {
+                            format!("▸ 展开 Diff ({})", state.pending_soft_diffs.len())
+                        };
+                        if ui.small_button(lbl).clicked() {
+                            toggle_diff = true;
+                        }
                     }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("✕ 取消 (Esc)").clicked() {
+                },
+                |ui| {
+                    if secondary_button(ui, Some(Icon::X), "取消 (Esc)").clicked() {
                         dismiss = true;
                     }
                     if primary_button(ui, Some(Icon::Check), "确认应用 (Enter)").clicked() {
-                        confirmed = Some(sug.action.clone());
+                        confirm_now = true;
                         dismiss = true;
                     }
-                });
-            });
+                },
+            );
 
             if state.preview_diff_expanded && !state.pending_soft_diffs.is_empty() {
+                ui.add_space(4.0);
                 ui.separator();
                 ScrollArea::vertical()
                     .id_salt("preview_host_diff_scroll")
@@ -1127,17 +1267,26 @@ pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> Preview
                         for d in state.pending_soft_diffs.iter().take(40) {
                             ui.horizontal_wrapped(|ui| {
                                 ui.monospace(format!("[{}] {}", d.rule, d.location));
-                                ui.colored_label(DANGER_RED, format!("- {}", d.before));
+                                ui.colored_label(p.danger, format!("- {}", d.before));
                                 ui.label("→");
-                                ui.colored_label(SUCCESS_GREEN, format!("+ {}", d.after));
+                                ui.colored_label(p.success, format!("+ {}", d.after));
                             });
                         }
                     });
             }
         });
+        if toggle_diff {
+            state.preview_diff_expanded = !state.preview_diff_expanded;
+        }
+    }
 
+    let mut confirmed = None;
     if dismiss {
-        state.pending_preview = None;
+        if let Some(sug) = state.pending_preview.take() {
+            if confirm_now {
+                confirmed = Some(sug.action);
+            }
+        }
         state.pending_soft_diffs.clear();
         state.preview_diff_expanded = false;
     }
@@ -1175,47 +1324,77 @@ pub fn show_job_tray_window(ctx: &egui::Context, state: &mut CopilotState) -> Op
     }
     let mut open = state.job_tray_open;
     let mut jump_node: Option<String> = None;
-    egui::Window::new("⚙ 后台任务托盘 (JobTray)")
+    responsive_window("后台任务托盘", ctx, [480.0, 280.0])
         .open(&mut open)
-        .default_size([480.0, 280.0])
         .resizable(true)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.strong(format!(
-                    "运行中 {} · 总计 {}",
-                    state.bus.active_jobs_count(),
-                    state.bus.jobs.len()
-                ));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let p = palette(ui.ctx());
+            let active_jobs = state.bus.active_jobs_count();
+            let total_jobs = state.bus.jobs.len();
+            responsive_action_row(
+                ui,
+                300.0,
+                |ui| {
+                    ui.strong(format!("运行中 {active_jobs} · 总计 {total_jobs}"));
+                },
+                |ui| {
                     if ui.small_button("清空已完成").clicked() {
                         state.bus.clear_finished_jobs();
                     }
-                });
-            });
-            ui.separator();
+                },
+            );
+            ui.add_space(4.0);
             if state.bus.jobs.is_empty() {
                 ui.weak("当前无后台任务。");
             } else {
                 let mut cancel_id = None;
+                let jw_bucket = (ui.available_width() / 16.0).round() as i32;
+                if state.last_job_width_bucket != jw_bucket
+                    || state.job_heights.len() != state.bus.jobs.len()
+                {
+                    state.last_job_width_bucket = jw_bucket;
+                    state.job_heights = vec![54.0; state.bus.jobs.len()];
+                }
+                let jobs = &state.bus.jobs;
+                let job_heights = &mut state.job_heights;
                 ScrollArea::vertical()
                     .id_salt("job_tray_scroll")
-                    .show(ui, |ui| {
-                        for job in &state.bus.jobs {
-                            egui::Frame::group(ui.style()).show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let col = if job.failed {
-                                        DANGER_RED
-                                    } else if job.done {
-                                        SUCCESS_GREEN
-                                    } else {
-                                        BRAND_TEAL
-                                    };
-                                    ui.colored_label(col, RichText::new(&job.label).strong());
-                                    if let Some(eta) = job.eta_hint() {
-                                        ui.weak(eta);
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
+                    .show_viewport(ui, |ui, viewport| {
+                        let content_top = ui.cursor().min.y;
+                        let spacing_y = ui.spacing().item_spacing.y;
+                        let overscan = 120.0_f32;
+                        let avail_w = ui.available_width().max(1.0);
+                        for (j_idx, job) in jobs.iter().enumerate() {
+                            let est_h = job_heights.get(j_idx).copied().unwrap_or(54.0);
+                            let local_y = ui.cursor().min.y - content_top;
+                            if local_y + est_h < viewport.min.y - overscan
+                                || local_y > viewport.max.y + overscan
+                            {
+                                ui.allocate_exact_size(
+                                    egui::vec2(avail_w, (est_h - spacing_y).max(0.0)),
+                                    egui::Sense::hover(),
+                                );
+                                continue;
+                            }
+                            let col = if job.failed {
+                                p.danger
+                            } else if job.done {
+                                p.success
+                            } else {
+                                p.accent_text
+                            };
+                            let start_y = ui.cursor().min.y;
+                            ui.push_id(j_idx, |ui| {
+                                accent_card(ui, col, |ui| {
+                                    responsive_action_row(
+                                        ui,
+                                        320.0,
+                                        |ui| {
+                                            ui.colored_label(col, RichText::new(&job.label).strong());
+                                            if let Some(eta) = job.eta_hint() {
+                                                ui.weak(eta);
+                                            }
+                                        },
                                         |ui| {
                                             if !job.done
                                                 && job.cancellable
@@ -1225,19 +1404,23 @@ pub fn show_job_tray_window(ctx: &egui::Context, state: &mut CopilotState) -> Op
                                                 cancel_id = Some(job.id.clone());
                                             }
                                             if let Some(ref tn) = job.target_node {
-                                                if ui.small_button("📍 定位").clicked() {
+                                                if ui.small_button("定位").clicked() {
                                                     jump_node = Some(tn.clone());
                                                 }
                                             }
                                             ui.weak(&job.status);
                                         },
                                     );
+                                    if let Some(prog) = job.progress {
+                                        ui.add(egui::ProgressBar::new(prog).desired_height(6.0));
+                                    }
                                 });
-                                if let Some(prog) = job.progress {
-                                    ui.add(egui::ProgressBar::new(prog).desired_height(6.0));
-                                }
+                                ui.add_space(4.0);
                             });
-                            ui.add_space(4.0);
+                            let measured_h = (ui.cursor().min.y - start_y).max(28.0);
+                            if let Some(slot) = job_heights.get_mut(j_idx) {
+                                *slot = measured_h;
+                            }
                         }
                     });
                 if let Some(cid) = cancel_id {
@@ -1266,11 +1449,11 @@ pub fn show_goal_sandbox_dialog(
     let mut open = state.goal_modal_open;
     let mut close_after = false;
 
-    egui::Window::new("🎯 Goal 目标规划与课程沙箱预演")
+    responsive_window("Goal 目标规划与课程沙箱预演", ctx, [680.0, 500.0])
         .open(&mut open)
-        .default_size([680.0, 500.0])
         .resizable(true)
         .show(ctx, |ui| {
+            let p_goal = palette(ui.ctx());
             let mut trigger_async_sandbox = false;
             let mut trigger_expand_goal: Option<String> = None;
             if let Some(ref mut plan) = state.goal_plan {
@@ -1280,16 +1463,16 @@ pub fn show_goal_sandbox_dialog(
                 let selected_cnt = plan.steps.iter().filter(|s| s.selected).count();
                 ScrollArea::vertical()
                     .id_salt("goal_steps_scroll")
-                    .max_height(180.0)
+                    .max_height(flexible_scroll_height(ui, 220.0, 110.0))
                     .show(ui, |ui| {
                         for step in &mut plan.steps {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 let prev = step.selected;
                                 ui.add_enabled(
                                     prev || selected_cnt < MAX_GOAL_STEPS,
                                     egui::Checkbox::new(&mut step.selected, &step.title),
                                 );
-                                pill_badge(ui, &step.badge, BRAND_TEAL, Color32::WHITE);
+                                soft_badge(ui, &step.badge, p_goal.accent_text);
                                 if !step.depends_on.is_empty() {
                                     ui.weak(format!("依赖: {}", step.depends_on.join(", ")));
                                 }
@@ -1336,7 +1519,7 @@ pub fn show_goal_sandbox_dialog(
                         trigger_expand_goal = Some(plan.goal_text.clone());
                     }
                     if goal_running {
-                        ui.spinner();
+                        throttled_busy_indicator(ui, p_goal.accent);
                         ui.weak("沙箱推演中...");
                     }
                 });
@@ -1352,10 +1535,11 @@ pub fn show_goal_sandbox_dialog(
                     state.goal_error = None;
                     state.goal_running = true;
                     let _ = state.register_cancellable_job("skill.goal", "Goal 异步沙箱预演", None);
-                    let store_clone = store.clone();
+                    let store_clone = store.snapshot_without_history();
                     let client = Arc::clone(ai_client);
                     let cfg = ai_cfg.clone();
                     let tx = state.bg_tx.clone();
+                    let repaint = ctx.clone();
                     rt.spawn(async move {
                         let preview = run_goal_in_sandbox_async(
                             &store_clone,
@@ -1365,9 +1549,11 @@ pub fn show_goal_sandbox_dialog(
                         )
                         .await;
                         let _ = tx.send(CopilotBgEvent::GoalSandboxDone(preview));
+                        repaint.request_repaint();
                     });
                 }
             } else if let Some(gtxt) = trigger_expand_goal {
+                state.repaint_ctx = Some(ctx.clone());
                 state.start_goal_expand_llm(gtxt, store, Arc::clone(ai_client), ai_cfg.clone(), rt);
             }
 
@@ -1496,11 +1682,11 @@ pub fn show_experience_review_modals(
 ) -> Option<String> {
     let mut status_msg = None;
 
-    if state.review_modal_body.is_some() {
+    state.repaint_ctx = Some(ctx.clone());
+    let mut close_review = false;
+    if let Some(ref body) = state.review_modal_body {
         let mut open = true;
-        let title = state.review_modal_title.clone();
-        let body = state.review_modal_body.clone().unwrap_or_default();
-        egui::Window::new(title)
+        egui::Window::new(state.review_modal_title.as_str())
             .open(&mut open)
             .default_size([560.0, 380.0])
             .resizable(true)
@@ -1508,7 +1694,7 @@ pub fn show_experience_review_modals(
                 ScrollArea::vertical()
                     .id_salt("exp_review_modal_scroll")
                     .show(ui, |ui| {
-                        let mut ro = body.clone();
+                        let mut ro: &str = body.as_str();
                         ui.add(
                             TextEdit::multiline(&mut ro)
                                 .desired_width(f32::INFINITY)
@@ -1523,8 +1709,11 @@ pub fn show_experience_review_modals(
                 });
             });
         if !open {
-            state.review_modal_body = None;
+            close_review = true;
         }
+    }
+    if close_review {
+        state.review_modal_body = None;
     }
 
     if state.outline_modal_open {

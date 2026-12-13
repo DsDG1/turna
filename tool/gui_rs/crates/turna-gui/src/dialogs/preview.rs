@@ -24,7 +24,7 @@ use turna_media::{
 };
 
 use crate::settings::AppSettings;
-use crate::theme::{BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
+use crate::theme::{BRAND_TEAL, SUCCESS_GREEN, WARN_AMBER};
 
 enum PreviewBgEvent {
     SectionPublished {
@@ -37,6 +37,8 @@ enum PreviewBgEvent {
         result: Result<Vec<PreviewFeedbackItem>, String>,
     },
     ScpPublished(Result<String, String>),
+    LocalServerStarted(Result<LocalPreviewServerHandle, String>),
+    StaticSiteExported(Result<PathBuf, String>),
 }
 
 pub struct PreviewDialogState {
@@ -54,11 +56,16 @@ pub struct PreviewDialogState {
     pub extra_revision_note: String,
     pub busy: bool,
     pub status: Option<(bool, String)>,
-    rx: Option<mpsc::Receiver<PreviewBgEvent>>,
+    /// Cached `(store_revision, section_id, content_hash)` to avoid per-frame SHA-256 hashing.
+    cached_section_hash: Option<(u64, String, String)>,
+    busy_ops: usize,
+    tx: mpsc::Sender<PreviewBgEvent>,
+    rx: mpsc::Receiver<PreviewBgEvent>,
 }
 
 impl Default for PreviewDialogState {
     fn default() -> Self {
+        let (tx, rx) = mpsc::channel();
         Self {
             open: false,
             out_dir: String::new(),
@@ -74,7 +81,10 @@ impl Default for PreviewDialogState {
             extra_revision_note: String::new(),
             busy: false,
             status: None,
-            rx: None,
+            cached_section_hash: None,
+            busy_ops: 0,
+            tx,
+            rx,
         }
     }
 }
@@ -112,6 +122,27 @@ impl PreviewDialogState {
         self.selected_section_id.clear();
         self.out_dir.clear();
         self.status = None;
+        self.cached_section_hash = None;
+    }
+
+    fn section_hash_cached(&mut self, store: &CourseStore, section_id: &str) -> Option<&str> {
+        let rev = store.revision();
+        let hit = self
+            .cached_section_hash
+            .as_ref()
+            .is_some_and(|(r, sid, _)| *r == rev && sid == section_id);
+        if !hit {
+            let sec = store.bundle.sections.iter().find(|s| s.id == section_id)?;
+            let hash = section_content_hash(sec);
+            self.cached_section_hash = Some((rev, section_id.to_string(), hash));
+        }
+        self.cached_section_hash.as_ref().map(|(_, _, h)| h.as_str())
+    }
+
+    fn begin_bg_op(&mut self) -> mpsc::Sender<PreviewBgEvent> {
+        self.busy_ops = self.busy_ops.saturating_add(1);
+        self.busy = true;
+        self.tx.clone()
     }
 
     pub fn ensure_loaded(&mut self, store: &CourseStore, settings: &AppSettings) {
@@ -227,6 +258,15 @@ impl PreviewDialogState {
     }
 
     pub fn start_ssh_publish_section(&mut self, store: &CourseStore, section_id: &str) {
+        self.start_ssh_publish_section_with_ctx(store, section_id, None);
+    }
+
+    fn start_ssh_publish_section_with_ctx(
+        &mut self,
+        store: &CourseStore,
+        section_id: &str,
+        ctx: Option<egui::Context>,
+    ) {
         let Some(sec) = store.bundle.sections.iter().find(|s| s.id == section_id).cloned() else {
             self.status = Some((false, format!("未找到章节 {section_id}")));
             return;
@@ -240,9 +280,7 @@ impl PreviewDialogState {
             .unwrap_or_default();
         let ssh_target = self.ssh_rpc_target.clone();
         let sid = section_id.to_string();
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        self.busy = true;
+        let tx = self.begin_bg_op();
         self.status = Some((true, format!("正在通过 SSH ({ssh_target}) 发布章节 {sid}...")));
         std::thread::spawn(move || {
             let client = SshPreviewClient::new(ssh_target);
@@ -251,123 +289,135 @@ impl PreviewDialogState {
                 section_id: sid,
                 result,
             });
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
         });
     }
 
     pub fn poll(&mut self, store: &CourseStore) {
-        let mut clear = false;
-        if let Some(rx) = &self.rx {
-            while let Ok(ev) = rx.try_recv() {
-                self.busy = false;
-                clear = true;
-                match ev {
-                    PreviewBgEvent::SectionPublished { section_id, result } => match result {
-                        Ok(pub_res) => {
-                            let st = self
-                                .preview_state
-                                .sections
-                                .entry(section_id.clone())
-                                .or_default();
+        while let Ok(ev) = self.rx.try_recv() {
+            self.busy_ops = self.busy_ops.saturating_sub(1);
+            self.busy = self.busy_ops > 0;
+            match ev {
+                PreviewBgEvent::SectionPublished { section_id, result } => match result {
+                    Ok(pub_res) => {
+                        let st = self
+                            .preview_state
+                            .sections
+                            .entry(section_id.clone())
+                            .or_default();
+                        let settled = st.settle_pending_after_publish(
+                            pub_res.preview_id.clone(),
+                            pub_res.url.clone(),
+                            pub_res.revision,
+                            pub_res.content_hash.clone(),
+                        );
+                        self.preview_state.ssh_target = self.ssh_rpc_target.clone();
+                        if let Some(dir) = &store.course_dir {
+                            let _ = save_preview_state(dir, &self.preview_state);
+                            if !settled.is_empty() {
+                                let _ = mark_feedback_handled(dir, &settled);
+                                self.feedback_items = load_preview_feedback(dir);
+                            }
+                        }
+                        let settled_note = if settled.is_empty() {
+                            String::new()
+                        } else {
+                            format!("，已结案 {} 条待处理反馈", settled.len())
+                        };
+                        self.status = Some((
+                            true,
+                            format!(
+                                "已发布章节 {section_id}（第 {} 版）：{}{settled_note}",
+                                pub_res.revision, pub_res.url
+                            ),
+                        ));
+                    }
+                    Err(e) => {
+                        self.status =
+                            Some((false, format!("SSH 发布失败（待结案反馈保持未处理）：{e}")));
+                    }
+                },
+                PreviewBgEvent::CoursePublished(result) => match result {
+                    Ok(res) => {
+                        self.preview_state.course_id = res.course_id.clone();
+                        self.preview_state.course_url = res.url.clone();
+                        self.preview_state.ssh_target = self.ssh_rpc_target.clone();
+                        let mut settled_all = Vec::new();
+                        for (sid, sres) in res.section_states {
+                            let st = self.preview_state.sections.entry(sid).or_default();
                             let settled = st.settle_pending_after_publish(
-                                pub_res.preview_id.clone(),
-                                pub_res.url.clone(),
-                                pub_res.revision,
-                                pub_res.content_hash.clone(),
+                                sres.preview_id,
+                                sres.url,
+                                sres.revision,
+                                sres.content_hash,
                             );
-                            self.preview_state.ssh_target = self.ssh_rpc_target.clone();
-                            if let Some(dir) = &store.course_dir {
-                                let _ = save_preview_state(dir, &self.preview_state);
-                                if !settled.is_empty() {
-                                    let _ = mark_feedback_handled(dir, &settled);
-                                    self.feedback_items = load_preview_feedback(dir);
-                                }
+                            settled_all.extend(settled);
+                        }
+                        if let Some(dir) = &store.course_dir {
+                            let _ = save_preview_state(dir, &self.preview_state);
+                            if !settled_all.is_empty() {
+                                let _ = mark_feedback_handled(dir, &settled_all);
+                                self.feedback_items = load_preview_feedback(dir);
                             }
-                            let settled_note = if settled.is_empty() {
-                                String::new()
+                        }
+                        self.status = Some((true, format!("已发布整门课程预览：{}", res.url)));
+                    }
+                    Err(e) => self.status = Some((false, format!("发布整门课程失败：{e}"))),
+                },
+                PreviewBgEvent::FeedbackPulled { section_id, result } => match result {
+                    Ok(remote_items) => {
+                        let handled_set: BTreeSet<String> = self
+                            .preview_state
+                            .sections
+                            .get(&section_id)
+                            .map(|s| s.handled_feedback_ids.iter().cloned().collect())
+                            .unwrap_or_default();
+                        let mut merged = self.feedback_items.clone();
+                        let mut added = 0usize;
+                        for mut item in remote_items {
+                            if handled_set.contains(&item.id) {
+                                item.handled = true;
+                            }
+                            if let Some(existing) = merged.iter_mut().find(|m| m.id == item.id) {
+                                existing.comment = item.comment;
+                                existing.handled = existing.handled || item.handled;
                             } else {
-                                format!("，已结案 {} 条待处理反馈", settled.len())
-                            };
-                            self.status = Some((
-                                true,
-                                format!(
-                                    "已发布章节 {section_id}（第 {} 版）：{}{settled_note}",
-                                    pub_res.revision, pub_res.url
-                                ),
-                            ));
-                        }
-                        Err(e) => {
-                            self.status = Some((false, format!("SSH 发布失败（待结案反馈保持未处理）：{e}")));
-                        }
-                    },
-                    PreviewBgEvent::CoursePublished(result) => match result {
-                        Ok(res) => {
-                            self.preview_state.course_id = res.course_id.clone();
-                            self.preview_state.course_url = res.url.clone();
-                            self.preview_state.ssh_target = self.ssh_rpc_target.clone();
-                            let mut settled_all = Vec::new();
-                            for (sid, sres) in res.section_states {
-                                let st = self.preview_state.sections.entry(sid).or_default();
-                                let settled = st.settle_pending_after_publish(
-                                    sres.preview_id,
-                                    sres.url,
-                                    sres.revision,
-                                    sres.content_hash,
-                                );
-                                settled_all.extend(settled);
+                                merged.push(item);
+                                added += 1;
                             }
-                            if let Some(dir) = &store.course_dir {
-                                let _ = save_preview_state(dir, &self.preview_state);
-                                if !settled_all.is_empty() {
-                                    let _ = mark_feedback_handled(dir, &settled_all);
-                                    self.feedback_items = load_preview_feedback(dir);
-                                }
-                            }
-                            self.status = Some((true, format!("已发布整门课程预览：{}", res.url)));
                         }
-                        Err(e) => self.status = Some((false, format!("发布整门课程失败：{e}"))),
-                    },
-                    PreviewBgEvent::FeedbackPulled { section_id, result } => match result {
-                        Ok(remote_items) => {
-                            let handled_set: BTreeSet<String> = self
-                                .preview_state
-                                .sections
-                                .get(&section_id)
-                                .map(|s| s.handled_feedback_ids.iter().cloned().collect())
-                                .unwrap_or_default();
-                            let mut merged = self.feedback_items.clone();
-                            let mut added = 0usize;
-                            for mut item in remote_items {
-                                if handled_set.contains(&item.id) {
-                                    item.handled = true;
-                                }
-                                if let Some(existing) = merged.iter_mut().find(|m| m.id == item.id) {
-                                    existing.comment = item.comment;
-                                    existing.handled = existing.handled || item.handled;
-                                } else {
-                                    merged.push(item);
-                                    added += 1;
-                                }
-                            }
-                            self.feedback_items = merged;
-                            if let Some(dir) = &store.course_dir {
-                                let _ = turna_media::save_preview_feedback(dir, &self.feedback_items);
-                            }
-                            self.status = Some((
-                                true,
-                                format!("已从远程拉取反馈（新增 {added} 条）"),
-                            ));
+                        self.feedback_items = merged;
+                        if let Some(dir) = &store.course_dir {
+                            let _ = turna_media::save_preview_feedback(dir, &self.feedback_items);
                         }
-                        Err(e) => self.status = Some((false, format!("拉取远程反馈失败：{e}"))),
-                    },
-                    PreviewBgEvent::ScpPublished(res) => match res {
-                        Ok(msg) => self.status = Some((true, msg)),
-                        Err(e) => self.status = Some((false, e)),
-                    },
-                }
+                        self.status = Some((true, format!("已从远程拉取反馈（新增 {added} 条）")));
+                    }
+                    Err(e) => self.status = Some((false, format!("拉取远程反馈失败：{e}"))),
+                },
+                PreviewBgEvent::ScpPublished(res) => match res {
+                    Ok(msg) => self.status = Some((true, msg)),
+                    Err(e) => self.status = Some((false, e)),
+                },
+                PreviewBgEvent::LocalServerStarted(res) => match res {
+                    Ok(handle) => {
+                        let url = handle.url.clone();
+                        if let Some(mut old) = self.server.replace(handle) {
+                            old.stop();
+                        }
+                        self.status = Some((true, format!("本地审校服务已启动：{url}")));
+                    }
+                    Err(e) => self.status = Some((false, e)),
+                },
+                PreviewBgEvent::StaticSiteExported(res) => match res {
+                    Ok(idx) => {
+                        self.status =
+                            Some((true, format!("已生成静态预览站：{}", idx.display())));
+                    }
+                    Err(e) => self.status = Some((false, format!("生成失败: {e}"))),
+                },
             }
-        }
-        if clear {
-            self.rx = None;
         }
     }
 }
@@ -381,7 +431,7 @@ pub fn show_preview_dialog(
 ) -> PreviewDialogAction {
     state.poll(store);
     if state.busy {
-        ctx.request_repaint();
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
     if !state.open {
         return PreviewDialogAction::None;
@@ -395,31 +445,35 @@ pub fn show_preview_dialog(
 
     let mut action = PreviewDialogAction::None;
     let mut open = state.open;
-    egui::Window::new("🌐 网页审校预览与反馈修订")
+    let p = crate::theme::palette(ctx);
+    crate::ui_kit::responsive_window("网页审校预览与反馈修订", ctx, [780.0, 620.0])
         .open(&mut open)
-        .default_size([780.0, 620.0])
         .resizable(true)
         .show(ctx, |ui| {
+            ScrollArea::vertical()
+                .id_salt("preview_dialog_outer_scroll")
+                .show(ui, |ui| {
             // 1. Remote SSH Preview RPC
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
+            crate::ui_kit::inset_panel(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new("1. 远程 SSH 预览服务 (course_preview RPC)")
                             .strong()
-                            .color(BRAND_TEAL),
+                            .color(p.accent_text),
                     );
                     if state.busy {
                         ui.spinner();
                         ui.weak("SSH 同步中...");
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("SSH 别名:");
-                    if ui
-                        .add(TextEdit::singleline(&mut state.ssh_rpc_target).desired_width(140.0))
-                        .changed()
-                    {
+                    let ssh_resp = ui
+                        .add(TextEdit::singleline(&mut state.ssh_rpc_target).desired_width(140.0));
+                    if ssh_resp.changed() {
                         settings.preview_ssh_target = state.ssh_rpc_target.clone();
+                    }
+                    if ssh_resp.lost_focus() {
                         settings.save();
                     }
                     ui.label("目标章节:");
@@ -437,16 +491,8 @@ pub fn show_preview_dialog(
                         });
                 });
 
-                let cur_sec = store
-                    .bundle
-                    .sections
-                    .iter()
-                    .find(|s| s.id == state.selected_section_id);
-                let cur_sec_state = state
-                    .preview_state
-                    .sections
-                    .get(&state.selected_section_id)
-                    .cloned();
+                let selected_sid = state.selected_section_id.clone();
+                let cur_sec_state = state.preview_state.sections.get(&selected_sid).cloned();
                 if let Some(ref st) = cur_sec_state {
                     if !st.url.is_empty() {
                         ui.horizontal(|ui| {
@@ -458,9 +504,9 @@ pub fn show_preview_dialog(
                             }
                         });
                     }
-                    let dirty_str = cur_sec
-                        .map(|s| section_content_hash(s) != st.published_hash)
-                        .unwrap_or(false);
+                    let dirty_str = state
+                        .section_hash_cached(store, &selected_sid)
+                        .is_some_and(|h| h != st.published_hash);
                     let rev_msg = if st.published_revision == 0 {
                         "尚未发布到远程预览服务。".to_string()
                     } else if dirty_str {
@@ -494,7 +540,7 @@ pub fn show_preview_dialog(
                         .clicked()
                     {
                         let sid = state.selected_section_id.clone();
-                        state.start_ssh_publish_section(store, &sid);
+                        state.start_ssh_publish_section_with_ctx(store, &sid, Some(ctx.clone()));
                     }
                     if ui
                         .add_enabled(!state.busy, egui::Button::new("📚 发布整门课程预览"))
@@ -504,14 +550,14 @@ pub fn show_preview_dialog(
                             let bundle = store.bundle.clone();
                             let target = state.ssh_rpc_target.clone();
                             let cid = state.preview_state.course_id.clone();
-                            let (tx, rx) = mpsc::channel();
-                            state.rx = Some(rx);
-                            state.busy = true;
+                            let tx = state.begin_bg_op();
+                            let ctx_c = ctx.clone();
                             state.status = Some((true, format!("正在发布整门课程至 {target}...")));
                             std::thread::spawn(move || {
                                 let client = SshPreviewClient::new(target);
                                 let res = client.publish_course(&bundle, &dir, &cid, "");
                                 let _ = tx.send(PreviewBgEvent::CoursePublished(res));
+                                ctx_c.request_repaint();
                             });
                         }
                     }
@@ -530,9 +576,8 @@ pub fn show_preview_dialog(
                             let pid = st.preview_id.clone();
                             let sid = state.selected_section_id.clone();
                             let target = state.ssh_rpc_target.clone();
-                            let (tx, rx) = mpsc::channel();
-                            state.rx = Some(rx);
-                            state.busy = true;
+                            let tx = state.begin_bg_op();
+                            let ctx_c = ctx.clone();
                             std::thread::spawn(move || {
                                 let client = SshPreviewClient::new(target);
                                 let res = client.feedback(&pid, &sid);
@@ -540,6 +585,7 @@ pub fn show_preview_dialog(
                                     section_id: sid,
                                     result: res,
                                 });
+                                ctx_c.request_repaint();
                             });
                         }
                     }
@@ -559,19 +605,22 @@ pub fn show_preview_dialog(
                     ui.label("端口:");
                     ui.add(egui::DragValue::new(&mut state.local_port).range(1024..=65535));
                     if state.server.is_none() {
-                        if ui.button("▶ 启动本地审校服务").clicked() {
+                        if ui
+                            .add_enabled(!state.busy, egui::Button::new("▶ 启动本地审校服务"))
+                            .clicked()
+                        {
                             if let Some(dir) = store.course_dir.clone() {
                                 let bundle = store.bundle.clone();
                                 let port = state.local_port;
-                                match rt.block_on(start_local_preview_server(bundle, dir, port)) {
-                                    Ok(handle) => {
-                                        let url = handle.url.clone();
-                                        state.server = Some(handle);
-                                        state.status =
-                                            Some((true, format!("本地审校服务已启动：{url}")));
-                                    }
-                                    Err(e) => state.status = Some((false, e)),
-                                }
+                                let tx = state.begin_bg_op();
+                                let ctx_c = ctx.clone();
+                                state.status =
+                                    Some((true, format!("正在启动本地审校服务 (端口 {port})...")));
+                                rt.spawn(async move {
+                                    let res = start_local_preview_server(bundle, dir, port).await;
+                                    let _ = tx.send(PreviewBgEvent::LocalServerStarted(res));
+                                    ctx_c.request_repaint();
+                                });
                             }
                         }
                     } else {
@@ -638,44 +687,56 @@ pub fn show_preview_dialog(
                 if state.feedback_items.is_empty() {
                     ui.weak("暂无审校批注。可从远程拉取反馈，或启动本地服务后在浏览器点击「💬 批注」。");
                 } else {
+                    let total_fb = state.feedback_items.len();
                     ScrollArea::vertical()
                         .id_salt("preview_feedback_scroll")
                         .max_height(150.0)
-                        .show(ui, |ui| {
-                            for fb in &state.feedback_items {
-                                ui.horizontal_wrapped(|ui| {
-                                    let mut checked = state.selected_feedback_ids.contains(&fb.id);
-                                    if ui.checkbox(&mut checked, "").changed() {
-                                        if checked {
-                                            state.selected_feedback_ids.insert(fb.id.clone());
-                                        } else {
-                                            state.selected_feedback_ids.remove(&fb.id);
+                        .show_rows(ui, 24.0, total_fb, |ui, row_range| {
+                            let start = row_range.start.min(total_fb);
+                            let end = row_range.end.min(total_fb);
+                            for idx in start..end {
+                                let fb = &state.feedback_items[idx];
+                                ui.push_id(idx, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let mut checked =
+                                            state.selected_feedback_ids.contains(&fb.id);
+                                        if ui.checkbox(&mut checked, "").changed() {
+                                            if checked {
+                                                state.selected_feedback_ids.insert(fb.id.clone());
+                                            } else {
+                                                state.selected_feedback_ids.remove(&fb.id);
+                                            }
                                         }
-                                    }
-                                    if fb.handled {
-                                        ui.colored_label(SUCCESS_GREEN, "[已处理]");
-                                    } else {
-                                        ui.colored_label(WARN_AMBER, "[待处理]");
-                                    }
-                                    ui.weak(format!("[{}]", fb.category));
-                                    if !fb.location.trim().is_empty() {
-                                        ui.monospace(&fb.location);
-                                    } else {
-                                        ui.monospace(format!("{}/{}", fb.section_id, fb.lesson_id));
-                                    }
-                                    ui.strong(&fb.author);
-                                    ui.label(&fb.comment);
+                                        if fb.handled {
+                                            ui.colored_label(SUCCESS_GREEN, "[已处理]");
+                                        } else {
+                                            ui.colored_label(WARN_AMBER, "[待处理]");
+                                        }
+                                        ui.weak(format!("[{}]", fb.category));
+                                        if !fb.location.trim().is_empty() {
+                                            ui.monospace(&fb.location);
+                                        } else {
+                                            ui.monospace(format!(
+                                                "{}/{}",
+                                                fb.section_id, fb.lesson_id
+                                            ));
+                                        }
+                                        ui.strong(&fb.author);
+                                        ui.add(egui::Label::new(&fb.comment).truncate())
+                                            .on_hover_text(&fb.comment);
+                                    });
                                 });
                             }
                         });
                 }
 
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("补充要求:");
+                    let nw = crate::ui_kit::clamped_field_width(ui, 290.0, 140.0);
                     ui.add(
                         TextEdit::singleline(&mut state.extra_revision_note)
                             .hint_text("可选：补充给 AI 的修订说明...")
-                            .desired_width(290.0),
+                            .desired_width(nw),
                     );
                     if ui
                         .add_enabled(
@@ -701,21 +762,24 @@ pub fn show_preview_dialog(
                                 ),
                             ));
                         } else if let Some(first) = chosen.first() {
+                            let target_sec_id = first.section_id.clone();
                             if let Some(sec) = store
                                 .bundle
                                 .sections
                                 .iter()
-                                .find(|s| s.id == first.section_id)
+                                .find(|s| s.id == target_sec_id)
                             {
                                 let prompt = build_feedback_revision_prompt(
                                     sec,
                                     &chosen,
                                     &state.extra_revision_note,
                                 );
-                                let target_sec_id = first.section_id.clone();
                                 let fb_ids: Vec<String> =
                                     chosen.iter().map(|f| f.id.clone()).collect();
-                                let expected_section_hash = section_content_hash(sec);
+                                let expected_section_hash = state
+                                    .section_hash_cached(store, &target_sec_id)
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| section_content_hash(sec));
                                 // NOTE: Do NOT call mark_pending_feedback yet — wait until AI revision
                                 // passes validation and is confirmed/applied in Diff dialog!
                                 action = PreviewDialogAction::RequestAiRevisionFromFeedback {
@@ -727,7 +791,7 @@ pub fn show_preview_dialog(
                             } else {
                                 state.status = Some((
                                     false,
-                                    format!("当前课程中不存在章节 {}", first.section_id),
+                                    format!("当前课程中不存在章节 {target_sec_id}"),
                                 ));
                             }
                         }
@@ -738,45 +802,49 @@ pub fn show_preview_dialog(
             ui.add_space(6.0);
 
             // 4. Static HTML export & SCP publish
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            crate::ui_kit::inset_panel(ui, |ui| {
                 ui.label(
                     RichText::new("4. 静态 HTML 导出与 SCP 发布")
                         .strong()
-                        .color(BRAND_TEAL),
+                        .color(p.accent_text),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("本地目录:");
-                    ui.add(TextEdit::singleline(&mut state.out_dir).desired_width(340.0));
-                    if ui.button("生成静态站").clicked() {
-                        match export_course_preview_site(
-                            &store.bundle,
-                            PathBuf::from(&state.out_dir),
-                        ) {
-                            Ok(idx) => {
-                                state.status = Some((
-                                    true,
-                                    format!("已生成静态预览站：{}", idx.display()),
-                                ));
-                            }
-                            Err(e) => state.status = Some((false, format!("生成失败: {e}"))),
-                        }
+                    let ow = crate::ui_kit::clamped_field_width(ui, 340.0, 96.0);
+                    ui.add(TextEdit::singleline(&mut state.out_dir).desired_width(ow));
+                    if ui
+                        .add_enabled(!state.busy, egui::Button::new("生成静态站"))
+                        .clicked()
+                    {
+                        let bundle = store.bundle.clone();
+                        let out_dir = PathBuf::from(&state.out_dir);
+                        let tx = state.begin_bg_op();
+                        let ctx_c = ctx.clone();
+                        state.status = Some((true, "正在后台生成静态预览站...".to_string()));
+                        rt.spawn_blocking(move || {
+                            let res = export_course_preview_site(&bundle, out_dir)
+                                .map_err(|e| e.to_string());
+                            let _ = tx.send(PreviewBgEvent::StaticSiteExported(res));
+                            ctx_c.request_repaint();
+                        });
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("SCP 目标:");
-                    ui.add(TextEdit::singleline(&mut state.scp_target).desired_width(340.0));
+                    let sw = crate::ui_kit::clamped_field_width(ui, 340.0, 96.0);
+                    ui.add(TextEdit::singleline(&mut state.scp_target).desired_width(sw));
                     if ui
-                        .add_enabled(!state.busy, egui::Button::new("🚀 SCP 发布"))
+                        .add_enabled(!state.busy, egui::Button::new("SCP 发布"))
                         .clicked()
                     {
                         let local = PathBuf::from(&state.out_dir);
                         let target = state.scp_target.clone();
-                        let (tx, rx) = mpsc::channel();
-                        state.rx = Some(rx);
-                        state.busy = true;
+                        let tx = state.begin_bg_op();
+                        let ctx_c = ctx.clone();
                         std::thread::spawn(move || {
                             let res = publish_preview_via_scp(&local, &target);
                             let _ = tx.send(PreviewBgEvent::ScpPublished(res));
+                            ctx_c.request_repaint();
                         });
                     }
                 });
@@ -784,8 +852,9 @@ pub fn show_preview_dialog(
 
             if let Some((ok, msg)) = &state.status {
                 ui.add_space(4.0);
-                ui.colored_label(if *ok { SUCCESS_GREEN } else { DANGER_RED }, msg);
+                ui.colored_label(if *ok { p.success } else { p.danger }, msg);
             }
+                });
         });
 
     state.open = open;

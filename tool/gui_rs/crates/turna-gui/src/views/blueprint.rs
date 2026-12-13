@@ -15,14 +15,68 @@ use turna_course_core::{
 };
 
 use crate::dialogs::pick_course_media_file;
-use crate::theme::{BRAND_TEAL, DANGER_RED, WARN_AMBER};
-use crate::views::editor::show_interaction_item_editor;
+use crate::icons::Icon;
+use crate::theme::{interaction_category_color, palette};
+use crate::ui_kit::{
+    accent_card, clamped_field_width, clamped_width, icon_only_button, inset_panel,
+    responsive_action_row, soft_badge, titled_card,
+};
+use crate::views::editor::{
+    edit_json_str_multiline, edit_json_str_singleline, edit_json_str_with_fallback_multiline,
+    edit_json_str_with_fallback_singleline, searchable_ref_add_picker, searchable_ref_picker,
+    show_interaction_item_editor_indexed, truncate_preview, ResourceLookup,
+};
+
+#[derive(Default)]
+pub(crate) struct DialogueStageCache {
+    key: Option<(String, u64)>,
+    valid_ids: HashSet<String>,
+    sorted_ids: Vec<String>,
+}
+
+impl DialogueStageCache {
+    pub fn clear(&mut self) {
+        self.key = None;
+        self.valid_ids.clear();
+        self.sorted_ids.clear();
+    }
+
+    fn ensure(&mut self, lesson: &Lesson, content_rev: u64) {
+        if let Some((ref lid, rev)) = self.key {
+            if lid == &lesson.id && rev == content_rev {
+                return;
+            }
+        }
+        self.valid_ids.clear();
+        self.sorted_ids.clear();
+        if let Some(sts) = lesson.content.get("stages").and_then(Value::as_array) {
+            for s in sts {
+                if let Some(items) = s.get("items").and_then(Value::as_array) {
+                    for it in items {
+                        if let Some(id) = it.get("id").and_then(Value::as_str) {
+                            if self.valid_ids.insert(id.to_string()) {
+                                self.sorted_ids.push(id.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.sorted_ids.sort();
+        self.key = Some((lesson.id.clone(), content_rev));
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct BlueprintOutcome {
+    pub edited: bool,
+    pub structure_changed: bool,
+    pub media_err: Option<String>,
+}
 
 struct BpResources<'a> {
     course_dir: Option<&'a Path>,
-    vocab_opts: &'a [(String, String)],
-    expr_opts: &'a [(String, String)],
-    grammar_opts: &'a [(String, String)],
+    lookup: ResourceLookup<'a>,
 }
 
 /// Render the visual blueprint for `lesson`.
@@ -37,25 +91,40 @@ pub fn show_lesson_blueprint(
     expr_opts: &[(String, String)],
     grammar_opts: &[(String, String)],
 ) -> (bool, Option<String>) {
+    let lookup = ResourceLookup::from_slices(vocab_opts, expr_opts, grammar_opts);
+    let out = show_lesson_blueprint_tracked(ui, lesson, course_dir, add_item_type, &lookup, None);
+    (out.edited || out.structure_changed, out.media_err)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_lesson_blueprint_tracked(
+    ui: &mut Ui,
+    lesson: &mut Lesson,
+    course_dir: Option<&Path>,
+    add_item_type: &mut InteractionType,
+    lookup: &ResourceLookup<'_>,
+    dialogue_cache: Option<(&mut DialogueStageCache, u64)>,
+) -> BlueprintOutcome {
     let res = BpResources {
         course_dir,
-        vocab_opts,
-        expr_opts,
-        grammar_opts,
+        lookup: *lookup,
     };
     let tpl = lesson.template_type();
-    ui.horizontal(|ui| {
+    let p = palette(ui.ctx());
+    ui.horizontal_wrapped(|ui| {
         let [r, g, b] = tpl.badge_rgb();
-        ui.colored_label(
-            Color32::from_rgb(r, g, b),
-            RichText::new(format!("{} 蓝图", tpl.label())).strong(),
+        let tpl_col = Color32::from_rgb(r, g, b);
+        soft_badge(ui, &format!("{} 蓝图", tpl.label()), tpl_col);
+        ui.label(
+            RichText::new("可视化编排阶段、段落、规范导览块、轮次与全 17 题型完整题卡编辑。")
+                .small()
+                .color(p.text_muted),
         );
-        ui.weak("可视化编排阶段、段落、规范导览块、轮次与全 17 题型完整题卡编辑。");
     });
-    ui.separator();
+    ui.add_space(4.0);
 
     let mut media_err: Option<String> = None;
-    let changed = ScrollArea::vertical()
+    let (edited, structure_changed) = ScrollArea::vertical()
         .id_salt("blueprint_scroll")
         .show(ui, |ui| match tpl {
             TemplateType::Listening => {
@@ -64,14 +133,23 @@ pub fn show_lesson_blueprint(
             TemplateType::Reading => {
                 show_reading_blueprint(ui, lesson, &res, add_item_type, &mut media_err)
             }
-            TemplateType::Dialogue => {
-                show_dialogue_blueprint(ui, lesson, &res, add_item_type, &mut media_err)
-            }
+            TemplateType::Dialogue => show_dialogue_blueprint(
+                ui,
+                lesson,
+                &res,
+                add_item_type,
+                &mut media_err,
+                dialogue_cache,
+            ),
             TemplateType::Guide => show_guide_blueprint(ui, lesson, &res),
             _ => show_stages_overview_blueprint(ui, lesson, &res, add_item_type, &mut media_err),
         })
         .inner;
-    (changed, media_err)
+    BlueprintOutcome {
+        edited,
+        structure_changed,
+        media_err,
+    }
 }
 
 fn show_listening_blueprint(
@@ -80,9 +158,10 @@ fn show_listening_blueprint(
     res: &BpResources<'_>,
     add_item_type: &mut InteractionType,
     media_err: &mut Option<String>,
-) -> bool {
+) -> (bool, bool) {
     let course_dir = res.course_dir;
-    let mut changed = false;
+    let mut edited = false;
+    let mut structure_changed = false;
 
     ui.horizontal(|ui| {
         ui.label(RichText::new("听力阶段流程 (listeningPhases)").strong());
@@ -100,7 +179,8 @@ fn show_listening_blueprint(
                     "transcript": "",
                     "items": []
                 }));
-                changed = true;
+                edited = true;
+                structure_changed = true;
             }
         }
     });
@@ -112,68 +192,74 @@ fn show_listening_blueprint(
         .and_then(Value::as_array_mut)
     else {
         ui.weak("暂无 listeningPhases，点击上方「+ 新增听力阶段」或套用听力预设。");
-        return changed;
+        return (edited, structure_changed);
     };
 
     let len = phases.len();
     let mut swap_pair: Option<(usize, usize)> = None;
     let mut remove_idx: Option<usize> = None;
 
+    let p = palette(ui.ctx());
     for (idx, phase) in phases.iter_mut().enumerate() {
-        let pid = phase
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let item_count = phase
-            .get("items")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.colored_label(BRAND_TEAL, RichText::new(format!("#{}", idx + 1)).strong());
-                ui.monospace(&pid);
-                ui.weak(format!("({item_count} 题)"));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("删").on_hover_text("删除此阶段").clicked() {
-                        remove_idx = Some(idx);
-                    }
-                    if idx + 1 < len && ui.small_button("↓").clicked() {
-                        swap_pair = Some((idx, idx + 1));
-                    }
-                    if idx > 0 && ui.small_button("↑").clicked() {
-                        swap_pair = Some((idx - 1, idx));
-                    }
-                });
-            });
+        accent_card(ui, p.domain_copilot, |ui| {
+            {
+                let pid = phase.get("id").and_then(Value::as_str).unwrap_or("");
+                let item_count = phase
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                responsive_action_row(
+                    ui,
+                    360.0,
+                    |ui| {
+                        soft_badge(
+                            ui,
+                            &format!("#{} · {item_count} 题", idx + 1),
+                            p.domain_copilot,
+                        );
+                        ui.monospace(pid);
+                    },
+                    |ui| {
+                        if icon_only_button(ui, Icon::Trash, 14.0, false)
+                            .on_hover_text("删除此阶段")
+                            .clicked()
+                        {
+                            remove_idx = Some(idx);
+                        }
+                        if idx + 1 < len
+                            && icon_only_button(ui, Icon::ChevronDown, 14.0, false)
+                                .on_hover_text("下移")
+                                .clicked()
+                        {
+                            swap_pair = Some((idx, idx + 1));
+                        }
+                        if idx > 0
+                            && icon_only_button(ui, Icon::ChevronUp, 14.0, false)
+                                .on_hover_text("上移")
+                                .clicked()
+                        {
+                            swap_pair = Some((idx - 1, idx));
+                        }
+                    },
+                );
+            }
 
             if let Some(obj) = phase.as_object_mut() {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("名称:");
-                    let mut name = obj
-                        .get("name")
-                        .or_else(|| obj.get("title"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if ui
-                        .add(TextEdit::singleline(&mut name).desired_width(180.0))
-                        .changed()
-                    {
-                        obj.insert("name".to_string(), Value::String(name));
-                        changed = true;
+                    let nw = clamped_width(ui, 180.0, 100.0);
+                    if edit_json_str_with_fallback_singleline(
+                        ui, obj, "name", "title", nw, None, false, false,
+                    ) {
+                        edited = true;
                     }
 
                     ui.label("阶段类型:");
-                    let cur_type = obj
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .unwrap_or("dialogue")
-                        .to_string();
-                    ComboBox::from_id_salt(format!("lp_type_{idx}"))
-                        .selected_text(&cur_type)
+                    let cur_type = obj.get("type").and_then(Value::as_str).unwrap_or("dialogue");
+                    let mut next_type: Option<&'static str> = None;
+                    ComboBox::from_id_salt(("lp_type", idx))
+                        .selected_text(cur_type)
                         .show_ui(ui, |ui| {
                             // Canonical 3 Flutter listening phase types
                             for (t, desc) in [
@@ -182,29 +268,23 @@ fn show_listening_blueprint(
                                 ("summary", "summary（全文回听总结）"),
                             ] {
                                 if ui.selectable_label(cur_type == t, desc).clicked() {
-                                    obj.insert("type".to_string(), Value::String(t.to_string()));
-                                    if t == "summary" {
-                                        obj.remove("items");
-                                    }
-                                    changed = true;
+                                    next_type = Some(t);
                                 }
                             }
                         });
+                    if let Some(t) = next_type {
+                        obj.insert("type".to_string(), Value::String(t.to_string()));
+                        if t == "summary" && obj.remove("items").is_some() {
+                            structure_changed = true;
+                        }
+                        edited = true;
+                    }
                 });
 
                 ui.horizontal(|ui| {
                     ui.label("音频路径 (audioAsset):");
-                    let mut audio = obj
-                        .get("audioAsset")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if ui
-                        .add(TextEdit::singleline(&mut audio).desired_width(240.0))
-                        .changed()
-                    {
-                        obj.insert("audioAsset".to_string(), Value::String(audio));
-                        changed = true;
+                    if edit_json_str_singleline(ui, obj, "audioAsset", 240.0, None, false) {
+                        edited = true;
                     }
                     if ui
                         .small_button("选音频")
@@ -214,7 +294,7 @@ fn show_listening_blueprint(
                         match pick_course_media_file(course_dir, MediaKind::Audio, Some("audio")) {
                             Ok(Some(rel)) => {
                                 obj.insert("audioAsset".to_string(), Value::String(rel));
-                                changed = true;
+                                edited = true;
                             }
                             Ok(None) => {}
                             Err(e) => *media_err = Some(format!("音频导入失败: {e}")),
@@ -227,40 +307,38 @@ fn show_listening_blueprint(
                         .trim()
                         .is_empty()
                     {
-                        ui.colored_label(WARN_AMBER, "缺音频");
+                        ui.colored_label(p.warn, "缺音频");
                     }
                 });
 
                 ui.label("原文文本 (transcript):");
-                let mut transcript = obj
-                    .get("transcript")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if ui
-                    .add(
-                        TextEdit::multiline(&mut transcript)
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed()
-                {
-                    obj.insert("transcript".to_string(), Value::String(transcript));
-                    changed = true;
+                if edit_json_str_multiline(
+                    ui,
+                    obj,
+                    "transcript",
+                    2,
+                    f32::INFINITY,
+                    None,
+                    false,
+                    false,
+                ) {
+                    edited = true;
                 }
 
                 let active_type = obj.get("type").and_then(Value::as_str).unwrap_or("dialogue");
                 if active_type == "summary" {
                     ui.weak("ℹ summary（全文回听总结）阶段按规范不含互动题目。");
-                } else if show_inline_items_editor(
-                    ui,
-                    obj,
-                    format!("lp_{idx}"),
-                    add_item_type,
-                    res,
-                    media_err,
-                ) {
-                    changed = true;
+                } else {
+                    let (ie, isc) = show_inline_items_editor(
+                        ui,
+                        obj,
+                        format!("lp_{idx}"),
+                        add_item_type,
+                        res,
+                        media_err,
+                    );
+                    edited |= ie;
+                    structure_changed |= isc;
                 }
             }
         });
@@ -269,12 +347,13 @@ fn show_listening_blueprint(
 
     if let Some((a, b)) = swap_pair {
         phases.swap(a, b);
-        changed = true;
+        edited = true;
     } else if let Some(idx) = remove_idx {
         phases.remove(idx);
-        changed = true;
+        edited = true;
+        structure_changed = true;
     }
-    changed
+    (edited, structure_changed)
 }
 
 fn show_reading_blueprint(
@@ -283,333 +362,357 @@ fn show_reading_blueprint(
     res: &BpResources<'_>,
     add_item_type: &mut InteractionType,
     media_err: &mut Option<String>,
-) -> bool {
+) -> (bool, bool) {
     let course_dir = res.course_dir;
-    let mut changed = false;
+    let mut edited = false;
+    let mut structure_changed = false;
 
-    let passage = lesson
-        .content
-        .entry("readingPassage".to_string())
-        .or_insert_with(|| {
+    if !lesson.content.contains_key("readingPassage") {
+        lesson.content.insert(
+            "readingPassage".to_string(),
             json!({
                 "title": "",
                 "paragraphs": [],
                 "difficulty": 1
-            })
-        });
+            }),
+        );
+    }
 
-    if let Some(obj) = passage.as_object_mut() {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(
-                RichText::new("阅读篇章 (readingPassage)")
-                    .strong()
-                    .color(BRAND_TEAL),
-            );
-            ui.horizontal(|ui| {
-                ui.label("标题:");
-                let mut title = obj
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if ui
-                    .add(TextEdit::singleline(&mut title).desired_width(260.0))
-                    .changed()
-                {
-                    obj.insert("title".to_string(), Value::String(title));
-                    changed = true;
-                }
+    let p = palette(ui.ctx());
+    if let Some(obj) = lesson
+        .content
+        .get_mut("readingPassage")
+        .and_then(Value::as_object_mut)
+    {
+        titled_card(
+            ui,
+            p.domain_overview,
+            "阅读篇章 (readingPassage)",
+            None,
+            |_| {},
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("标题:");
+                    let tw = clamped_width(ui, 260.0, 120.0);
+                    if edit_json_str_singleline(ui, obj, "title", tw, None, false) {
+                        edited = true;
+                    }
 
-                ui.label("难度 (1-5):");
-                let mut diff = obj.get("difficulty").and_then(Value::as_i64).unwrap_or(1) as i32;
-                if ui.add(egui::DragValue::new(&mut diff).range(1..=5)).changed() {
-                    obj.insert("difficulty".to_string(), json!(diff));
-                    changed = true;
-                }
-            });
-
-            ui.horizontal(|ui| {
-                ui.label("插图 (imageAsset):");
-                let mut img = obj
-                    .get("imageAsset")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if ui
-                    .add(TextEdit::singleline(&mut img).desired_width(220.0))
-                    .changed()
-                {
-                    if img.trim().is_empty() {
-                        obj.remove("imageAsset");
-                    } else {
-                        obj.insert("imageAsset".to_string(), Value::String(img));
-                    }
-                    changed = true;
-                }
-                if ui.small_button("选图").clicked() {
-                    match pick_course_media_file(course_dir, MediaKind::Image, Some("images")) {
-                        Ok(Some(rel)) => {
-                            obj.insert("imageAsset".to_string(), Value::String(rel));
-                            changed = true;
-                        }
-                        Ok(None) => {}
-                        Err(e) => *media_err = Some(format!("图片导入失败: {e}")),
-                    }
-                }
-                ui.label("图注 (imageAlt):");
-                let mut alt = obj
-                    .get("imageAlt")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if ui
-                    .add(TextEdit::singleline(&mut alt).desired_width(180.0))
-                    .changed()
-                {
-                    if alt.trim().is_empty() {
-                        obj.remove("imageAlt");
-                    } else {
-                        obj.insert("imageAlt".to_string(), Value::String(alt));
-                    }
-                    changed = true;
-                }
-            });
-
-            ui.horizontal_wrapped(|ui| {
-                ui.label("关联词 ID:");
-                let mut linked_w: Vec<String> = obj
-                    .get("linkedWordIds")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
-                let mut lw_changed = false;
-                let mut rm_w = None;
-                for (wi, wid) in linked_w.iter().enumerate() {
-                    let lbl = res
-                        .vocab_opts
-                        .iter()
-                        .find(|(id, _)| id == wid)
-                        .map(|(_, l)| l.as_str())
-                        .unwrap_or(wid.as_str());
-                    if ui.small_button(format!("{lbl} ×")).clicked() {
-                        rm_w = Some(wi);
-                    }
-                }
-                if let Some(i) = rm_w {
-                    linked_w.remove(i);
-                    lw_changed = true;
-                }
-                ComboBox::from_id_salt("reading_add_linked_word")
-                    .selected_text("+ 选关联词...")
-                    .width(180.0)
-                    .show_ui(ui, |ui| {
-                        for (id, lbl) in res.vocab_opts {
-                            if !linked_w.contains(id) && ui.selectable_label(false, lbl).clicked() {
-                                linked_w.push(id.clone());
-                                lw_changed = true;
-                            }
-                        }
-                    });
-                if lw_changed {
-                    if linked_w.is_empty() {
-                        obj.remove("linkedWordIds");
-                    } else {
-                        obj.insert(
-                            "linkedWordIds".to_string(),
-                            Value::Array(linked_w.into_iter().map(Value::String).collect()),
-                        );
-                    }
-                    changed = true;
-                }
-
-                ui.separator();
-                ui.label("关联表达 ID:");
-                let mut linked_e: Vec<String> = obj
-                    .get("linkedExpressionIds")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
-                let mut le_changed = false;
-                let mut rm_e = None;
-                for (ei, eid) in linked_e.iter().enumerate() {
-                    let lbl = res
-                        .expr_opts
-                        .iter()
-                        .find(|(id, _)| id == eid)
-                        .map(|(_, l)| l.as_str())
-                        .unwrap_or(eid.as_str());
-                    if ui.small_button(format!("{lbl} ×")).clicked() {
-                        rm_e = Some(ei);
-                    }
-                }
-                if let Some(i) = rm_e {
-                    linked_e.remove(i);
-                    le_changed = true;
-                }
-                ComboBox::from_id_salt("reading_add_linked_expr")
-                    .selected_text("+ 选关联表达...")
-                    .width(180.0)
-                    .show_ui(ui, |ui| {
-                        for (id, lbl) in res.expr_opts {
-                            if !linked_e.contains(id) && ui.selectable_label(false, lbl).clicked() {
-                                linked_e.push(id.clone());
-                                le_changed = true;
-                            }
-                        }
-                    });
-                if le_changed {
-                    if linked_e.is_empty() {
-                        obj.remove("linkedExpressionIds");
-                    } else {
-                        obj.insert(
-                            "linkedExpressionIds".to_string(),
-                            Value::Array(linked_e.into_iter().map(Value::String).collect()),
-                        );
-                    }
-                    changed = true;
-                }
-            });
-
-            egui::CollapsingHeader::new("词形映射表 (wordFormMap)")
-                .id_salt("reading_word_form_map")
-                .default_open(false)
-                .show(ui, |ui| {
-                    let mut pairs: Vec<(String, String)> = obj
-                        .get("wordFormMap")
-                        .and_then(Value::as_object)
-                        .map(|m| {
-                            m.iter()
-                                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let mut map_changed = false;
-                    let mut rm_pair = None;
-                    for (idx, (surf, wid)) in pairs.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label("表层词形:");
-                            if ui.add(TextEdit::singleline(surf).desired_width(140.0)).changed() {
-                                map_changed = true;
-                            }
-                            ui.label("→ 词条:");
-                            let prev_w = wid.clone();
-                            let w_lbl = res
-                                .vocab_opts
-                                .iter()
-                                .find(|(id, _)| id == wid)
-                                .map(|(_, l)| l.as_str())
-                                .unwrap_or(if wid.is_empty() { "(选择词条)" } else { wid.as_str() });
-                            ComboBox::from_id_salt(format!("wfm_word_{idx}"))
-                                .selected_text(w_lbl)
-                                .width(200.0)
-                                .show_ui(ui, |ui| {
-                                    for (id, lbl) in res.vocab_opts {
-                                        ui.selectable_value(wid, id.clone(), lbl);
-                                    }
-                                });
-                            if *wid != prev_w {
-                                map_changed = true;
-                            }
-                            if ui.small_button("删").clicked() {
-                                rm_pair = Some(idx);
-                            }
-                        });
-                    }
-                    if let Some(i) = rm_pair {
-                        pairs.remove(i);
-                        map_changed = true;
-                    }
-                    if ui.small_button("+ 新增词形映射").clicked() {
-                        let first_wid = res
-                            .vocab_opts
-                            .first()
-                            .map(|(id, _)| id.clone())
-                            .unwrap_or_else(|| "w-ev".to_string());
-                        pairs.push(("evde".to_string(), first_wid));
-                        map_changed = true;
-                    }
-                    if map_changed {
-                        let mut m = serde_json::Map::new();
-                        for (k, v) in pairs {
-                            let kt = k.trim();
-                            if !kt.is_empty() {
-                                m.insert(kt.to_string(), Value::String(v.trim().to_string()));
-                            }
-                        }
-                        if m.is_empty() {
-                            obj.remove("wordFormMap");
-                        } else {
-                            obj.insert("wordFormMap".to_string(), Value::Object(m));
-                        }
-                        changed = true;
+                    ui.label("难度 (1-5):");
+                    let mut diff =
+                        obj.get("difficulty").and_then(Value::as_i64).unwrap_or(1) as i32;
+                    if ui.add(egui::DragValue::new(&mut diff).range(1..=5)).changed() {
+                        obj.insert("difficulty".to_string(), json!(diff));
+                        edited = true;
                     }
                 });
 
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("正文段落").strong());
-                if ui.small_button("+ 新增段落").clicked() {
-                    let paras = obj
-                        .entry("paragraphs".to_string())
-                        .or_insert_with(|| json!([]));
-                    if let Some(arr) = paras.as_array_mut() {
-                        arr.push(Value::String(String::new()));
-                        changed = true;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("插图 (imageAsset):");
+                    let iw = clamped_width(ui, 220.0, 110.0);
+                    if edit_json_str_singleline(ui, obj, "imageAsset", iw, None, true) {
+                        edited = true;
+                    }
+                    if ui.small_button("选图").clicked() {
+                        match pick_course_media_file(course_dir, MediaKind::Image, Some("images")) {
+                            Ok(Some(rel)) => {
+                                obj.insert("imageAsset".to_string(), Value::String(rel));
+                                edited = true;
+                            }
+                            Ok(None) => {}
+                            Err(e) => *media_err = Some(format!("图片导入失败: {e}")),
+                        }
+                    }
+                    ui.label("图注 (imageAlt):");
+                    let aw = clamped_width(ui, 180.0, 100.0);
+                    if edit_json_str_singleline(ui, obj, "imageAlt", aw, None, true) {
+                        edited = true;
+                    }
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("关联词 ID:");
+                    let mut rm_w: Option<usize> = None;
+                    let add_w: Option<String>;
+                    {
+                        let existing = obj
+                            .get("linkedWordIds")
+                            .and_then(Value::as_array)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        for (wi, val) in existing.iter().enumerate() {
+                            if let Some(wid) = val.as_str() {
+                                let lbl = res.lookup.lookup_vocab(wid, wid);
+                                if ui.small_button(format!("{lbl} ×")).clicked() {
+                                    rm_w = Some(wi);
+                                }
+                            }
+                        }
+                        add_w = searchable_ref_add_picker(
+                            ui,
+                            "reading_add_linked_word",
+                            "+ 选关联词...",
+                            res.lookup.vocab_opts,
+                            existing,
+                            180.0,
+                        );
+                    }
+                    if let Some(i) = rm_w {
+                        let remove_key = if let Some(arr) =
+                            obj.get_mut("linkedWordIds").and_then(Value::as_array_mut)
+                        {
+                            if i < arr.len() {
+                                arr.remove(i);
+                            }
+                            arr.is_empty()
+                        } else {
+                            false
+                        };
+                        if remove_key {
+                            obj.remove("linkedWordIds");
+                        }
+                        edited = true;
+                    }
+                    if let Some(new_id) = add_w {
+                        let arr = obj
+                            .entry("linkedWordIds".to_string())
+                            .or_insert_with(|| Value::Array(Vec::new()));
+                        if let Some(vec) = arr.as_array_mut() {
+                            if !vec.iter().any(|v| v.as_str() == Some(new_id.as_str())) {
+                                vec.push(Value::String(new_id));
+                                edited = true;
+                            }
+                        }
+                    }
+
+                    ui.separator();
+                    ui.label("关联表达 ID:");
+                    let mut rm_e: Option<usize> = None;
+                    let add_e: Option<String>;
+                    {
+                        let existing = obj
+                            .get("linkedExpressionIds")
+                            .and_then(Value::as_array)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        for (ei, val) in existing.iter().enumerate() {
+                            if let Some(eid) = val.as_str() {
+                                let lbl = res.lookup.lookup_expr(eid, eid);
+                                if ui.small_button(format!("{lbl} ×")).clicked() {
+                                    rm_e = Some(ei);
+                                }
+                            }
+                        }
+                        add_e = searchable_ref_add_picker(
+                            ui,
+                            "reading_add_linked_expr",
+                            "+ 选关联表达...",
+                            res.lookup.expr_opts,
+                            existing,
+                            180.0,
+                        );
+                    }
+                    if let Some(i) = rm_e {
+                        let remove_key = if let Some(arr) =
+                            obj.get_mut("linkedExpressionIds").and_then(Value::as_array_mut)
+                        {
+                            if i < arr.len() {
+                                arr.remove(i);
+                            }
+                            arr.is_empty()
+                        } else {
+                            false
+                        };
+                        if remove_key {
+                            obj.remove("linkedExpressionIds");
+                        }
+                        edited = true;
+                    }
+                    if let Some(new_id) = add_e {
+                        let arr = obj
+                            .entry("linkedExpressionIds".to_string())
+                            .or_insert_with(|| Value::Array(Vec::new()));
+                        if let Some(vec) = arr.as_array_mut() {
+                            if !vec.iter().any(|v| v.as_str() == Some(new_id.as_str())) {
+                                vec.push(Value::String(new_id));
+                                edited = true;
+                            }
+                        }
+                    }
+                });
+
+                egui::CollapsingHeader::new("词形映射表 (wordFormMap)")
+                    .id_salt("reading_word_form_map")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        let mut pairs: Vec<(String, String)> = obj
+                            .get("wordFormMap")
+                            .and_then(Value::as_object)
+                            .map(|m| {
+                                m.iter()
+                                    .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let mut map_changed = false;
+                        let mut rm_pair = None;
+                        for (idx, (surf, wid)) in pairs.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label("表层词形:");
+                                if ui
+                                    .add(TextEdit::singleline(surf).desired_width(140.0))
+                                    .changed()
+                                {
+                                    map_changed = true;
+                                }
+                                ui.label("→ 词条:");
+                                let w_lbl = res.lookup.lookup_vocab(wid, "(选择词条)");
+                                if let Some(picked) = searchable_ref_picker(
+                                    ui,
+                                    ("wfm_word", idx),
+                                    wid,
+                                    w_lbl,
+                                    res.lookup.vocab_opts,
+                                    200.0,
+                                    false,
+                                ) {
+                                    if picked != *wid {
+                                        *wid = picked;
+                                        map_changed = true;
+                                    }
+                                }
+                                if ui.small_button("删").clicked() {
+                                    rm_pair = Some(idx);
+                                }
+                            });
+                        }
+                        if let Some(i) = rm_pair {
+                            pairs.remove(i);
+                            map_changed = true;
+                        }
+                        if ui.small_button("+ 新增词形映射").clicked() {
+                            let first_wid = res
+                                .lookup
+                                .vocab_opts
+                                .first()
+                                .map(|(id, _)| id.clone())
+                                .unwrap_or_else(|| "w-ev".to_string());
+                            pairs.push(("evde".to_string(), first_wid));
+                            map_changed = true;
+                        }
+                        if map_changed {
+                            let mut m = serde_json::Map::new();
+                            for (k, v) in pairs {
+                                let kt = k.trim();
+                                if !kt.is_empty() {
+                                    m.insert(kt.to_string(), Value::String(v.trim().to_string()));
+                                }
+                            }
+                            if m.is_empty() {
+                                obj.remove("wordFormMap");
+                            } else {
+                                obj.insert("wordFormMap".to_string(), Value::Object(m));
+                            }
+                            edited = true;
+                        }
+                    });
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("正文段落").strong());
+                    if ui.small_button("+ 新增段落").clicked() {
+                        let paras = obj
+                            .entry("paragraphs".to_string())
+                            .or_insert_with(|| json!([]));
+                        if let Some(arr) = paras.as_array_mut() {
+                            arr.push(Value::String(String::new()));
+                            edited = true;
+                            structure_changed = true;
+                        }
+                    }
+                });
+
+                if let Some(arr) = obj.get_mut("paragraphs").and_then(Value::as_array_mut) {
+                    let len = arr.len();
+                    let mut swap_pair: Option<(usize, usize)> = None;
+                    let mut remove_idx: Option<usize> = None;
+
+                    for (idx, para) in arr.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("P{}", idx + 1));
+                            let para_w = (ui.available_width() - 62.0).max(100.0);
+                            match para {
+                                Value::String(text) => {
+                                    if ui
+                                        .add(
+                                            TextEdit::multiline(text)
+                                                .desired_rows(2)
+                                                .desired_width(para_w),
+                                        )
+                                        .changed()
+                                    {
+                                        edited = true;
+                                    }
+                                }
+                                _ => {
+                                    let mut text = para.as_str().unwrap_or("").to_string();
+                                    if ui
+                                        .add(
+                                            TextEdit::multiline(&mut text)
+                                                .desired_rows(2)
+                                                .desired_width(para_w),
+                                        )
+                                        .changed()
+                                    {
+                                        *para = Value::String(text);
+                                        edited = true;
+                                    }
+                                }
+                            }
+                            ui.vertical(|ui| {
+                                if idx > 0
+                                    && icon_only_button(ui, Icon::ChevronUp, 13.0, false)
+                                        .on_hover_text("上移")
+                                        .clicked()
+                                {
+                                    swap_pair = Some((idx - 1, idx));
+                                }
+                                if idx + 1 < len
+                                    && icon_only_button(ui, Icon::ChevronDown, 13.0, false)
+                                        .on_hover_text("下移")
+                                        .clicked()
+                                {
+                                    swap_pair = Some((idx, idx + 1));
+                                }
+                                if icon_only_button(ui, Icon::Trash, 13.0, false)
+                                    .on_hover_text("删除段落")
+                                    .clicked()
+                                {
+                                    remove_idx = Some(idx);
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+
+                    if let Some((a, b)) = swap_pair {
+                        arr.swap(a, b);
+                        edited = true;
+                    } else if let Some(idx) = remove_idx {
+                        arr.remove(idx);
+                        edited = true;
+                        structure_changed = true;
                     }
                 }
-            });
-
-            if let Some(arr) = obj.get_mut("paragraphs").and_then(Value::as_array_mut) {
-                let len = arr.len();
-                let mut swap_pair: Option<(usize, usize)> = None;
-                let mut remove_idx: Option<usize> = None;
-
-                for (idx, para) in arr.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("P{}", idx + 1));
-                        let mut text = para.as_str().unwrap_or("").to_string();
-                        if ui
-                            .add(
-                                TextEdit::multiline(&mut text)
-                                    .desired_rows(2)
-                                    .desired_width(ui.available_width() - 90.0),
-                            )
-                            .changed()
-                        {
-                            *para = Value::String(text);
-                            changed = true;
-                        }
-                        ui.vertical(|ui| {
-                            if idx > 0 && ui.small_button("↑").clicked() {
-                                swap_pair = Some((idx - 1, idx));
-                            }
-                            if idx + 1 < len && ui.small_button("↓").clicked() {
-                                swap_pair = Some((idx, idx + 1));
-                            }
-                            if ui.small_button("删").clicked() {
-                                remove_idx = Some(idx);
-                            }
-                        });
-                    });
-                    ui.add_space(4.0);
-                }
-
-                if let Some((a, b)) = swap_pair {
-                    arr.swap(a, b);
-                    changed = true;
-                } else if let Some(idx) = remove_idx {
-                    arr.remove(idx);
-                    changed = true;
-                }
-            }
-        });
+            },
+        );
     }
 
     ui.add_space(8.0);
-    if show_stages_overview_blueprint(ui, lesson, res, add_item_type, media_err) {
-        changed = true;
-    }
-    changed
+    let (se, ssc) = show_stages_overview_blueprint(ui, lesson, res, add_item_type, media_err);
+    edited |= se;
+    structure_changed |= ssc;
+    (edited, structure_changed)
 }
 
 fn show_dialogue_blueprint(
@@ -618,285 +721,320 @@ fn show_dialogue_blueprint(
     res: &BpResources<'_>,
     add_item_type: &mut InteractionType,
     media_err: &mut Option<String>,
-) -> bool {
+    mut dialogue_cache: Option<(&mut DialogueStageCache, u64)>,
+) -> (bool, bool) {
     let course_dir = res.course_dir;
-    let mut changed = false;
+    let mut edited = false;
+    let mut structure_changed = false;
 
-    // Collect valid stage interaction IDs to detect dangling `interactionId` references
-    let valid_item_ids: HashSet<String> = lesson
-        .content
-        .get("stages")
-        .and_then(Value::as_array)
-        .map(|sts| {
-            sts.iter()
-                .filter_map(|s| s.get("items").and_then(Value::as_array))
-                .flatten()
-                .filter_map(|it| it.get("id").and_then(Value::as_str).map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-
+    // Cache dialogue stage interaction IDs keyed by `(lesson.id, content_revision)`!
     let mut add_linked_item_for_turn: Option<String> = None;
+    {
+        if let Some((cache, content_rev)) = dialogue_cache.as_mut() {
+            cache.ensure(lesson, *content_rev);
+        }
+        let mut local_cache = DialogueStageCache::default();
+        let active_cache: &DialogueStageCache = match dialogue_cache.as_ref() {
+            Some((cache, _)) => cache,
+            None => {
+                local_cache.ensure(lesson, 0);
+                &local_cache
+            }
+        };
+        let valid_item_ids = &active_cache.valid_ids;
+        let sorted_ids = active_cache.sorted_ids.as_slice();
 
-    let scene = lesson
-        .content
-        .entry("dialogueScene".to_string())
-        .or_insert_with(|| {
-            json!({
-                "id": CourseBundle::next_short_id("scene"),
-                "title": "",
-                "characters": [],
-                "turns": []
-            })
-        });
-
-    if let Some(obj) = scene.as_object_mut() {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(
-                RichText::new("情景对话场景 (dialogueScene)")
-                    .strong()
-                    .color(BRAND_TEAL),
+        if !lesson.content.contains_key("dialogueScene") {
+            lesson.content.insert(
+                "dialogueScene".to_string(),
+                json!({
+                    "id": CourseBundle::next_short_id("scene"),
+                    "title": "",
+                    "characters": [],
+                    "turns": []
+                }),
             );
-            ui.horizontal(|ui| {
-                ui.label("场景标题:");
-                let mut title = obj
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if ui
-                    .add(TextEdit::singleline(&mut title).desired_width(260.0))
-                    .changed()
-                {
-                    obj.insert("title".to_string(), Value::String(title));
-                    changed = true;
-                }
-            });
+        }
 
-            // Characters (with imageAsset avatar picker)
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("角色列表").strong());
-                if ui.small_button("+ 新增角色").clicked() {
-                    let chars = obj
-                        .entry("characters".to_string())
-                        .or_insert_with(|| json!([]));
-                    if let Some(arr) = chars.as_array_mut() {
-                        arr.push(json!({
-                            "id": format!("char{}", arr.len() + 1),
-                            "name": format!("角色 {}", arr.len() + 1),
-                            "imageAsset": ""
-                        }));
-                        changed = true;
-                    }
-                }
-            });
-            let mut char_ids: Vec<String> = Vec::new();
-            if let Some(chars) = obj.get_mut("characters").and_then(Value::as_array_mut) {
-                let mut rm_char = None;
-                for (i, ch) in chars.iter_mut().enumerate() {
-                    if let Some(co) = ch.as_object_mut() {
-                        ui.horizontal(|ui| {
-                            let mut cid = co
-                                .get("id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let mut cname = co
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let mut img = co
-                                .get("imageAsset")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            ui.label("ID:");
-                            if ui.add(TextEdit::singleline(&mut cid).desired_width(80.0)).changed() {
-                                co.insert("id".to_string(), Value::String(cid.clone()));
-                                changed = true;
+        let p = palette(ui.ctx());
+        if let Some(obj) = lesson
+            .content
+            .get_mut("dialogueScene")
+            .and_then(Value::as_object_mut)
+        {
+            titled_card(
+                ui,
+                p.domain_teacher,
+                "情景对话场景 (dialogueScene)",
+                None,
+                |_| {},
+                |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("场景标题:");
+                        let tw = clamped_width(ui, 260.0, 120.0);
+                        if edit_json_str_singleline(ui, obj, "title", tw, None, false) {
+                            edited = true;
+                        }
+                    });
+
+                    // Characters (with imageAsset avatar picker)
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("角色列表").strong());
+                        if ui.small_button("+ 新增角色").clicked() {
+                            let chars = obj
+                                .entry("characters".to_string())
+                                .or_insert_with(|| json!([]));
+                            if let Some(arr) = chars.as_array_mut() {
+                                arr.push(json!({
+                                    "id": format!("char{}", arr.len() + 1),
+                                    "name": format!("角色 {}", arr.len() + 1),
+                                    "imageAsset": ""
+                                }));
+                                edited = true;
                             }
-                            char_ids.push(cid);
-                            ui.label("名:");
-                            if ui.add(TextEdit::singleline(&mut cname).desired_width(100.0)).changed() {
-                                co.insert("name".to_string(), Value::String(cname));
-                                changed = true;
-                            }
-                            ui.label("头像:");
-                            if ui
-                                .add(
-                                    TextEdit::singleline(&mut img)
-                                        .hint_text("media/images/...")
-                                        .desired_width(140.0),
-                                )
-                                .changed()
-                            {
-                                if img.trim().is_empty() {
-                                    co.remove("imageAsset");
-                                } else {
-                                    co.insert("imageAsset".to_string(), Value::String(img));
-                                }
-                                changed = true;
-                            }
-                            if ui.small_button("选图").clicked() {
-                                match pick_course_media_file(
-                                    course_dir,
-                                    MediaKind::Image,
-                                    Some("images"),
-                                ) {
-                                    Ok(Some(rel)) => {
-                                        co.insert("imageAsset".to_string(), Value::String(rel));
-                                        changed = true;
+                        }
+                    });
+                    let mut char_ids: Vec<String> = Vec::new();
+                    if let Some(chars) = obj.get_mut("characters").and_then(Value::as_array_mut) {
+                        let mut rm_char = None;
+                        for (i, ch) in chars.iter_mut().enumerate() {
+                            if let Some(co) = ch.as_object_mut() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("ID:");
+                                    if edit_json_str_singleline(ui, co, "id", 80.0, None, false) {
+                                        edited = true;
                                     }
-                                    Ok(None) => {}
-                                    Err(e) => *media_err = Some(format!("头像导入失败: {e}")),
-                                }
-                            }
-                            if ui.small_button("删").clicked() {
-                                rm_char = Some(i);
-                            }
-                        });
-                    }
-                }
-                if let Some(i) = rm_char {
-                    chars.remove(i);
-                    changed = true;
-                }
-            }
-
-            // Turns (dialogue lines & interactive response turns)
-            let default_spk = char_ids
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "ayse".to_string());
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("对话轮次 (turns)").strong());
-                if ui.small_button("+ 新增对白轮次").clicked() {
-                    let turns = obj.entry("turns".to_string()).or_insert_with(|| json!([]));
-                    if let Some(arr) = turns.as_array_mut() {
-                        arr.push(json!({
-                            "id": CourseBundle::next_short_id("turn"),
-                            "speakerId": default_spk,
-                            "text": ""
-                        }));
-                        changed = true;
-                    }
-                }
-                if ui
-                    .small_button("+ 新增互动回应轮次")
-                    .on_hover_text("同时在下方 stages 中新建一道关联互动题")
-                    .clicked()
-                {
-                    let new_item_id = CourseBundle::next_short_id("mc");
-                    let turns = obj.entry("turns".to_string()).or_insert_with(|| json!([]));
-                    if let Some(arr) = turns.as_array_mut() {
-                        arr.push(json!({
-                            "id": CourseBundle::next_short_id("turn"),
-                            "speakerId": default_spk,
-                            "interactionId": new_item_id
-                        }));
-                        add_linked_item_for_turn = Some(new_item_id);
-                        changed = true;
-                    }
-                }
-            });
-
-            if let Some(turns) = obj.get_mut("turns").and_then(Value::as_array_mut) {
-                let len = turns.len();
-                let mut swap_pair = None;
-                let mut rm_turn = None;
-                for (idx, turn) in turns.iter_mut().enumerate() {
-                    if let Some(to) = turn.as_object_mut() {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("#{}", idx + 1));
-                            let mut spk = to
-                                .get("speakerId")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let prev_spk = spk.clone();
-                            if !char_ids.is_empty() {
-                                ComboBox::from_id_salt(format!("dlg_turn_spk_{idx}"))
-                                    .selected_text(if spk.is_empty() { "(角色)" } else { &spk })
-                                    .width(92.0)
-                                    .show_ui(ui, |ui| {
-                                        for cid in &char_ids {
-                                            ui.selectable_value(&mut spk, cid.clone(), cid);
+                                    if let Some(cid) = co.get("id").and_then(Value::as_str) {
+                                        char_ids.push(cid.to_string());
+                                    } else {
+                                        char_ids.push(String::new());
+                                    }
+                                    ui.label("名:");
+                                    if edit_json_str_singleline(ui, co, "name", 100.0, None, false)
+                                    {
+                                        edited = true;
+                                    }
+                                    ui.label("头像:");
+                                    let iw = clamped_width(ui, 140.0, 90.0);
+                                    if edit_json_str_singleline(
+                                        ui,
+                                        co,
+                                        "imageAsset",
+                                        iw,
+                                        Some("media/images/..."),
+                                        true,
+                                    ) {
+                                        edited = true;
+                                    }
+                                    if ui.small_button("选图").clicked() {
+                                        match pick_course_media_file(
+                                            course_dir,
+                                            MediaKind::Image,
+                                            Some("images"),
+                                        ) {
+                                            Ok(Some(rel)) => {
+                                                co.insert(
+                                                    "imageAsset".to_string(),
+                                                    Value::String(rel),
+                                                );
+                                                edited = true;
+                                            }
+                                            Ok(None) => {}
+                                            Err(e) => {
+                                                *media_err = Some(format!("头像导入失败: {e}"));
+                                            }
                                         }
-                                    });
-                                if spk != prev_spk {
-                                    to.insert("speakerId".to_string(), Value::String(spk.clone()));
-                                    changed = true;
-                                }
-                            } else if ui.add(TextEdit::singleline(&mut spk).desired_width(80.0)).changed() {
-                                to.insert("speakerId".to_string(), Value::String(spk.clone()));
-                                changed = true;
+                                    }
+                                    if icon_only_button(ui, Icon::Trash, 13.0, false)
+                                        .on_hover_text("删除角色")
+                                        .clicked()
+                                    {
+                                        rm_char = Some(i);
+                                    }
+                                });
                             }
-                            if !spk.is_empty() && !char_ids.is_empty() && !char_ids.contains(&spk) {
-                                ui.colored_label(WARN_AMBER, "未定义角色");
-                            }
-                            if let Some(iid) = to
-                                .get("interactionId")
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                            {
-                                let mut iid_edit = iid.clone();
-                                let prev_iid = iid_edit.clone();
-                                ui.colored_label(BRAND_TEAL, "关联互动题:");
-                                let mut sorted_ids: Vec<&String> = valid_item_ids.iter().collect();
-                                sorted_ids.sort();
-                                ComboBox::from_id_salt(format!("dlg_turn_iid_{idx}"))
-                                    .selected_text(&iid_edit)
-                                    .width(135.0)
-                                    .show_ui(ui, |ui| {
-                                        for cand in sorted_ids {
-                                            ui.selectable_value(&mut iid_edit, cand.clone(), cand);
-                                        }
-                                    });
-                                if iid_edit != prev_iid {
-                                    to.insert("interactionId".to_string(), Value::String(iid_edit.clone()));
-                                    changed = true;
-                                }
-                                if !valid_item_ids.contains(&iid_edit) {
-                                    ui.colored_label(DANGER_RED, "悬空引用");
-                                }
-                            } else {
-                                let mut text = to
-                                    .get("text")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string();
-                                if ui.add(TextEdit::singleline(&mut text).desired_width(260.0)).changed() {
-                                    to.insert("text".to_string(), Value::String(text));
-                                    changed = true;
-                                }
-                            }
-                            if idx > 0 && ui.small_button("↑").clicked() {
-                                swap_pair = Some((idx - 1, idx));
-                            }
-                            if idx + 1 < len && ui.small_button("↓").clicked() {
-                                swap_pair = Some((idx, idx + 1));
-                            }
-                            if ui.small_button("删").clicked() {
-                                rm_turn = Some(idx);
-                            }
-                        });
+                        }
+                        if let Some(i) = rm_char {
+                            chars.remove(i);
+                            edited = true;
+                        }
                     }
-                }
-                if let Some((a, b)) = swap_pair {
-                    turns.swap(a, b);
-                    changed = true;
-                } else if let Some(i) = rm_turn {
-                    turns.remove(i);
-                    changed = true;
-                }
-            }
-        });
+
+                    // Turns (dialogue lines & interactive response turns)
+                    let default_spk = char_ids.first().map(String::as_str).unwrap_or("ayse");
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("对话轮次 (turns)").strong());
+                        if ui.small_button("+ 新增对白轮次").clicked() {
+                            let spk = default_spk.to_string();
+                            let turns = obj.entry("turns".to_string()).or_insert_with(|| json!([]));
+                            if let Some(arr) = turns.as_array_mut() {
+                                arr.push(json!({
+                                    "id": CourseBundle::next_short_id("turn"),
+                                    "speakerId": spk,
+                                    "text": ""
+                                }));
+                                edited = true;
+                                structure_changed = true;
+                            }
+                        }
+                        if ui
+                            .small_button("+ 新增互动回应轮次")
+                            .on_hover_text("同时在下方 stages 中新建一道关联互动题")
+                            .clicked()
+                        {
+                            let spk = default_spk.to_string();
+                            let new_item_id = CourseBundle::next_short_id("mc");
+                            let turns = obj.entry("turns".to_string()).or_insert_with(|| json!([]));
+                            if let Some(arr) = turns.as_array_mut() {
+                                arr.push(json!({
+                                    "id": CourseBundle::next_short_id("turn"),
+                                    "speakerId": spk,
+                                    "interactionId": new_item_id
+                                }));
+                                add_linked_item_for_turn = Some(new_item_id);
+                                edited = true;
+                                structure_changed = true;
+                            }
+                        }
+                    });
+
+                    if let Some(turns) = obj.get_mut("turns").and_then(Value::as_array_mut) {
+                        let len = turns.len();
+                        let mut swap_pair = None;
+                        let mut rm_turn = None;
+                        for (idx, turn) in turns.iter_mut().enumerate() {
+                            if let Some(to) = turn.as_object_mut() {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("#{}", idx + 1));
+                                    if !char_ids.is_empty() {
+                                        let cur_spk = to
+                                            .get("speakerId")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("");
+                                        let mut next_spk: Option<String> = None;
+                                        ComboBox::from_id_salt(("dlg_turn_spk", idx))
+                                            .selected_text(if cur_spk.is_empty() {
+                                                "(角色)"
+                                            } else {
+                                                cur_spk
+                                            })
+                                            .width(92.0)
+                                            .show_ui(ui, |ui| {
+                                                for cid in &char_ids {
+                                                    if ui
+                                                        .selectable_label(cur_spk == cid, cid)
+                                                        .clicked()
+                                                    {
+                                                        next_spk = Some(cid.clone());
+                                                    }
+                                                }
+                                            });
+                                        let effective_spk = next_spk.as_deref().unwrap_or(cur_spk);
+                                        let unknown_spk = !effective_spk.is_empty()
+                                            && !char_ids.iter().any(|c| c == effective_spk);
+                                        let spk_changed =
+                                            next_spk.as_deref().is_some_and(|ns| ns != cur_spk);
+                                        if spk_changed {
+                                            if let Some(ns) = next_spk {
+                                                to.insert(
+                                                    "speakerId".to_string(),
+                                                    Value::String(ns),
+                                                );
+                                                edited = true;
+                                            }
+                                        }
+                                        if unknown_spk {
+                                            ui.colored_label(p.warn, "未定义角色");
+                                        }
+                                    } else if edit_json_str_singleline(
+                                        ui,
+                                        to,
+                                        "speakerId",
+                                        80.0,
+                                        None,
+                                        false,
+                                    ) {
+                                        edited = true;
+                                    }
+
+                                    let has_iid =
+                                        to.get("interactionId").is_some_and(Value::is_string);
+                                    if has_iid {
+                                        let cur_iid = to
+                                            .get("interactionId")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("");
+                                        let mut next_iid: Option<String> = None;
+                                        ui.colored_label(p.accent_text, "关联互动题:");
+                                        ComboBox::from_id_salt(("dlg_turn_iid", idx))
+                                            .selected_text(cur_iid)
+                                            .width(clamped_width(ui, 135.0, 90.0))
+                                            .show_ui(ui, |ui| {
+                                                for cand in sorted_ids {
+                                                    if ui
+                                                        .selectable_label(cur_iid == cand, cand)
+                                                        .clicked()
+                                                    {
+                                                        next_iid = Some(cand.clone());
+                                                    }
+                                                }
+                                            });
+                                        let effective_iid = next_iid.as_deref().unwrap_or(cur_iid);
+                                        let dangling = !valid_item_ids.contains(effective_iid);
+                                        let iid_changed =
+                                            next_iid.as_deref().is_some_and(|ni| ni != cur_iid);
+                                        if iid_changed {
+                                            if let Some(ni) = next_iid {
+                                                to.insert(
+                                                    "interactionId".to_string(),
+                                                    Value::String(ni),
+                                                );
+                                                edited = true;
+                                            }
+                                        }
+                                        if dangling {
+                                            ui.colored_label(p.danger, "悬空引用");
+                                        }
+                                    } else {
+                                        let tw = clamped_field_width(ui, 260.0, 96.0);
+                                        if edit_json_str_singleline(
+                                            ui, to, "text", tw, None, false,
+                                        ) {
+                                            edited = true;
+                                        }
+                                    }
+                                    if idx > 0 && ui.small_button("↑").clicked() {
+                                        swap_pair = Some((idx - 1, idx));
+                                    }
+                                    if idx + 1 < len && ui.small_button("↓").clicked() {
+                                        swap_pair = Some((idx, idx + 1));
+                                    }
+                                    if ui.small_button("删").clicked() {
+                                        rm_turn = Some(idx);
+                                    }
+                                });
+                            }
+                        }
+                        if let Some((a, b)) = swap_pair {
+                            turns.swap(a, b);
+                            edited = true;
+                        } else if let Some(i) = rm_turn {
+                            turns.remove(i);
+                            edited = true;
+                            structure_changed = true;
+                        }
+                    }
+                },
+            );
+        }
     }
 
     if let Some(item_id) = add_linked_item_for_turn {
+        if let Some((cache, _)) = dialogue_cache {
+            cache.clear();
+        }
         let mut item = InteractionType::MultipleChoice.default_item_json();
         if let Some(io) = item.as_object_mut() {
             io.insert("id".to_string(), Value::String(item_id));
@@ -924,18 +1062,37 @@ fn show_dialogue_blueprint(
                 items.push(item);
             }
         }
+        structure_changed = true;
     }
 
     ui.add_space(8.0);
-    if show_stages_overview_blueprint(ui, lesson, res, add_item_type, media_err) {
-        changed = true;
-    }
+    let (se, ssc) = show_stages_overview_blueprint(ui, lesson, res, add_item_type, media_err);
+    edited |= se;
+    structure_changed |= ssc;
 
-    changed
+    (edited, structure_changed)
 }
 
-fn show_guide_blueprint(ui: &mut Ui, lesson: &mut Lesson, res: &BpResources<'_>) -> bool {
-    let mut changed = false;
+fn ensure_block_canonical(map: &mut serde_json::Map<String, Value>, btype: &str) {
+    map.remove("type");
+    if map.get("runtimeType").and_then(Value::as_str) != Some(btype) {
+        map.insert("runtimeType".to_string(), Value::String(btype.to_string()));
+    }
+    if map
+        .get("id")
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        map.insert(
+            "id".to_string(),
+            Value::String(CourseBundle::next_short_id("gb")),
+        );
+    }
+}
+
+fn show_guide_blueprint(ui: &mut Ui, lesson: &mut Lesson, res: &BpResources<'_>) -> (bool, bool) {
+    let mut edited = false;
+    let mut structure_changed = false;
 
     ui.horizontal(|ui| {
         ui.label(RichText::new("导览分页 (pages · Flutter 规范 Schema)").strong());
@@ -946,7 +1103,8 @@ fn show_guide_blueprint(ui: &mut Ui, lesson: &mut Lesson, res: &BpResources<'_>)
                 .or_insert_with(|| json!([]));
             if let Some(arr) = pages.as_array_mut() {
                 arr.push(default_guide_page(&format!("第 {} 页", arr.len() + 1)));
-                changed = true;
+                edited = true;
+                structure_changed = true;
             }
         }
     });
@@ -954,128 +1112,101 @@ fn show_guide_blueprint(ui: &mut Ui, lesson: &mut Lesson, res: &BpResources<'_>)
 
     let Some(pages) = lesson.content.get_mut("pages").and_then(Value::as_array_mut) else {
         ui.weak("暂无分页，点击「+ 新增分页」开始编辑导览内容。");
-        return changed;
+        return (edited, structure_changed);
     };
 
     let len = pages.len();
     let mut swap_pair = None;
     let mut rm_idx = None;
 
+    let p = palette(ui.ctx());
     for (idx, page) in pages.iter_mut().enumerate() {
         if let Some(obj) = page.as_object_mut() {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.colored_label(BRAND_TEAL, RichText::new(format!("Page {}", idx + 1)).strong());
-                    let mut title = obj
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if ui
-                        .add(TextEdit::singleline(&mut title).desired_width(240.0))
-                        .changed()
-                    {
-                        obj.insert("title".to_string(), Value::String(title));
-                        changed = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("删").clicked() {
+            accent_card(ui, p.domain_workshop, |ui| {
+                responsive_action_row(
+                    ui,
+                    400.0,
+                    |ui| {
+                        soft_badge(ui, &format!("Page {}", idx + 1), p.domain_workshop);
+                        let tw = clamped_field_width(ui, 240.0, 96.0);
+                        if edit_json_str_singleline(ui, obj, "title", tw, None, false) {
+                            edited = true;
+                        }
+                    },
+                    |ui| {
+                        if icon_only_button(ui, Icon::Trash, 14.0, false)
+                            .on_hover_text("删除分页")
+                            .clicked()
+                        {
                             rm_idx = Some(idx);
                         }
-                        if idx + 1 < len && ui.small_button("↓").clicked() {
+                        if idx + 1 < len
+                            && icon_only_button(ui, Icon::ChevronDown, 14.0, false)
+                                .on_hover_text("下移")
+                                .clicked()
+                        {
                             swap_pair = Some((idx, idx + 1));
                         }
-                        if idx > 0 && ui.small_button("↑").clicked() {
+                        if idx > 0
+                            && icon_only_button(ui, Icon::ChevronUp, 14.0, false)
+                                .on_hover_text("上移")
+                                .clicked()
+                        {
                             swap_pair = Some((idx - 1, idx));
                         }
-                    });
-                });
-                ui.horizontal(|ui| {
+                    },
+                );
+                ui.horizontal_wrapped(|ui| {
                     ui.label("眉标 (kicker):");
-                    let mut kicker = obj
-                        .get("kicker")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if ui
-                        .add(TextEdit::singleline(&mut kicker).desired_width(180.0))
-                        .changed()
-                    {
-                        obj.insert("kicker".to_string(), Value::String(kicker));
-                        changed = true;
+                    let kw = clamped_width(ui, 180.0, 100.0);
+                    if edit_json_str_singleline(ui, obj, "kicker", kw, None, false) {
+                        edited = true;
                     }
                     ui.label("下一页文案 (nextLabel):");
-                    let mut next_lbl = obj
-                        .get("nextLabel")
-                        .or_else(|| obj.get("ctaLabel"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if ui
-                        .add(TextEdit::singleline(&mut next_lbl).desired_width(130.0))
-                        .changed()
-                    {
-                        if next_lbl.trim().is_empty() {
-                            obj.remove("nextLabel");
-                        } else {
-                            obj.insert("nextLabel".to_string(), Value::String(next_lbl));
-                        }
-                        changed = true;
+                    let nlw = clamped_width(ui, 130.0, 90.0);
+                    if edit_json_str_with_fallback_singleline(
+                        ui,
+                        obj,
+                        "nextLabel",
+                        "ctaLabel",
+                        nlw,
+                        None,
+                        true,
+                        false,
+                    ) {
+                        edited = true;
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("跳转课时 (nextLessonId):");
-                    let mut nl = obj
-                        .get("nextLessonId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if ui.add(TextEdit::singleline(&mut nl).desired_width(140.0)).changed() {
-                        if nl.trim().is_empty() {
-                            obj.remove("nextLessonId");
-                        } else {
-                            obj.insert("nextLessonId".to_string(), Value::String(nl));
-                        }
-                        changed = true;
+                    let w1 = clamped_width(ui, 140.0, 90.0);
+                    if edit_json_str_singleline(ui, obj, "nextLessonId", w1, None, true) {
+                        edited = true;
                     }
                     ui.label("子课 ID (nextSubLessonId):");
-                    let mut nsl = obj
-                        .get("nextSubLessonId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if ui.add(TextEdit::singleline(&mut nsl).desired_width(140.0)).changed() {
-                        if nsl.trim().is_empty() {
-                            obj.remove("nextSubLessonId");
-                        } else {
-                            obj.insert("nextSubLessonId".to_string(), Value::String(nsl));
-                        }
-                        changed = true;
+                    let w2 = clamped_width(ui, 140.0, 90.0);
+                    if edit_json_str_singleline(ui, obj, "nextSubLessonId", w2, None, true) {
+                        edited = true;
                     }
                 });
 
-                let mut intro = obj
-                    .get("intro")
-                    .or_else(|| obj.get("body"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if ui
-                    .add(
-                        TextEdit::multiline(&mut intro)
-                            .hint_text("本页导语 (intro)...")
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed()
-                {
-                    obj.insert("intro".to_string(), Value::String(intro));
-                    changed = true;
+                if edit_json_str_with_fallback_multiline(
+                    ui,
+                    obj,
+                    "intro",
+                    "body",
+                    2,
+                    f32::INFINITY,
+                    Some("本页导语 (intro)..."),
+                    false,
+                    false,
+                ) {
+                    edited = true;
                 }
 
                 ui.add_space(4.0);
                 if show_guide_blocks_editor(ui, obj, idx, res) {
-                    changed = true;
+                    edited = true;
                 }
             });
             ui.add_space(6.0);
@@ -1084,13 +1215,14 @@ fn show_guide_blueprint(ui: &mut Ui, lesson: &mut Lesson, res: &BpResources<'_>)
 
     if let Some((a, b)) = swap_pair {
         pages.swap(a, b);
-        changed = true;
+        edited = true;
     } else if let Some(i) = rm_idx {
         pages.remove(i);
-        changed = true;
+        edited = true;
+        structure_changed = true;
     }
 
-    changed
+    (edited, structure_changed)
 }
 
 fn show_guide_blocks_editor(
@@ -1100,7 +1232,7 @@ fn show_guide_blocks_editor(
     res: &BpResources<'_>,
 ) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("导览内容块 (blocks · runtimeType):").small().strong());
         for (kind, label) in [
             ("text", "+文本"),
@@ -1128,6 +1260,7 @@ fn show_guide_blocks_editor(
     let mut swap_pair = None;
     let mut rm_idx = None;
 
+    let p = palette(ui.ctx());
     for (b_idx, block) in blocks.iter_mut().enumerate() {
         let Some(bo) = block.as_object_mut() else {
             continue;
@@ -1138,106 +1271,93 @@ fn show_guide_blocks_editor(
             .and_then(Value::as_str)
             .unwrap_or("text")
             .to_string();
-        let bid = bo
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let block_accent = match btype.as_str() {
+            "text" => p.domain_editor,
+            "terms" => p.domain_resources,
+            "classification" => p.domain_overview,
+            "suffixBuilder" => p.domain_workshop,
+            "wordOrder" => p.domain_teacher,
+            _ => p.accent_text,
+        };
 
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.colored_label(BRAND_TEAL, format!("Block #{} [{btype}]", b_idx + 1));
-                if !bid.is_empty() {
-                    ui.monospace(&bid);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("删").clicked() {
-                        rm_idx = Some(b_idx);
-                    }
-                    if b_idx + 1 < len && ui.small_button("↓").clicked() {
-                        swap_pair = Some((b_idx, b_idx + 1));
-                    }
-                    if b_idx > 0 && ui.small_button("↑").clicked() {
-                        swap_pair = Some((b_idx - 1, b_idx));
-                    }
-                });
-            });
-
-            // Normalize legacy `"type"` -> canonical `"runtimeType"` when edited
-            let ensure_canonical = |map: &mut serde_json::Map<String, Value>| {
-                map.remove("type");
-                map.insert("runtimeType".to_string(), Value::String(btype.clone()));
-                if map
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .is_none_or(|s| s.trim().is_empty())
-                {
-                    map.insert(
-                        "id".to_string(),
-                        Value::String(CourseBundle::next_short_id("gb")),
-                    );
-                }
-            };
+        inset_panel(ui, |ui| {
+            {
+                let bid = bo.get("id").and_then(Value::as_str).unwrap_or("");
+                responsive_action_row(
+                    ui,
+                    340.0,
+                    |ui| {
+                        soft_badge(ui, &format!("Block #{} · {btype}", b_idx + 1), block_accent);
+                        if !bid.is_empty() {
+                            ui.monospace(bid);
+                        }
+                    },
+                    |ui| {
+                        if icon_only_button(ui, Icon::Trash, 14.0, false)
+                            .on_hover_text("删除块")
+                            .clicked()
+                        {
+                            rm_idx = Some(b_idx);
+                        }
+                        if b_idx + 1 < len
+                            && icon_only_button(ui, Icon::ChevronDown, 14.0, false)
+                                .on_hover_text("下移")
+                                .clicked()
+                        {
+                            swap_pair = Some((b_idx, b_idx + 1));
+                        }
+                        if b_idx > 0
+                            && icon_only_button(ui, Icon::ChevronUp, 14.0, false)
+                                .on_hover_text("上移")
+                                .clicked()
+                        {
+                            swap_pair = Some((b_idx - 1, b_idx));
+                        }
+                    },
+                );
+            }
 
             match btype.as_str() {
                 "text" => {
-                    let mut title = bo
-                        .get("title")
-                        .or_else(|| bo.get("heading"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
                     ui.horizontal(|ui| {
                         ui.label("标题 (title):");
-                        if ui.add(TextEdit::singleline(&mut title).desired_width(240.0)).changed() {
-                            ensure_canonical(bo);
-                            bo.remove("heading");
-                            bo.insert("title".to_string(), Value::String(title));
+                        if edit_json_str_with_fallback_singleline(
+                            ui, bo, "title", "heading", 240.0, None, false, true,
+                        ) {
+                            ensure_block_canonical(bo, &btype);
                             changed = true;
                         }
                     });
-                    let mut body = bo
-                        .get("body")
-                        .or_else(|| bo.get("text"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if ui
-                        .add(
-                            TextEdit::multiline(&mut body)
-                                .hint_text("正文 (body)...")
-                                .desired_rows(2)
-                                .desired_width(f32::INFINITY),
-                        )
-                        .changed()
-                    {
-                        ensure_canonical(bo);
-                        bo.remove("text");
-                        bo.insert("body".to_string(), Value::String(body));
+                    if edit_json_str_with_fallback_multiline(
+                        ui,
+                        bo,
+                        "body",
+                        "text",
+                        2,
+                        f32::INFINITY,
+                        Some("正文 (body)..."),
+                        false,
+                        true,
+                    ) {
+                        ensure_block_canonical(bo, &btype);
                         changed = true;
                     }
                 }
                 "terms" => {
-                    let mut title = bo
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
                     let mut compact = bo.get("compact").and_then(Value::as_bool).unwrap_or(false);
                     ui.horizontal(|ui| {
                         ui.label("标题:");
-                        if ui.add(TextEdit::singleline(&mut title).desired_width(180.0)).changed() {
-                            ensure_canonical(bo);
-                            bo.insert("title".to_string(), Value::String(title));
+                        if edit_json_str_singleline(ui, bo, "title", 180.0, None, false) {
+                            ensure_block_canonical(bo, &btype);
                             changed = true;
                         }
                         if ui.checkbox(&mut compact, "紧凑模式 (compact)").changed() {
-                            ensure_canonical(bo);
+                            ensure_block_canonical(bo, &btype);
                             bo.insert("compact".to_string(), Value::Bool(compact));
                             changed = true;
                         }
                         if ui.small_button("+ 词条").clicked() {
-                            ensure_canonical(bo);
+                            ensure_block_canonical(bo, &btype);
                             let arr = bo.entry("items".to_string()).or_insert_with(|| json!([]));
                             if let Some(a) = arr.as_array_mut() {
                                 a.push(json!({ "text": "", "translation": "", "note": "" }));
@@ -1250,72 +1370,79 @@ fn show_guide_blocks_editor(
                         for (i, it) in items.iter_mut().enumerate() {
                             if let Some(io) = it.as_object_mut() {
                                 ui.horizontal(|ui| {
-                                    let mut t = io
-                                        .get("text")
-                                        .or_else(|| io.get("term"))
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .to_string();
-                                    let mut tr = io
-                                        .get("translation")
-                                        .or_else(|| io.get("meaning"))
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .to_string();
-                                    let mut n = io
-                                        .get("note")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .to_string();
-                                    let mut speech = io
-                                        .get("speechText")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .to_string();
-                                    let mut wid = io
+                                    if edit_json_str_with_fallback_singleline(
+                                        ui,
+                                        io,
+                                        "text",
+                                        "term",
+                                        100.0,
+                                        Some("词形"),
+                                        false,
+                                        true,
+                                    ) {
+                                        changed = true;
+                                    }
+                                    if edit_json_str_with_fallback_singleline(
+                                        ui,
+                                        io,
+                                        "translation",
+                                        "meaning",
+                                        110.0,
+                                        Some("翻译"),
+                                        false,
+                                        true,
+                                    ) {
+                                        changed = true;
+                                    }
+                                    if edit_json_str_singleline(
+                                        ui,
+                                        io,
+                                        "note",
+                                        100.0,
+                                        Some("备注"),
+                                        false,
+                                    ) {
+                                        changed = true;
+                                    }
+                                    if edit_json_str_singleline(
+                                        ui,
+                                        io,
+                                        "speechText",
+                                        95.0,
+                                        Some("朗读文本"),
+                                        true,
+                                    ) {
+                                        changed = true;
+                                    }
+                                    let cur_wid = io
                                         .get("wordId")
                                         .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .to_string();
-                                    if ui.add(TextEdit::singleline(&mut t).hint_text("词形").desired_width(100.0)).changed() {
-                                        io.remove("term");
-                                        io.insert("text".to_string(), Value::String(t));
-                                        changed = true;
-                                    }
-                                    if ui.add(TextEdit::singleline(&mut tr).hint_text("翻译").desired_width(110.0)).changed() {
-                                        io.remove("meaning");
-                                        io.insert("translation".to_string(), Value::String(tr));
-                                        changed = true;
-                                    }
-                                    if ui.add(TextEdit::singleline(&mut n).hint_text("备注").desired_width(100.0)).changed() {
-                                        io.insert("note".to_string(), Value::String(n));
-                                        changed = true;
-                                    }
-                                    if ui.add(TextEdit::singleline(&mut speech).hint_text("朗读文本").desired_width(95.0)).changed() {
-                                        if speech.is_empty() {
-                                            io.remove("speechText");
-                                        } else {
-                                            io.insert("speechText".to_string(), Value::String(speech));
-                                        }
-                                        changed = true;
-                                    }
-                                    let prev_wid = wid.clone();
-                                    ComboBox::from_id_salt(format!("gb_term_wid_{page_idx}_{b_idx}_{i}"))
-                                        .selected_text(if wid.is_empty() { "(关联词)" } else { &wid })
-                                        .width(105.0)
-                                        .show_ui(ui, |ui| {
-                                            ui.selectable_value(&mut wid, String::new(), "(无)");
-                                            for (id, lbl) in res.vocab_opts {
-                                                ui.selectable_value(&mut wid, id.clone(), lbl);
+                                        .unwrap_or("");
+                                    let display_wid = if cur_wid.is_empty() {
+                                        "(关联词)"
+                                    } else {
+                                        cur_wid
+                                    };
+                                    if let Some(picked) = searchable_ref_picker(
+                                        ui,
+                                        ("gb_term_wid", page_idx, b_idx, i),
+                                        cur_wid,
+                                        display_wid,
+                                        res.lookup.vocab_opts,
+                                        105.0,
+                                        true,
+                                    ) {
+                                        if picked != cur_wid {
+                                            if picked.is_empty() {
+                                                io.remove("wordId");
+                                            } else {
+                                                io.insert(
+                                                    "wordId".to_string(),
+                                                    Value::String(picked),
+                                                );
                                             }
-                                        });
-                                    if wid != prev_wid {
-                                        if wid.is_empty() {
-                                            io.remove("wordId");
-                                        } else {
-                                            io.insert("wordId".to_string(), Value::String(wid));
+                                            changed = true;
                                         }
-                                        changed = true;
                                     }
                                     if ui.small_button("删").clicked() {
                                         rm = Some(i);
@@ -1330,38 +1457,34 @@ fn show_guide_blocks_editor(
                     }
                 }
                 "classification" => {
-                    let mut title = bo.get("title").and_then(Value::as_str).unwrap_or("").to_string();
-                    let mut instr = bo
-                        .get("instruction")
-                        .or_else(|| bo.get("prompt"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let mut comp = bo
-                        .get("completionNote")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
                     ui.horizontal(|ui| {
                         ui.label("标题:");
-                        if ui.add(TextEdit::singleline(&mut title).desired_width(140.0)).changed() {
-                            ensure_canonical(bo);
-                            bo.insert("title".to_string(), Value::String(title));
+                        if edit_json_str_singleline(ui, bo, "title", 140.0, None, false) {
+                            ensure_block_canonical(bo, &btype);
                             changed = true;
                         }
                         ui.label("说明:");
-                        if ui.add(TextEdit::singleline(&mut instr).desired_width(220.0)).changed() {
-                            ensure_canonical(bo);
-                            bo.remove("prompt");
-                            bo.insert("instruction".to_string(), Value::String(instr));
+                        if edit_json_str_with_fallback_singleline(
+                            ui,
+                            bo,
+                            "instruction",
+                            "prompt",
+                            220.0,
+                            None,
+                            false,
+                            true,
+                        ) {
+                            ensure_block_canonical(bo, &btype);
                             changed = true;
                         }
                     });
                     ui.horizontal(|ui| {
                         ui.strong("分类桶 (categories):");
                         if ui.small_button("+ 分类桶").clicked() {
-                            ensure_canonical(bo);
-                            let arr = bo.entry("categories".to_string()).or_insert_with(|| json!([]));
+                            ensure_block_canonical(bo, &btype);
+                            let arr = bo
+                                .entry("categories".to_string())
+                                .or_insert_with(|| json!([]));
                             if let Some(a) = arr.as_array_mut() {
                                 a.push(json!({
                                     "id": CourseBundle::next_short_id("gc"),
@@ -1377,23 +1500,46 @@ fn show_guide_blocks_editor(
                         let mut rm_cat = None;
                         for (i, c) in cats.iter_mut().enumerate() {
                             if let Some(co) = c.as_object_mut() {
-                                let cid = co.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                                let mut clbl = co.get("label").and_then(Value::as_str).unwrap_or("").to_string();
-                                let mut cdesc = co.get("description").and_then(Value::as_str).unwrap_or("").to_string();
                                 ui.horizontal(|ui| {
-                                    ui.monospace(&cid);
-                                    if ui.add(TextEdit::singleline(&mut clbl).hint_text("label").desired_width(110.0)).changed() {
-                                        co.insert("label".to_string(), Value::String(clbl.clone()));
+                                    let cid_str = co
+                                        .get("id")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("");
+                                    ui.monospace(cid_str);
+                                    if edit_json_str_singleline(
+                                        ui,
+                                        co,
+                                        "label",
+                                        110.0,
+                                        Some("label"),
+                                        false,
+                                    ) {
                                         changed = true;
                                     }
-                                    if ui.add(TextEdit::singleline(&mut cdesc).hint_text("description").desired_width(160.0)).changed() {
-                                        co.insert("description".to_string(), Value::String(cdesc));
+                                    if edit_json_str_singleline(
+                                        ui,
+                                        co,
+                                        "description",
+                                        160.0,
+                                        Some("description"),
+                                        false,
+                                    ) {
                                         changed = true;
                                     }
                                     if ui.small_button("删").clicked() {
                                         rm_cat = Some(i);
                                     }
                                 });
+                                let cid = co
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let clbl = co
+                                    .get("label")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
                                 cat_opts.push((cid, clbl));
                             }
                         }
@@ -1406,8 +1552,9 @@ fn show_guide_blocks_editor(
                     ui.horizontal(|ui| {
                         ui.strong("待分类卡片 (cards):");
                         if ui.small_button("+ 卡片").clicked() {
-                            ensure_canonical(bo);
-                            let default_cid = cat_opts.first().map(|(id, _)| id.clone()).unwrap_or_default();
+                            ensure_block_canonical(bo, &btype);
+                            let default_cid =
+                                cat_opts.first().map(|(id, _)| id.clone()).unwrap_or_default();
                             let arr = bo.entry("cards".to_string()).or_insert_with(|| json!([]));
                             if let Some(a) = arr.as_array_mut() {
                                 a.push(json!({
@@ -1426,38 +1573,67 @@ fn show_guide_blocks_editor(
                         for (i, card) in cards.iter_mut().enumerate() {
                             if let Some(co) = card.as_object_mut() {
                                 ui.horizontal(|ui| {
-                                    let mut txt = co.get("text").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let mut cid = co.get("categoryId").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let mut hl = co.get("highlight").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let mut hint = co.get("hint").and_then(Value::as_str).unwrap_or("").to_string();
-                                    if ui.add(TextEdit::singleline(&mut txt).hint_text("词/句").desired_width(105.0)).changed() {
-                                        co.insert("text".to_string(), Value::String(txt));
+                                    if edit_json_str_singleline(
+                                        ui,
+                                        co,
+                                        "text",
+                                        105.0,
+                                        Some("词/句"),
+                                        false,
+                                    ) {
                                         changed = true;
                                     }
-                                    let prev_cid = cid.clone();
+                                    let cur_cid = co
+                                        .get("categoryId")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("");
                                     let cur_lbl = cat_opts
                                         .iter()
-                                        .find(|(id, _)| id == &cid)
+                                        .find(|(id, _)| id == cur_cid)
                                         .map(|(_, l)| l.as_str())
-                                        .unwrap_or(if cid.is_empty() { "(选分类)" } else { cid.as_str() });
-                                    ComboBox::from_id_salt(format!("gb_cls_{page_idx}_{b_idx}_{i}"))
+                                        .unwrap_or(if cur_cid.is_empty() {
+                                            "(选分类)"
+                                        } else {
+                                            cur_cid
+                                        });
+                                    let mut next_cid: Option<String> = None;
+                                    ComboBox::from_id_salt(("gb_cls", page_idx, b_idx, i))
                                         .selected_text(cur_lbl)
                                         .width(105.0)
                                         .show_ui(ui, |ui| {
                                             for (opt_id, opt_lbl) in &cat_opts {
-                                                ui.selectable_value(&mut cid, opt_id.clone(), opt_lbl);
+                                                if ui
+                                                    .selectable_label(cur_cid == opt_id, opt_lbl)
+                                                    .clicked()
+                                                {
+                                                    next_cid = Some(opt_id.clone());
+                                                }
                                             }
                                         });
-                                    if cid != prev_cid {
-                                        co.insert("categoryId".to_string(), Value::String(cid));
+                                    if let Some(nc) = next_cid {
+                                        if nc != cur_cid {
+                                            co.insert("categoryId".to_string(), Value::String(nc));
+                                            changed = true;
+                                        }
+                                    }
+                                    if edit_json_str_singleline(
+                                        ui,
+                                        co,
+                                        "highlight",
+                                        65.0,
+                                        Some("高亮字母"),
+                                        false,
+                                    ) {
                                         changed = true;
                                     }
-                                    if ui.add(TextEdit::singleline(&mut hl).hint_text("高亮字母").desired_width(65.0)).changed() {
-                                        co.insert("highlight".to_string(), Value::String(hl));
-                                        changed = true;
-                                    }
-                                    if ui.add(TextEdit::singleline(&mut hint).hint_text("提示 (hint)").desired_width(110.0)).changed() {
-                                        co.insert("hint".to_string(), Value::String(hint));
+                                    if edit_json_str_singleline(
+                                        ui,
+                                        co,
+                                        "hint",
+                                        110.0,
+                                        Some("提示 (hint)"),
+                                        false,
+                                    ) {
                                         changed = true;
                                     }
                                     if ui.small_button("删").clicked() {
@@ -1474,32 +1650,28 @@ fn show_guide_blocks_editor(
 
                     ui.horizontal(|ui| {
                         ui.label("完成寄语 (completionNote):");
-                        if ui.add(TextEdit::singleline(&mut comp).desired_width(260.0)).changed() {
-                            ensure_canonical(bo);
-                            bo.insert("completionNote".to_string(), Value::String(comp));
+                        if edit_json_str_singleline(ui, bo, "completionNote", 260.0, None, false) {
+                            ensure_block_canonical(bo, &btype);
                             changed = true;
                         }
                     });
                 }
                 "suffixBuilder" => {
-                    let mut title = bo.get("title").and_then(Value::as_str).unwrap_or("").to_string();
-                    let mut instr = bo.get("instruction").and_then(Value::as_str).unwrap_or("").to_string();
                     ui.horizontal(|ui| {
                         ui.label("标题:");
-                        if ui.add(TextEdit::singleline(&mut title).desired_width(140.0)).changed() {
-                            ensure_canonical(bo);
-                            bo.insert("title".to_string(), Value::String(title));
+                        if edit_json_str_singleline(ui, bo, "title", 140.0, None, false) {
+                            ensure_block_canonical(bo, &btype);
                             changed = true;
                         }
                         ui.label("说明:");
-                        if ui.add(TextEdit::singleline(&mut instr).desired_width(200.0)).changed() {
-                            ensure_canonical(bo);
-                            bo.insert("instruction".to_string(), Value::String(instr));
+                        if edit_json_str_singleline(ui, bo, "instruction", 200.0, None, false) {
+                            ensure_block_canonical(bo, &btype);
                             changed = true;
                         }
                         if ui.small_button("+ 示例词根").clicked() {
-                            ensure_canonical(bo);
-                            let arr = bo.entry("examples".to_string()).or_insert_with(|| json!([]));
+                            ensure_block_canonical(bo, &btype);
+                            let arr =
+                                bo.entry("examples".to_string()).or_insert_with(|| json!([]));
                             if let Some(a) = arr.as_array_mut() {
                                 a.push(json!({
                                     "id": CourseBundle::next_short_id("gex"),
@@ -1517,26 +1689,30 @@ fn show_guide_blocks_editor(
                         for (ei, ex) in examples.iter_mut().enumerate() {
                             if let Some(eo) = ex.as_object_mut() {
                                 ui.horizontal(|ui| {
-                                    let mut root = eo.get("root").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let mut rm = eo.get("rootMeaning").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let mut lbl = eo.get("label").and_then(Value::as_str).unwrap_or("").to_string();
                                     ui.label("词根:");
-                                    if ui.add(TextEdit::singleline(&mut root).desired_width(80.0)).changed() {
-                                        eo.insert("root".to_string(), Value::String(root));
+                                    if edit_json_str_singleline(ui, eo, "root", 80.0, None, false) {
                                         changed = true;
                                     }
                                     ui.label("原义:");
-                                    if ui.add(TextEdit::singleline(&mut rm).desired_width(80.0)).changed() {
-                                        eo.insert("rootMeaning".to_string(), Value::String(rm));
+                                    if edit_json_str_singleline(
+                                        ui,
+                                        eo,
+                                        "rootMeaning",
+                                        80.0,
+                                        None,
+                                        false,
+                                    ) {
                                         changed = true;
                                     }
                                     ui.label("标签:");
-                                    if ui.add(TextEdit::singleline(&mut lbl).desired_width(100.0)).changed() {
-                                        eo.insert("label".to_string(), Value::String(lbl));
+                                    if edit_json_str_singleline(ui, eo, "label", 100.0, None, false)
+                                    {
                                         changed = true;
                                     }
                                     if ui.small_button("+ 步进").clicked() {
-                                        let st = eo.entry("steps".to_string()).or_insert_with(|| json!([]));
+                                        let st = eo
+                                            .entry("steps".to_string())
+                                            .or_insert_with(|| json!([]));
                                         if let Some(a) = st.as_array_mut() {
                                             a.push(json!({ "suffix": "", "result": "", "meaning": "" }));
                                             changed = true;
@@ -1546,25 +1722,42 @@ fn show_guide_blocks_editor(
                                         rm_ex = Some(ei);
                                     }
                                 });
-                                if let Some(steps) = eo.get_mut("steps").and_then(Value::as_array_mut) {
+                                if let Some(steps) =
+                                    eo.get_mut("steps").and_then(Value::as_array_mut)
+                                {
                                     let mut rm_st = None;
                                     for (si, st) in steps.iter_mut().enumerate() {
                                         if let Some(so) = st.as_object_mut() {
                                             ui.horizontal(|ui| {
                                                 ui.add_space(16.0);
-                                                let mut suf = so.get("suffix").and_then(Value::as_str).unwrap_or("").to_string();
-                                                let mut res = so.get("result").and_then(Value::as_str).unwrap_or("").to_string();
-                                                let mut m = so.get("meaning").and_then(Value::as_str).unwrap_or("").to_string();
-                                                if ui.add(TextEdit::singleline(&mut suf).hint_text("suffix").desired_width(70.0)).changed() {
-                                                    so.insert("suffix".to_string(), Value::String(suf));
+                                                if edit_json_str_singleline(
+                                                    ui,
+                                                    so,
+                                                    "suffix",
+                                                    70.0,
+                                                    Some("suffix"),
+                                                    false,
+                                                ) {
                                                     changed = true;
                                                 }
-                                                if ui.add(TextEdit::singleline(&mut res).hint_text("result").desired_width(100.0)).changed() {
-                                                    so.insert("result".to_string(), Value::String(res));
+                                                if edit_json_str_singleline(
+                                                    ui,
+                                                    so,
+                                                    "result",
+                                                    100.0,
+                                                    Some("result"),
+                                                    false,
+                                                ) {
                                                     changed = true;
                                                 }
-                                                if ui.add(TextEdit::singleline(&mut m).hint_text("meaning").desired_width(140.0)).changed() {
-                                                    so.insert("meaning".to_string(), Value::String(m));
+                                                if edit_json_str_singleline(
+                                                    ui,
+                                                    so,
+                                                    "meaning",
+                                                    140.0,
+                                                    Some("meaning"),
+                                                    false,
+                                                ) {
                                                     changed = true;
                                                 }
                                                 if ui.small_button("删").clicked() {
@@ -1587,25 +1780,19 @@ fn show_guide_blocks_editor(
                     }
                 }
                 "wordOrder" => {
-                    let mut title = bo.get("title").and_then(Value::as_str).unwrap_or("").to_string();
-                    let mut trans = bo.get("translation").and_then(Value::as_str).unwrap_or("").to_string();
-                    let mut opt_lbl = bo.get("optionalToggleLabel").and_then(Value::as_str).unwrap_or("").to_string();
-                    let mut note = bo.get("note").and_then(Value::as_str).unwrap_or("").to_string();
                     ui.horizontal(|ui| {
                         ui.label("标题:");
-                        if ui.add(TextEdit::singleline(&mut title).desired_width(140.0)).changed() {
-                            ensure_canonical(bo);
-                            bo.insert("title".to_string(), Value::String(title));
+                        if edit_json_str_singleline(ui, bo, "title", 140.0, None, false) {
+                            ensure_block_canonical(bo, &btype);
                             changed = true;
                         }
                         ui.label("译文:");
-                        if ui.add(TextEdit::singleline(&mut trans).desired_width(180.0)).changed() {
-                            ensure_canonical(bo);
-                            bo.insert("translation".to_string(), Value::String(trans));
+                        if edit_json_str_singleline(ui, bo, "translation", 180.0, None, false) {
+                            ensure_block_canonical(bo, &btype);
                             changed = true;
                         }
                         if ui.small_button("+ 词块").clicked() {
-                            ensure_canonical(bo);
+                            ensure_block_canonical(bo, &btype);
                             let arr = bo.entry("tokens".to_string()).or_insert_with(|| json!([]));
                             if let Some(a) = arr.as_array_mut() {
                                 a.push(json!({
@@ -1624,22 +1811,38 @@ fn show_guide_blocks_editor(
                         for (ti, tok) in tokens.iter_mut().enumerate() {
                             if let Some(to) = tok.as_object_mut() {
                                 ui.horizontal(|ui| {
-                                    let mut text = to.get("text").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let mut role = to.get("role").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let mut m = to.get("meaning").and_then(Value::as_str).unwrap_or("").to_string();
-                                    let mut opt = to.get("optional").and_then(Value::as_bool).unwrap_or(false);
-                                    if ui.add(TextEdit::singleline(&mut text).hint_text("text").desired_width(100.0)).changed() {
-                                        to.insert("text".to_string(), Value::String(text));
+                                    if edit_json_str_singleline(
+                                        ui,
+                                        to,
+                                        "text",
+                                        100.0,
+                                        Some("text"),
+                                        false,
+                                    ) {
                                         changed = true;
                                     }
-                                    if ui.add(TextEdit::singleline(&mut role).hint_text("role").desired_width(70.0)).changed() {
-                                        to.insert("role".to_string(), Value::String(role));
+                                    if edit_json_str_singleline(
+                                        ui,
+                                        to,
+                                        "role",
+                                        70.0,
+                                        Some("role"),
+                                        false,
+                                    ) {
                                         changed = true;
                                     }
-                                    if ui.add(TextEdit::singleline(&mut m).hint_text("meaning").desired_width(90.0)).changed() {
-                                        to.insert("meaning".to_string(), Value::String(m));
+                                    if edit_json_str_singleline(
+                                        ui,
+                                        to,
+                                        "meaning",
+                                        90.0,
+                                        Some("meaning"),
+                                        false,
+                                    ) {
                                         changed = true;
                                     }
+                                    let mut opt =
+                                        to.get("optional").and_then(Value::as_bool).unwrap_or(false);
                                     if ui.checkbox(&mut opt, "可省").changed() {
                                         to.insert("optional".to_string(), Value::Bool(opt));
                                         changed = true;
@@ -1657,15 +1860,20 @@ fn show_guide_blocks_editor(
                     }
                     ui.horizontal(|ui| {
                         ui.label("省略切换标签:");
-                        if ui.add(TextEdit::singleline(&mut opt_lbl).desired_width(130.0)).changed() {
-                            ensure_canonical(bo);
-                            bo.insert("optionalToggleLabel".to_string(), Value::String(opt_lbl));
+                        if edit_json_str_singleline(
+                            ui,
+                            bo,
+                            "optionalToggleLabel",
+                            130.0,
+                            None,
+                            false,
+                        ) {
+                            ensure_block_canonical(bo, &btype);
                             changed = true;
                         }
                         ui.label("备注:");
-                        if ui.add(TextEdit::singleline(&mut note).desired_width(180.0)).changed() {
-                            ensure_canonical(bo);
-                            bo.insert("note".to_string(), Value::String(note));
+                        if edit_json_str_singleline(ui, bo, "note", 180.0, None, false) {
+                            ensure_block_canonical(bo, &btype);
                             changed = true;
                         }
                     });
@@ -1694,21 +1902,23 @@ fn show_inline_items_editor(
     add_item_type: &mut InteractionType,
     res: &BpResources<'_>,
     media_err: &mut Option<String>,
-) -> bool {
-    let mut changed = false;
+) -> (bool, bool) {
+    let mut edited = false;
+    let mut structure_changed = false;
     let count = container
         .get("items")
         .and_then(Value::as_array)
         .map(Vec::len)
         .unwrap_or(0);
     egui::CollapsingHeader::new(format!("内联题卡编辑 ({count} 题 · 全 17 题型完整表单)"))
-        .id_salt(format!("inline_items_{salt}"))
+        .id_salt(("inline_items", salt.as_str()))
         .default_open(false)
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ComboBox::from_id_salt(format!("bp_add_type_{salt}"))
+                let cw = clamped_width(ui, 200.0, 120.0);
+                ComboBox::from_id_salt(("bp_add_type", salt.as_str()))
                     .selected_text(format!("{} ({})", add_item_type.label(), add_item_type.as_str()))
-                    .width(200.0)
+                    .width(cw)
                     .show_ui(ui, |ui| {
                         for t in InteractionType::ALL {
                             ui.selectable_value(
@@ -1724,84 +1934,109 @@ fn show_inline_items_editor(
                         .or_insert_with(|| json!([]));
                     if let Some(a) = arr.as_array_mut() {
                         a.push(add_item_type.default_item_json());
-                        changed = true;
+                        edited = true;
+                        structure_changed = true;
                     }
                 }
             });
 
             if let Some(items) = container.get_mut("items").and_then(Value::as_array_mut) {
+                let p = palette(ui.ctx());
+                let is_dark = p.bg.r() < 128;
                 let len = items.len();
                 let mut swap_pair = None;
                 let mut rm_idx = None;
                 for (idx, item) in items.iter_mut().enumerate() {
-                    let rt = item
-                        .get("runtimeType")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                        .to_string();
-                    let label = InteractionType::from_str_opt(&rt)
-                        .map(|t| t.label())
-                        .unwrap_or(rt.as_str());
-                    let summary = item
-                        .get("prompt")
-                        .or_else(|| item.get("sentence"))
-                        .or_else(|| item.get("source"))
-                        .or_else(|| item.get("statement"))
-                        .or_else(|| item.get("targetText"))
-                        .or_else(|| item.get("term"))
-                        .or_else(|| item.get("wordId"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .chars()
-                        .take(36)
-                        .collect::<String>();
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.colored_label(BRAND_TEAL, format!("#{} [{}]", idx + 1, label));
-                            if !summary.is_empty() {
-                                ui.weak(&summary);
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("删").clicked() {
-                                    rm_idx = Some(idx);
-                                }
-                                if idx + 1 < len && ui.small_button("↓").clicked() {
-                                    swap_pair = Some((idx, idx + 1));
-                                }
-                                if idx > 0 && ui.small_button("↑").clicked() {
-                                    swap_pair = Some((idx - 1, idx));
-                                }
-                            });
-                        });
+                    inset_panel(ui, |ui| {
+                        {
+                            let rt = item
+                                .get("runtimeType")
+                                .and_then(Value::as_str)
+                                .unwrap_or("unknown");
+                            let it_opt = InteractionType::from_str_opt(rt);
+                            let label = it_opt.map(|t| t.label()).unwrap_or(rt);
+                            let item_accent = it_opt
+                                .map(|it| interaction_category_color(it, is_dark))
+                                .unwrap_or(p.accent_text);
+                            let raw_summary = item
+                                .get("prompt")
+                                .or_else(|| item.get("sentence"))
+                                .or_else(|| item.get("source"))
+                                .or_else(|| item.get("statement"))
+                                .or_else(|| item.get("targetText"))
+                                .or_else(|| item.get("term"))
+                                .or_else(|| item.get("wordId"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let summary = truncate_preview(raw_summary, 36);
+                            responsive_action_row(
+                                ui,
+                                340.0,
+                                |ui| {
+                                    soft_badge(ui, &format!("#{} · {label}", idx + 1), item_accent);
+                                    if !summary.is_empty() {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(summary).color(p.text_secondary),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                },
+                                |ui| {
+                                    if icon_only_button(ui, Icon::Trash, 14.0, false)
+                                        .on_hover_text("删除题卡")
+                                        .clicked()
+                                    {
+                                        rm_idx = Some(idx);
+                                    }
+                                    if idx + 1 < len
+                                        && icon_only_button(ui, Icon::ChevronDown, 14.0, false)
+                                            .on_hover_text("下移")
+                                            .clicked()
+                                    {
+                                        swap_pair = Some((idx, idx + 1));
+                                    }
+                                    if idx > 0
+                                        && icon_only_button(ui, Icon::ChevronUp, 14.0, false)
+                                            .on_hover_text("上移")
+                                            .clicked()
+                                    {
+                                        swap_pair = Some((idx - 1, idx));
+                                    }
+                                },
+                            );
+                        }
                         egui::CollapsingHeader::new("展开完整题卡字段")
-                            .id_salt(format!("bp_item_full_{salt}_{idx}"))
+                            .id_salt(("bp_item_full", salt.as_str(), idx))
                             .default_open(false)
                             .show(ui, |ui| {
-                                if show_interaction_item_editor(
+                                if show_interaction_item_editor_indexed(
                                     ui,
                                     item,
-                                    res.vocab_opts,
-                                    res.expr_opts,
-                                    res.grammar_opts,
+                                    &res.lookup,
                                     &format!("bp_{salt}_{idx}"),
                                     res.course_dir,
                                     media_err,
+                                    false,
                                 ) {
-                                    changed = true;
+                                    edited = true;
                                 }
                             });
                     });
+                    ui.add_space(4.0);
                 }
                 if let Some((a, b)) = swap_pair {
                     items.swap(a, b);
-                    changed = true;
+                    edited = true;
                 } else if let Some(i) = rm_idx {
                     items.remove(i);
-                    changed = true;
+                    edited = true;
+                    structure_changed = true;
                 }
             }
         });
-    changed
+    (edited, structure_changed)
 }
 
 fn show_stages_overview_blueprint(
@@ -1810,8 +2045,9 @@ fn show_stages_overview_blueprint(
     res: &BpResources<'_>,
     add_item_type: &mut InteractionType,
     media_err: &mut Option<String>,
-) -> bool {
-    let mut changed = false;
+) -> (bool, bool) {
+    let mut edited = false;
+    let mut structure_changed = false;
     let is_mastery = lesson.template_type() == TemplateType::Mastery;
     let container_key = if lesson.content.contains_key("subLessons") {
         "subLessons"
@@ -1855,14 +2091,17 @@ fn show_stages_overview_blueprint(
                         "items": []
                     }));
                 }
-                changed = true;
+                edited = true;
+                structure_changed = true;
             }
         }
+        let p_bp = palette(ui.ctx());
         if is_mastery {
-            ui.colored_label(WARN_AMBER, "Mastery 单阶段约束");
+            ui.colored_label(p_bp.warn, "Mastery 单阶段约束");
         }
     });
 
+    let p_stage = palette(ui.ctx());
     if let Some(list) = lesson
         .content
         .get_mut(container_key)
@@ -1871,69 +2110,70 @@ fn show_stages_overview_blueprint(
         let len = list.len();
         let mut swap_pair = None;
         for (idx, item) in list.iter_mut().enumerate() {
-            let name = item
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("(未命名)")
-                .to_string();
-            let id = item
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let count = item
-                .get("items")
-                .and_then(Value::as_array)
-                .map(Vec::len)
-                .unwrap_or_else(|| {
-                    item.get("stages")
-                        .and_then(Value::as_array)
-                        .map(|sts| {
-                            sts.iter()
-                                .filter_map(|s| s.get("items").and_then(Value::as_array))
-                                .map(Vec::len)
-                                .sum()
-                        })
-                        .unwrap_or(0)
+            {
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("(未命名)");
+                let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+                let count: usize = item
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or_else(|| {
+                        item.get("stages")
+                            .and_then(Value::as_array)
+                            .map(|sts| {
+                                sts.iter()
+                                    .filter_map(|s| s.get("items").and_then(Value::as_array))
+                                    .map(Vec::len)
+                                    .sum()
+                            })
+                            .unwrap_or(0)
+                    });
+                ui.horizontal_wrapped(|ui| {
+                    soft_badge(ui, &format!("#{}", idx + 1), p_stage.accent_text);
+                    ui.strong(name);
+                    ui.monospace(id);
+                    ui.label(
+                        RichText::new(format!("· {count} 题"))
+                            .small()
+                            .color(p_stage.text_muted),
+                    );
+                    if idx > 0 && ui.small_button("↑").clicked() {
+                        swap_pair = Some((idx - 1, idx));
+                    }
+                    if idx + 1 < len && ui.small_button("↓").clicked() {
+                        swap_pair = Some((idx, idx + 1));
+                    }
                 });
-            ui.horizontal(|ui| {
-                ui.colored_label(BRAND_TEAL, format!("#{}", idx + 1));
-                ui.strong(&name);
-                ui.monospace(&id);
-                ui.weak(format!("· {count} 题"));
-                if idx > 0 && ui.small_button("↑").clicked() {
-                    swap_pair = Some((idx - 1, idx));
-                }
-                if idx + 1 < len && ui.small_button("↓").clicked() {
-                    swap_pair = Some((idx, idx + 1));
-                }
-            });
+            }
             if let Some(obj) = item.as_object_mut() {
                 if obj.contains_key("items") || container_key == "stages" {
-                    if show_inline_items_editor(
+                    let (ie, isc) = show_inline_items_editor(
                         ui,
                         obj,
                         format!("st_{idx}"),
                         add_item_type,
                         res,
                         media_err,
-                    ) {
-                        changed = true;
-                    }
+                    );
+                    edited |= ie;
+                    structure_changed |= isc;
                 } else if let Some(sub_stages) = obj.get_mut("stages").and_then(Value::as_array_mut)
                 {
                     for (si, st) in sub_stages.iter_mut().enumerate() {
                         if let Some(so) = st.as_object_mut() {
-                            if show_inline_items_editor(
+                            let (ie, isc) = show_inline_items_editor(
                                 ui,
                                 so,
                                 format!("sl_{idx}_{si}"),
                                 add_item_type,
                                 res,
                                 media_err,
-                            ) {
-                                changed = true;
-                            }
+                            );
+                            edited |= ie;
+                            structure_changed |= isc;
                         }
                     }
                 }
@@ -1941,8 +2181,8 @@ fn show_stages_overview_blueprint(
         }
         if let Some((a, b)) = swap_pair {
             list.swap(a, b);
-            changed = true;
+            edited = true;
         }
     }
-    changed
+    (edited, structure_changed)
 }

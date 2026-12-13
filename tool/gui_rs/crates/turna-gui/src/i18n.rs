@@ -72,23 +72,29 @@ pub fn field_label(field: &str) -> &'static str {
     }
 }
 
-/// Return a formatted field label with optional override hint (e.g. `showWord` overrides)
+/// Zero-allocation field display label with optional override hint (e.g. `showWord` overrides),
 /// falling back to the raw field key only for unknown custom keys.
-pub fn field_display_label(runtime_type: &str, field: &str) -> String {
+pub fn field_display_label_str<'a>(runtime_type: &str, field: &'a str) -> &'a str {
     if runtime_type == "showWord" {
         match field {
-            "term" => return "展示词（可留空自动回退词表）".to_string(),
-            "translation" => return "展示翻译（可留空自动回退词表）".to_string(),
-            "pronunciation" => return "展示发音（可留空自动回退词表）".to_string(),
+            "term" => return "展示词（可留空自动回退词表）",
+            "translation" => return "展示翻译（可留空自动回退词表）",
+            "pronunciation" => return "展示发音（可留空自动回退词表）",
             _ => {}
         }
     }
     let zh = field_label(field);
     if zh.is_empty() {
-        field.to_string()
+        field
     } else {
-        zh.to_string()
+        zh
     }
+}
+
+/// Return a formatted field label with optional override hint (e.g. `showWord` overrides)
+/// falling back to the raw field key only for unknown custom keys.
+pub fn field_display_label(runtime_type: &str, field: &str) -> String {
+    field_display_label_str(runtime_type, field).to_string()
 }
 
 /// Map a nested content layer key to its teacher-facing Chinese display label.
@@ -111,14 +117,21 @@ pub fn layer_label(layer: &str) -> &'static str {
 
 /// Map a CEFR level to its Chinese teacher label.
 pub fn level_label(level: &str) -> &'static str {
-    match level.trim() {
-        "A1" => "入门 (A1)",
-        "A2" => "初级 (A2)",
-        "B1" => "中级 (B1)",
-        "B2" => "中高级 (B2)",
-        "C1" => "高级 (C1)",
-        "C2" => "精通 (C2)",
-        _ => "未分级",
+    let t = level.trim();
+    if t.eq_ignore_ascii_case("A1") {
+        "入门 (A1)"
+    } else if t.eq_ignore_ascii_case("A2") {
+        "初级 (A2)"
+    } else if t.eq_ignore_ascii_case("B1") {
+        "中级 (B1)"
+    } else if t.eq_ignore_ascii_case("B2") {
+        "中高级 (B2)"
+    } else if t.eq_ignore_ascii_case("C1") {
+        "高级 (C1)"
+    } else if t.eq_ignore_ascii_case("C2") {
+        "精通 (C2)"
+    } else {
+        "未分级"
     }
 }
 

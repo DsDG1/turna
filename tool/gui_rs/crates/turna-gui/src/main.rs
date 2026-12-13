@@ -55,8 +55,8 @@ fn main() -> eframe::Result<()> {
 
     let saved_settings = AppSettings::load();
 
-    let init_w = saved_settings.window_width.clamp(920.0, 2560.0);
-    let init_h = saved_settings.window_height.clamp(600.0, 1600.0);
+    let init_w = saved_settings.window_width.clamp(520.0, 2560.0);
+    let init_h = saved_settings.window_height.clamp(400.0, 1600.0);
     let mut vp = egui::ViewportBuilder::default()
         .with_title(if gallery_mode {
             "Turna UI Kit Gallery"
@@ -64,7 +64,7 @@ fn main() -> eframe::Result<()> {
             "Turna Course Editor"
         })
         .with_inner_size([init_w, init_h])
-        .with_min_inner_size([920.0, 600.0])
+        .with_min_inner_size([480.0, 360.0])
         .with_maximized(saved_settings.window_maximized);
     if let (Some(x), Some(y)) = (saved_settings.window_pos_x, saved_settings.window_pos_y) {
         if x.is_finite() && y.is_finite() && x > -2000.0 && y > -2000.0 && x < 6000.0 && y < 4000.0 {
@@ -76,12 +76,16 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    // Overlap heavy system CJK + monospace font file reads (~20MB on Windows) with native
+    // window/GL context creation and TurnaEditorApp initialization so frame 1 renders crisp CJK
+    // glyphs with zero FOUT flicker and shorter cold startup latency.
+    let font_loader = std::thread::spawn(theme::load_cjk_font_definitions);
+
     eframe::run_native(
         "Turna Course Editor",
         native_options,
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            theme::install_cjk_fonts(&cc.egui_ctx);
             theme::apply_theme_with_density(
                 &cc.egui_ctx,
                 saved_settings.theme_mode(),
@@ -91,6 +95,11 @@ fn main() -> eframe::Result<()> {
             let mut app = TurnaEditorApp::new(initial_dir, saved_settings, use_cli_validator);
             if gallery_mode {
                 app.enable_gallery_mode();
+            }
+            if let Ok(fonts) = font_loader.join() {
+                cc.egui_ctx.set_fonts(fonts);
+            } else {
+                theme::install_cjk_fonts(&cc.egui_ctx);
             }
             Ok(Box::new(app))
         }),

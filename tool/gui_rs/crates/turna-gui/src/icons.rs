@@ -3,14 +3,14 @@
 //! All 53 canonical Lucide SVGs are self-contained inside `crates/turna-gui/assets/icons/`
 //! so `tool/gui_rs` builds with zero compile-time dependency on `tool/gui/`.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use egui::{Color32, Image, ImageSource, Vec2};
 
 type CachedIcon = (&'static str, &'static [u8]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
 #[allow(dead_code)]
 pub enum Icon {
     AlertCircle,
@@ -127,22 +127,22 @@ impl Icon {
         }
     }
 
-    /// Return a white-stroke SVG byte slice cached for lifetime `'static` so `Image::tint()`
-    /// renders cleanly in any theme color.
+    /// Return a white-stroke SVG byte slice cached for lifetime `'static` in a lock-free
+    /// `OnceLock` array indexed by variant discriminant so `Image::tint()` renders cleanly
+    /// in any theme color with zero mutex contention.
+    #[inline]
     fn white_svg_bytes(self) -> CachedIcon {
-        static CACHE: OnceLock<Mutex<HashMap<Icon, CachedIcon>>> = OnceLock::new();
-        let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        let mut guard = map.lock().expect("icon cache lock");
-        if let Some(&entry) = guard.get(&self) {
-            return entry;
-        }
-        let (name, raw) = self.raw_svg();
-        let uri: &'static str = Box::leak(format!("bytes://turna_icon_{name}.svg").into_boxed_str());
-        let white_svg = raw.replace("currentColor", "#FFFFFF");
-        let bytes: &'static [u8] = Box::leak(white_svg.into_bytes().into_boxed_slice());
-        let entry = (uri, bytes);
-        guard.insert(self, entry);
-        entry
+        const ICON_COUNT: usize = Icon::Zap as usize + 1;
+        static CACHE: [OnceLock<CachedIcon>; ICON_COUNT] = [const { OnceLock::new() }; ICON_COUNT];
+
+        *CACHE[self as usize].get_or_init(|| {
+            let (name, raw) = self.raw_svg();
+            let uri: &'static str =
+                Box::leak(format!("bytes://turna_icon_{name}.svg").into_boxed_str());
+            let white_svg = raw.replace("currentColor", "#FFFFFF");
+            let bytes: &'static [u8] = Box::leak(white_svg.into_bytes().into_boxed_slice());
+            (uri, bytes)
+        })
     }
 
     pub fn image_source(self) -> ImageSource<'static> {
@@ -153,9 +153,34 @@ impl Icon {
         }
     }
 
+    /// Snap fractional icon sizes (e.g. `13.5`, `14.5`, `15.5`, `17.5`) to canonical buckets
+    /// so `egui_extras::SvgLoader` reuses cached rasterized textures instead of rasterizing
+    /// dozens of nearly-identical SVG sizes on the CPU.
+    #[inline]
+    fn canonical_size(size: f32) -> f32 {
+        if size <= 12.5 {
+            12.0
+        } else if size <= 14.75 {
+            14.0
+        } else if size <= 16.75 {
+            16.0
+        } else if size <= 18.75 {
+            18.0
+        } else if size <= 21.5 {
+            20.0
+        } else if size <= 25.0 {
+            24.0
+        } else if size <= 28.0 {
+            26.0
+        } else {
+            size.round()
+        }
+    }
+
     pub fn widget(self, size: f32, tint: Color32) -> Image<'static> {
+        let snapped = Self::canonical_size(size);
         Image::new(self.image_source())
-            .fit_to_exact_size(Vec2::splat(size))
+            .fit_to_exact_size(Vec2::splat(snapped))
             .tint(tint)
     }
 }

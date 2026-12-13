@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 
-use egui::{ComboBox, Context, RichText, ScrollArea, TextEdit};
+use egui::{ComboBox, Context, ScrollArea, TextEdit};
 use serde_json::{json, Value};
 use tokio::runtime::Runtime;
 use turna_ai::{
@@ -27,7 +27,7 @@ use turna_course_core::{
     validate_section_for_merge, CourseStore, ImportStrategy,
 };
 
-use crate::theme::{BRAND_TEAL, DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
+use crate::theme::{DANGER_RED, SUCCESS_GREEN, WARN_AMBER};
 use crate::views::SelectedNode;
 
 #[derive(Debug, Clone)]
@@ -67,6 +67,12 @@ enum PlanEvent {
     Error(String),
 }
 
+struct CachedDraftView {
+    section_id: String,
+    parsed_section: Option<turna_course_core::Section>,
+    pretty_json: String,
+}
+
 pub struct CoursePlanWindowState {
     pub open: bool,
     pub store_root: PathBuf,
@@ -83,6 +89,10 @@ pub struct CoursePlanWindowState {
     pub busy: bool,
     pub cancel_flag: Arc<AtomicBool>,
     pub notice: Option<(String, bool)>,
+    plans_loaded: bool,
+    plan_rev: u64,
+    cached_plan_json: Option<(u64, String)>,
+    cached_draft_view: Option<CachedDraftView>,
     rx: mpsc::Receiver<PlanEvent>,
     tx: mpsc::Sender<PlanEvent>,
 }
@@ -90,16 +100,12 @@ pub struct CoursePlanWindowState {
 impl CoursePlanWindowState {
     pub fn new(store_root: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel();
-        let ps = CoursePlanStore::new(&store_root);
-        let saved_plans = ps.list_plans();
-        let current = saved_plans
-            .first()
-            .cloned()
-            .unwrap_or_else(|| parse_syllabus_heuristic("", &CoursePlanParams::default()));
+        // Lazy-load saved plans on first dialog open instead of reading disk at cold startup.
+        let current = parse_syllabus_heuristic("", &CoursePlanParams::default());
         Self {
             open: false,
             store_root,
-            saved_plans,
+            saved_plans: Vec::new(),
             current,
             syllabus_hint: String::new(),
             tab: PlanTab::Outline,
@@ -112,9 +118,41 @@ impl CoursePlanWindowState {
             busy: false,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             notice: None,
+            plans_loaded: false,
+            plan_rev: 0,
+            cached_plan_json: None,
+            cached_draft_view: None,
             rx,
             tx,
         }
+    }
+
+    fn mark_plan_changed(&mut self) {
+        self.plan_rev = self.plan_rev.wrapping_add(1);
+    }
+
+    fn ensure_plans_loaded(&mut self) {
+        if self.plans_loaded {
+            return;
+        }
+        self.plans_loaded = true;
+        let ps = CoursePlanStore::new(&self.store_root);
+        self.saved_plans = ps.list_plans();
+        if let Some(first) = self.saved_plans.first().cloned() {
+            self.current = first;
+            self.mark_plan_changed();
+        }
+    }
+
+    fn set_viewing_draft(&mut self, sid: String, draft: Value) {
+        let parsed_section = parse_section_draft(&draft).ok();
+        let pretty_json = serde_json::to_string_pretty(&draft).unwrap_or_default();
+        self.cached_draft_view = Some(CachedDraftView {
+            section_id: sid.clone(),
+            parsed_section,
+            pretty_json,
+        });
+        self.viewing_draft = Some((sid, draft));
     }
 
     fn poll(&mut self) {
@@ -126,6 +164,7 @@ impl CoursePlanWindowState {
                     if self.current.params.can_do.trim().is_empty() {
                         self.current.params.can_do = brief;
                     }
+                    self.mark_plan_changed();
                     let ps = CoursePlanStore::new(&self.store_root);
                     let _ = ps.save_plan(&self.current);
                     self.notice = Some(("✨ 已提炼教学纲领摘要".to_string(), false));
@@ -133,6 +172,7 @@ impl CoursePlanWindowState {
                 PlanEvent::SyllabusParamsRefined(refined) => {
                     self.busy = false;
                     self.current.params = refined;
+                    self.mark_plan_changed();
                     let ps = CoursePlanStore::new(&self.store_root);
                     let _ = ps.save_plan(&self.current);
                     self.notice = Some((
@@ -145,7 +185,9 @@ impl CoursePlanWindowState {
                     let ps = CoursePlanStore::new(&self.store_root);
                     let _ = ps.save_plan(&plan);
                     self.current = plan;
+                    self.mark_plan_changed();
                     self.saved_plans = ps.list_plans();
+                    self.plans_loaded = true;
                     self.notice = Some((
                         format!(
                             "✨ AI 已生成整门课程大纲：{} 章，全局词表 {} 词",
@@ -172,6 +214,14 @@ impl CoursePlanWindowState {
                         .find(|s| s.id == section_id)
                     {
                         sec.generated = true;
+                    }
+                    self.mark_plan_changed();
+                    if self
+                        .cached_draft_view
+                        .as_ref()
+                        .is_some_and(|c| c.section_id == section_id)
+                    {
+                        self.cached_draft_view = None;
                     }
                     let _ = ps.save_plan(&self.current);
                     if single_run && self.auto_continue_next {
@@ -326,6 +376,7 @@ pub fn show_course_plan_window(
     if !state.open {
         return CoursePlanAction::None;
     }
+    state.ensure_plans_loaded();
     if !state.mode_initialized {
         state.gen_mode = if ai_cfg.pipeline_default_mode.eq_ignore_ascii_case("fast") {
             GenerationMode::Fast
@@ -336,7 +387,7 @@ pub fn show_course_plan_window(
     }
     state.poll();
     if state.busy {
-        ctx.request_repaint();
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
     let mut open = state.open;
@@ -360,10 +411,9 @@ pub fn show_course_plan_window(
         }
     }
 
-    egui::Window::new("🗺 整门课程规划 (Course Planner)")
+    crate::ui_kit::responsive_window("整门课程规划", ctx, [900.0, 650.0])
         .open(&mut open)
         .resizable(true)
-        .default_size([900.0, 650.0])
         .show(ctx, |ui| {
             // Saved plans bar
             ui.horizontal_wrapped(|ui| {
@@ -392,10 +442,12 @@ pub fn show_course_plan_window(
                     });
                 if let Some(p) = switch_plan {
                     state.current = p;
+                    state.mark_plan_changed();
                 }
                 if ui.small_button("➕ 新建规划").clicked() {
                     state.current = parse_syllabus_heuristic("", &CoursePlanParams::default());
                     state.syllabus_hint.clear();
+                    state.mark_plan_changed();
                 }
                 if ui.small_button("💾 保存").clicked() {
                     let ps = CoursePlanStore::new(&state.store_root);
@@ -418,6 +470,7 @@ pub fn show_course_plan_window(
                             .unwrap_or_else(|| {
                                 parse_syllabus_heuristic("", &CoursePlanParams::default())
                             });
+                        state.mark_plan_changed();
                         state.notice = Some((format!("已删除规划 {pid}"), false));
                     }
                 }
@@ -456,6 +509,7 @@ pub fn show_course_plan_window(
                                     parse_syllabus_heuristic(&text, &state.current.params);
                                 assign_deterministic_plan_ids(&mut state.current);
                                 state.current.warnings = validate_course_plan(&state.current);
+                                state.mark_plan_changed();
                                 state.notice = Some((
                                     format!(
                                         "已启发式解析纲领：共 {} 章（可点「AI 提炼摘要」或「AI 生成整门大纲」）",
@@ -558,24 +612,29 @@ pub fn show_course_plan_window(
                     });
                 }
 
-                let pending_secs: Vec<_> = state
+                let pending_count = state
                     .current
                     .sections
                     .iter()
-                    .enumerate()
-                    .filter(|(_, s)| !s.generated)
-                    .map(|(i, s)| (i, s.clone()))
-                    .collect();
+                    .filter(|s| !s.generated)
+                    .count();
                 if ui
                     .add_enabled(
-                        !state.busy && !pending_secs.is_empty(),
+                        !state.busy && pending_count > 0,
                         egui::Button::new(format!(
-                            "🚀 顺序批量生成全部待生成章节 ({})",
-                            pending_secs.len()
+                            "🚀 顺序批量生成全部待生成章节 ({pending_count})"
                         )),
                     )
                     .clicked()
                 {
+                    let pending_secs: Vec<_> = state
+                        .current
+                        .sections
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| !s.generated)
+                        .map(|(i, s)| (i, s.clone()))
+                        .collect();
                     state.busy = true;
                     state.cancel_flag = Arc::new(AtomicBool::new(false));
                     let cancel = state.cancel_flag.clone();
@@ -671,66 +730,91 @@ pub fn show_course_plan_window(
             }
 
             // Full CoursePlanParams controls
+            let mut params_changed = false;
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("标题:");
-                    ui.add(
-                        TextEdit::singleline(&mut state.current.params.title).desired_width(150.0),
-                    );
+                    params_changed |= ui
+                        .add(
+                            TextEdit::singleline(&mut state.current.params.title)
+                                .desired_width(150.0),
+                        )
+                        .changed();
                     ui.label("语言:");
-                    ui.add(
-                        TextEdit::singleline(&mut state.current.params.target_lang)
-                            .desired_width(42.0),
-                    );
+                    params_changed |= ui
+                        .add(
+                            TextEdit::singleline(&mut state.current.params.target_lang)
+                                .desired_width(42.0),
+                        )
+                        .changed();
                     ui.label("起止 CEFR:");
-                    ui.add(
-                        TextEdit::singleline(&mut state.current.params.level_from)
-                            .desired_width(36.0),
-                    );
+                    params_changed |= ui
+                        .add(
+                            TextEdit::singleline(&mut state.current.params.level_from)
+                                .desired_width(36.0),
+                        )
+                        .changed();
                     ui.label("→");
-                    ui.add(
-                        TextEdit::singleline(&mut state.current.params.level_to)
-                            .desired_width(36.0),
-                    );
+                    params_changed |= ui
+                        .add(
+                            TextEdit::singleline(&mut state.current.params.level_to)
+                                .desired_width(36.0),
+                        )
+                        .changed();
                     ui.label("章数:");
-                    ui.add(
-                        egui::DragValue::new(&mut state.current.params.section_count).range(1..=24),
-                    );
+                    params_changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut state.current.params.section_count)
+                                .range(1..=24),
+                        )
+                        .changed();
                     ui.label("课/章:");
-                    ui.add(
-                        egui::DragValue::new(&mut state.current.params.lessons_per_section)
-                            .range(1..=60),
-                    );
+                    params_changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut state.current.params.lessons_per_section)
+                                .range(1..=60),
+                        )
+                        .changed();
                     ui.label("课/单元:");
-                    ui.add(
-                        egui::DragValue::new(&mut state.current.params.lessons_per_unit)
-                            .range(1..=8),
-                    );
+                    params_changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut state.current.params.lessons_per_unit)
+                                .range(1..=8),
+                        )
+                        .changed();
                     ui.label("词预算:");
-                    ui.add(
-                        egui::DragValue::new(&mut state.current.params.new_word_budget)
-                            .range(20..=2000),
-                    );
+                    params_changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut state.current.params.new_word_budget)
+                                .range(20..=2000),
+                        )
+                        .changed();
                     ui.label("Token 预算(0不限):");
-                    ui.add(
-                        egui::DragValue::new(&mut state.current.params.token_budget)
-                            .speed(1000.0)
-                            .range(0..=5_000_000),
-                    );
+                    params_changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut state.current.params.token_budget)
+                                .speed(1000.0)
+                                .range(0..=5_000_000),
+                        )
+                        .changed();
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.label("总体 Can-Do:");
-                    ui.add(
-                        TextEdit::singleline(&mut state.current.params.can_do)
-                            .hint_text("课程总体交际能力目标...")
-                            .desired_width(240.0),
-                    );
+                    params_changed |= ui
+                        .add(
+                            TextEdit::singleline(&mut state.current.params.can_do)
+                                .hint_text("课程总体交际能力目标...")
+                                .desired_width(240.0),
+                        )
+                        .changed();
                     ui.label("约束:");
-                    ui.add(
-                        TextEdit::singleline(&mut state.current.params.constraints)
-                            .hint_text("风格、语法顺序或题材约束...")
-                            .desired_width(200.0),
-                    );
+                    params_changed |= ui
+                        .add(
+                            TextEdit::singleline(&mut state.current.params.constraints)
+                                .hint_text("风格、语法顺序或题材约束...")
+                                .desired_width(200.0),
+                        )
+                        .changed();
                     ui.selectable_value(&mut state.gen_mode, GenerationMode::Fast, "快速");
                     ui.selectable_value(&mut state.gen_mode, GenerationMode::Refine, "精修");
                     ui.checkbox(&mut state.auto_continue_next, "完成后自动继续下一节");
@@ -772,6 +856,9 @@ pub fn show_course_plan_window(
                         });
                 });
             });
+            if params_changed {
+                state.mark_plan_changed();
+            }
 
             ui.separator();
             ui.horizontal(|ui| {
@@ -799,73 +886,98 @@ pub fn show_course_plan_window(
                     let mut gen_idx: Option<usize> = None;
                     let mut import_sec_id: Option<String> = None;
                     let mut view_sec_id: Option<String> = None;
+                    let mut sec_edited = false;
                     ScrollArea::vertical()
                         .id_salt("course_plan_sections_scroll")
                         .show(ui, |ui| {
+                            let p_cp = crate::theme::palette(ui.ctx());
                             for (idx, sec) in state.current.sections.iter_mut().enumerate() {
-                                egui::Frame::group(ui.style()).show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.colored_label(
-                                            BRAND_TEAL,
-                                            RichText::new(format!("#{}", idx + 1)).strong(),
-                                        );
-                                        ui.monospace(&sec.id);
-                                        ui.add(
-                                            TextEdit::singleline(&mut sec.title)
-                                                .desired_width(210.0),
-                                        );
-                                        ui.add(
-                                            TextEdit::singleline(&mut sec.level)
-                                                .desired_width(44.0),
-                                        );
-                                        ui.weak(format!(
-                                            "新词 {} · 复习 {}",
-                                            sec.new_word_ids.len(),
-                                            sec.review_word_ids.len()
-                                        ));
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if sec.generated {
-                                                    if ui.small_button("📥 导入本节").clicked() {
-                                                        import_sec_id = Some(sec.id.clone());
-                                                    }
-                                                    if ui.small_button("👁 查看草稿").clicked() {
-                                                        view_sec_id = Some(sec.id.clone());
-                                                    }
+                                crate::ui_kit::inset_panel(ui, |ui| {
+                                    crate::ui_kit::responsive_action_row(
+                                        ui,
+                                        620.0,
+                                        |ui| {
+                                            crate::ui_kit::soft_badge(
+                                                ui,
+                                                &format!("#{}", idx + 1),
+                                                p_cp.accent_text,
+                                            );
+                                            ui.monospace(&sec.id);
+                                            let tw = crate::ui_kit::clamped_width(ui, 200.0, 110.0);
+                                            if ui
+                                                .add(
+                                                    TextEdit::singleline(&mut sec.title)
+                                                        .desired_width(tw),
+                                                )
+                                                .changed()
+                                            {
+                                                sec_edited = true;
+                                            }
+                                            if ui
+                                                .add(
+                                                    TextEdit::singleline(&mut sec.level)
+                                                        .desired_width(44.0),
+                                                )
+                                                .changed()
+                                            {
+                                                sec_edited = true;
+                                            }
+                                            ui.weak(format!(
+                                                "新词 {} · 复习 {}",
+                                                sec.new_word_ids.len(),
+                                                sec.review_word_ids.len()
+                                            ));
+                                        },
+                                        |ui| {
+                                            if sec.generated {
+                                                if ui.small_button("导入本节").clicked() {
+                                                    import_sec_id = Some(sec.id.clone());
                                                 }
-                                                if ui
-                                                    .add_enabled(
-                                                        !state.busy,
-                                                        egui::Button::new(if sec.generated {
-                                                            "🔄 重新生成"
-                                                        } else {
-                                                            "✨ 生成本节"
-                                                        }),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    gen_idx = Some(idx);
+                                                if ui.small_button("查看草稿").clicked() {
+                                                    view_sec_id = Some(sec.id.clone());
                                                 }
-                                            },
-                                        );
-                                    });
-                                    ui.horizontal(|ui| {
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    !state.busy,
+                                                    egui::Button::new(if sec.generated {
+                                                        "重新生成"
+                                                    } else {
+                                                        "生成本节"
+                                                    }),
+                                                )
+                                                .clicked()
+                                            {
+                                                gen_idx = Some(idx);
+                                            }
+                                        },
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.weak("Can-Do:");
-                                        ui.add(
-                                            TextEdit::singleline(&mut sec.can_do)
-                                                .desired_width(540.0),
-                                        );
+                                        let cw = crate::ui_kit::clamped_field_width(ui, 540.0, 24.0);
+                                        if ui
+                                            .add(
+                                                TextEdit::singleline(&mut sec.can_do)
+                                                    .desired_width(cw),
+                                            )
+                                            .changed()
+                                        {
+                                            sec_edited = true;
+                                        }
                                     });
                                 });
-                                ui.add_space(4.0);
+                                ui.add_space(5.0);
                             }
                         });
+                    if sec_edited {
+                        state.mark_plan_changed();
+                    }
 
                     if let Some(sid) = view_sec_id {
                         let ps = CoursePlanStore::new(&state.store_root);
                         if let Some(draft) = ps.load_section_draft(&state.current.id, &sid) {
-                            state.viewing_draft = Some((sid, draft));
+                            state.set_viewing_draft(sid, draft);
                         }
                     }
 
@@ -980,34 +1092,109 @@ pub fn show_course_plan_window(
                     if state.current.global_vocab.is_empty() {
                         ui.weak("暂无全局词表，点击上方「✨ AI 生成整门课程大纲与全局词表」自动规划。");
                     } else {
+                        let p_lex = crate::theme::palette(ui.ctx());
+                        let avail_w = (ui.available_width() - 16.0).max(400.0);
+                        let col_id = (avail_w * 0.14).clamp(72.0, 120.0);
+                        let col_term = (avail_w * 0.22).clamp(100.0, 190.0);
+                        let col_pos = (avail_w * 0.11).clamp(56.0, 96.0);
+                        let col_sec = (avail_w * 0.16).clamp(80.0, 140.0);
+                        let col_trans =
+                            (avail_w - col_id - col_term - col_pos - col_sec - 32.0).max(110.0);
+
+                        // Sticky header outside ScrollArea
+                        egui::Frame::new()
+                            .fill(p_lex.bg_elevated)
+                            .inner_margin(egui::Margin::symmetric(6, 4))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.add_sized([col_id, 18.0], egui::Label::new(egui::RichText::new("ID").strong()).truncate());
+                                    ui.add_sized([col_term, 18.0], egui::Label::new(egui::RichText::new("词条").strong()).truncate());
+                                    ui.add_sized([col_trans, 18.0], egui::Label::new(egui::RichText::new("释义").strong()).truncate());
+                                    ui.add_sized([col_pos, 18.0], egui::Label::new(egui::RichText::new("词性").strong()).truncate());
+                                    ui.add_sized([col_sec, 18.0], egui::Label::new(egui::RichText::new("引入章节").strong()).truncate());
+                                });
+                            });
+                        ui.separator();
+
+                        let total_vocab = state.current.global_vocab.len();
+                        let row_h = 24.0;
                         ScrollArea::vertical()
                             .id_salt("course_plan_lexicon_scroll")
-                            .show(ui, |ui| {
-                                egui::Grid::new("plan_lexicon_grid")
-                                    .striped(true)
-                                    .num_columns(5)
-                                    .spacing([10.0, 4.0])
-                                    .show(ui, |ui| {
-                                        ui.strong("ID");
-                                        ui.strong("词条");
-                                        ui.strong("释义");
-                                        ui.strong("词性");
-                                        ui.strong("引入章节");
-                                        ui.end_row();
-                                        for w in &state.current.global_vocab {
-                                            ui.monospace(&w.id);
-                                            ui.strong(&w.term);
-                                            ui.label(&w.translation);
-                                            ui.weak(&w.pos);
-                                            ui.monospace(&w.introduced_in_section);
-                                            ui.end_row();
-                                        }
+                            .show_rows(ui, row_h, total_vocab, |ui, row_range| {
+                                let start = row_range.start.min(total_vocab);
+                                let end = row_range.end.min(total_vocab);
+                                for idx in start..end {
+                                    let w = &state.current.global_vocab[idx];
+                                    ui.push_id(idx, |ui| {
+                                        let row_fill = if idx % 2 == 1 {
+                                            p_lex.bg_surface
+                                        } else {
+                                            egui::Color32::TRANSPARENT
+                                        };
+                                        egui::Frame::new()
+                                            .fill(row_fill)
+                                            .inner_margin(egui::Margin::symmetric(6, 2))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                                    ui.add_sized(
+                                                        [col_id, 18.0],
+                                                        egui::Label::new(
+                                                            egui::RichText::new(&w.id).monospace(),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    ui.add_sized(
+                                                        [col_term, 18.0],
+                                                        egui::Label::new(
+                                                            egui::RichText::new(&w.term).strong(),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    ui.add_sized(
+                                                        [col_trans, 18.0],
+                                                        egui::Label::new(&w.translation).truncate(),
+                                                    )
+                                                    .on_hover_text(&w.translation);
+                                                    ui.add_sized(
+                                                        [col_pos, 18.0],
+                                                        egui::Label::new(
+                                                            egui::RichText::new(&w.pos).weak(),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    ui.add_sized(
+                                                        [col_sec, 18.0],
+                                                        egui::Label::new(
+                                                            egui::RichText::new(
+                                                                &w.introduced_in_section,
+                                                            )
+                                                            .monospace(),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                });
+                                            });
                                     });
+                                }
                             });
                     }
                 }
                 PlanTab::Json => {
-                    let pretty = serde_json::to_string_pretty(&state.current).unwrap_or_default();
+                    let cache_valid = state
+                        .cached_plan_json
+                        .as_ref()
+                        .is_some_and(|(r, _)| *r == state.plan_rev);
+                    if !cache_valid {
+                        let pretty = serde_json::to_string_pretty(&state.current).unwrap_or_default();
+                        state.cached_plan_json = Some((state.plan_rev, pretty));
+                    }
+                    let pretty = state
+                        .cached_plan_json
+                        .as_ref()
+                        .map(|(_, s)| s.as_str())
+                        .unwrap_or_default();
                     ScrollArea::vertical()
                         .id_salt("course_plan_json_scroll")
                         .show(ui, |ui| {
@@ -1017,25 +1204,47 @@ pub fn show_course_plan_window(
             }
         });
 
-    // Draft Viewer & Web Preview modal
-    if let Some((sid, draft_val)) = state.viewing_draft.clone() {
+    // Draft Viewer & Web Preview modal (uses cached parsed Section & pre-formatted JSON)
+    if state.viewing_draft.is_some() {
+        let needs_rebuild = match (state.viewing_draft.as_ref(), state.cached_draft_view.as_ref()) {
+            (Some((sid, _)), Some(c)) => c.section_id != *sid,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if needs_rebuild {
+            if let Some((sid, draft_val)) = state.viewing_draft.as_ref() {
+                let parsed_section = parse_section_draft(draft_val).ok();
+                let pretty_json = serde_json::to_string_pretty(draft_val).unwrap_or_default();
+                state.cached_draft_view = Some(CachedDraftView {
+                    section_id: sid.clone(),
+                    parsed_section,
+                    pretty_json,
+                });
+            }
+        }
         let mut d_open = true;
-        egui::Window::new(format!("👁 规划章节草稿预览 ({sid})"))
+        if let Some(cached) = state.cached_draft_view.as_ref() {
+            let sid_str = cached.section_id.as_str();
+            let target_lang = state.current.params.target_lang.as_str();
+            crate::ui_kit::responsive_window(
+                format!("规划章节草稿预览 ({sid_str})"),
+                ctx,
+                [660.0, 480.0],
+            )
             .open(&mut d_open)
-            .default_size([660.0, 480.0])
             .resizable(true)
             .show(ctx, |ui| {
-                if let Ok(sec) = parse_section_draft(&draft_val) {
+                if let Some(ref sec) = cached.parsed_section {
                     ui.horizontal(|ui| {
                         if ui.button("🌐 在浏览器打开本地 HTML 预览").clicked() {
                             let html = turna_media::render_section_preview_html_with_vocab(
-                                &sec,
-                                &state.current.params.target_lang,
+                                sec,
+                                target_lang,
                                 &course_store.bundle.vocab,
                                 false,
                             );
-                            let out_path =
-                                std::env::temp_dir().join(format!("turna_plan_draft_{sid}.html"));
+                            let out_path = std::env::temp_dir()
+                                .join(format!("turna_plan_draft_{sid_str}.html"));
                             if std::fs::write(&out_path, html).is_ok() {
                                 let uri = format!(
                                     "file:///{}",
@@ -1058,12 +1267,16 @@ pub fn show_course_plan_window(
                 }
                 ui.separator();
                 ScrollArea::vertical().show(ui, |ui| {
-                    ui.monospace(serde_json::to_string_pretty(&draft_val).unwrap_or_default());
+                    ui.monospace(&cached.pretty_json);
                 });
             });
+        }
         if !d_open {
             state.viewing_draft = None;
+            state.cached_draft_view = None;
         }
+    } else if state.cached_draft_view.is_some() {
+        state.cached_draft_view = None;
     }
 
     state.open = open;
