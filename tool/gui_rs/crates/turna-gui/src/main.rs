@@ -5,6 +5,8 @@ mod dialogs;
 mod i18n;
 mod icons;
 mod media_player;
+mod perf_hud;
+mod recovery;
 mod settings;
 mod theme;
 mod ui_kit;
@@ -43,11 +45,14 @@ fn main() -> eframe::Result<()> {
     let mut initial_dir: Option<PathBuf> = None;
     let mut use_cli_validator = false;
     let mut gallery_mode = false;
+    let mut perf_hud_mode = false;
     for arg in std::env::args().skip(1) {
         if arg == "--cli-validator" {
             use_cli_validator = true;
         } else if arg == "--gallery" {
             gallery_mode = true;
+        } else if arg == "--perf-hud" {
+            perf_hud_mode = true;
         } else if initial_dir.is_none() {
             initial_dir = Some(PathBuf::from(arg));
         }
@@ -95,6 +100,9 @@ fn main() -> eframe::Result<()> {
             let mut app = TurnaEditorApp::new(initial_dir, saved_settings, use_cli_validator);
             if gallery_mode {
                 app.enable_gallery_mode();
+            }
+            if perf_hud_mode {
+                app.enable_perf_hud();
             }
             if let Ok(fonts) = font_loader.join() {
                 cc.egui_ctx.set_fonts(fonts);

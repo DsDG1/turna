@@ -31,16 +31,18 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
-  check:
-    name: Check (${{ matrix.os }})
+  clippy:
+    name: Clippy (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: tool/gui_rs
@@ -61,6 +63,39 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: tool/gui_rs
+          key: clippy
+          cache-on-failure: true
+
+      - name: Run Clippy lint gate
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: tool/gui_rs
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tool/gui_rs
+          key: test
           cache-on-failure: true
 
       - name: Configure git identity for workspace tests
@@ -68,12 +103,30 @@ jobs:
           git config --global user.name "turna-ci"
           git config --global user.email "ci@turna.invalid"
 
-      - name: Run Clippy lint gate
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
       - name: Run full workspace tests
         run: cargo test --locked --workspace
 
+  release-smoke:
+    name: Release Build (windows-latest)
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: tool/gui_rs
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tool/gui_rs
+          key: release
+          cache-on-failure: true
+
       - name: Build single-file release executable
-        if: runner.os == 'Windows' && github.event_name != 'pull_request'
         run: cargo build --locked --release -p turna-gui

@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Turna · UI 线程去阻塞验证台</title>
+<style>
+  :root {
+    --bg: #101E28;
+    --chrome: #162B39;
+    --card: #13252F;
+    --line: #23404F;
+    --text: #E6EEF2;
+    --muted: #8FA9B6;
+    --teal: #2F7F8E;
+    --teal-2: #1F727E;
+    --reed: #78C7B8;
+    --sand: #EAD9B8;
+    --danger: #EF4444;
+    --warn: #F59E0B;
+    --ok: #10B981;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: radial-gradient(1200px 600px at 15% -10%, #1B3A4A 0%, var(--bg) 55%) fixed;
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app { max-width: 1240px; margin: 0 auto; padding: 18px 20px 40px; }
+  header.top {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px;
+    background: linear-gradient(180deg, #17303E, #13242E);
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--teal-2); box-shadow: 0 0 0 4px rgba(31,114,126,.22); }
+  h1 { font-size: 15px; margin: 0; letter-spacing: .2px; }
+  .sub { color: var(--muted); font-size: 12px; }
+  .spacer { flex: 1; }
+  .badge {
+    font-size: 11.5px; padding: 3px 9px; border-radius: 999px;
+    border: 1px solid var(--line); color: var(--muted); background: #0F2029;
+  }
+  .badge.warn { color: var(--warn); border-color: rgba(245,158,11,.35); }
+  .badge.ok { color: var(--ok); border-color: rgba(16,185,129,.35); }
+  main { display: grid; grid-template-columns: 1.05fr 1.35fr; gap: 16px; margin-top: 16px; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  .card { border: 1px solid var(--line); border-radius: 12px; background: var(--card); padding: 14px 16px; }
+  .card h2 { font-size: 12.5px; margin: 0 0 10px; color: var(--muted); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+  .editor { position: relative; border: 1px solid var(--line); border-radius: 10px; background: #0D1B23; padding: 12px; overflow: hidden; }
+  .editor .head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(47,127,142,.18); color: var(--reed); border: 1px solid rgba(120,199,184,.25); }
+  .lines { display: grid; gap: 6px; }
+  .ln { height: 8px; border-radius: 4px; background: #1B3240; }
+  .ln.w70 { width: 70%; } .ln.w52 { width: 52%; } .ln.w86 { width: 86%; } .ln.w40 { width: 40%; }
+  .caret { display: inline-block; width: 2px; height: 12px; background: var(--sand); vertical-align: -2px; margin-left: 2px; }
+  .heartbeat { position: relative; height: 34px; margin-top: 12px; border-radius: 8px; background: #0A161D; border: 1px solid #1D3541; overflow: hidden; }
+  .beat { position: absolute; top: 50%; left: 0; width: 12px; height: 12px; margin-top: -6px; border-radius: 50%; background: var(--reed); box-shadow: 0 0 14px rgba(120,199,184,.75); }
+  .beat-label { position: absolute; right: 8px; top: 8px; font-size: 10.5px; color: #5E7C8B; letter-spacing: .08em; }
+  .controls { display: grid; gap: 10px; margin-top: 14px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  select, button {
+    font: inherit; color: var(--text); background: #12242E; border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 12px; cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--teal); background: #16303C; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.sync { border-color: rgba(239,68,68,.4); color: #FFD4D4; background: rgba(239,68,68,.10); }
+  button.async { border-color: rgba(120,199,184,.45); color: #DDFAF4; background: rgba(47,127,142,.16); }
+  .progress { margin-top: 12px; border: 1px solid var(--line); border-radius: 999px; height: 10px; background: #0B171E; overflow: hidden; }
+  .progress > i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, var(--teal-2), var(--reed)); transition: none; }
+  .prog-row { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-top: 6px; }
+  canvas { width: 100%; height: 260px; display: block; border-radius: 10px; background: #0A161D; border: 1px solid #1D3541; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); margin-top: 8px; }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+  .stat { border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; background: #0F2029; }
+  .stat b { display: block; font-size: 17px; font-variant-numeric: tabular-nums; }
+  .stat span { font-size: 11px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #1C333F; font-variant-numeric: tabular-nums; }
+  th { color: var(--muted); font-weight: 600; font-size: 11.5px; }
+  tr.bad td:first-child { color: #FFB4B4; }
+  .verdict { margin-top: 10px; font-size: 12.5px; line-height: 1.6; color: var(--muted); border-left: 2px solid var(--teal); padding-left: 10px; }
+  .verdict b { color: var(--text); }
+  footer { margin-top: 16px; color: var(--muted); font-size: 11.5px; line-height: 1.7; }
+  code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: var(--sand); }
+  .tag { font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: rgba(120,199,184,.14); color: var(--reed); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <span class="dot"></span>
+    <div>
+      <h1>Turna Studio · UI 线程去阻塞验证台</h1>
+      <div class="sub">批次 A 核心机制 · 数据取自 tool/gui_rs 释放版基准（576 课时课程）</div>
+    </div>
+    <span class="spacer"></span>
+    <span class="badge warn">现状：保存 52.82 ms 在 UI 线程</span>
+    <span class="badge ok">目标：单帧 &lt; 16.7 ms</span>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>模拟编辑器</h2>
+      <div class="editor">
+        <div class="head">
+          <span class="pill">section1-u1-l1</span>
+          <span class="sub">听力蓝图 · 16 题项</span>
+        </div>
+        <div class="lines">
+          <div class="ln w86"></div>
+          <div class="ln w70"></div>
+          <div class="ln w52"></div>
+          <div class="ln w86"></div>
+          <div class="ln w40"></div>
+        </div>
+        <div class="heartbeat">
+          <div class="beat" id="beat"></div>
+          <div class="beat-label">渲染心跳 · 每帧更新</div>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div class="row">
+          <label class="sub" for="workload">工作负载</label>
+          <select id="workload">
+            <option value="1">×1 · 单次保存（52.8 ms 实测）</option>
+            <option value="3">×3 · 较大课程（158 ms）</option>
+            <option value="10" selected>×10 · 连续保存 10 次（528 ms）</option>
+          </select>
+        </div>
+        <div class="row">
+          <button class="sync" id="btnSync">① 同步保存（UI 线程）</button>
+          <button class="async" id="btnAsync">② 后台保存（worker）</button>
+        </div>
+        <div class="progress"><i id="progFill"></i></div>
+        <div class="prog-row"><span id="progLabel">待运行</span><span id="progPct">0%</span></div>
+      </div>
+
+      <div id="verdict" class="verdict">先点「① 同步保存」，注意心跳和进度条会一起停住；再点「② 后台保存」。两边耗时相同，画面对比完全不同。</div>
+    </section>
+
+    <section class="card">
+      <h2>帧间隔时间轴（真实 rAF 采样）</h2>
+      <canvas id="timeline"></canvas>
+      <div class="legend">
+        <span><i style="background:#2F7F8E"></i>正常帧</span>
+        <span><i style="background:#F59E0B"></i>超预算（&gt; 16.7 ms）</span>
+        <span><i style="background:#EF4444"></i>严重掉帧（&gt; 33 ms）</span>
+        <span><i style="background:#78C7B8"></i>16.7 ms 预算线</span>
+      </div>
+      <div class="stats">
+        <div class="stat"><b id="mFps">--</b><span>平均帧率</span></div>
+        <div class="stat"><b id="mMax">--</b><span>最长帧间隔</span></div>
+        <div class="stat"><b id="mDrop">--</b><span>掉帧（估算）</span></div>
+        <div class="stat"><b id="mTime">--</b><span>实际耗时</span></div>
+      </div>
+      <div style="margin-top:14px">
+        <table>
+          <thead><tr><th>运行</th><th>实际耗时</th><th>最长帧间隔</th><th>掉帧</th><th>平均帧率</th></tr></thead>
+          <tbody id="cmpBody">
+            <tr><td>同步保存</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+            <tr><td>后台保存</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <section class="card" style="margin-top:16px">
+    <h2>实测基线（不是估算值）</h2>
+    <table>
+      <thead><tr><th>场景</th><th>实测</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>编辑视图单帧</td><td>0.477 ms</td><td>树 + 表单 + 教师，已虚拟化</td></tr>
+        <tr><td>资源表 1500 行单帧</td><td>0.868 ms</td><td>show_rows 只画可见行</td></tr>
+        <tr class="bad"><td>do_save（增量 1 课时）</td><td>52.82 ms</td><td>SoftAutopilot + 校验 + 备份 + 原子写，全在 UI 线程</td></tr>
+        <tr><td>原生校验</td><td>2.31 ms</td><td>validate_bundle</td></tr>
+        <tr><td>lint</td><td>10.46 ms</td><td>lint_bundle_with_dir</td></tr>
+        <tr><td>CourseStore::load</td><td>19.29 ms</td><td>已走后台加载</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <footer>
+    数据来源：<code>cargo test --release -p turna-gui perf_bench -- --ignored --nocapture</code>，课程夹具 12 章 / 576 课时 / 7200 题项。
+    Demo 只演示"同一任务放在哪个线程"这一件事：任务规模按实测值缩放，掉帧口径为 <code>round(帧间隔 / 16.7) - 1</code>。<br />
+    机制说明：同步模式用真实忙等阻塞主线程；后台模式优先创建 Blob Worker（真线程），若浏览器在 <code>file://</code> 下禁止 Worker，则退化为 4 ms 分片让步，并会标注。
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var BUDGET = 1000 / 60;
+  var MAX_SAMPLES = 240;
+  var BASE_MS = 52.82;
+
+  var canvas = document.getElementById("timeline");
+  var g = canvas.getContext("2d");
+  var beat = document.getElementById("beat");
+  var workload = document.getElementById("workload");
+  var btnSync = document.getElementById("btnSync");
+  var btnAsync = document.getElementById("btnAsync");
+  var progFill = document.getElementById("progFill");
+  var progPct = document.getElementById("progPct");
+  var progLabel = document.getElementById("progLabel");
+  var verdict = document.getElementById("verdict");
+  var cmpBody = document.getElementById("cmpBody");
+
+  var samples = [];
+  var last = performance.now();
+  var run = null;
+  var results = { sync: null, async: null };
+  var asyncMode = "";
+
+  function resize() {
+    var dpr = window.devicePixelRatio || 1;
+    var rect = canvas.getBoundingClientRect();
+    canvas.width = Math.max(320, Math.round(rect.width * dpr));
+    canvas.height = Math.round(rect.height * dpr);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener("resize", resize);
+
+  function draw() {
+    var w = canvas.width / (window.devicePixelRatio || 1);
+    var h = canvas.height / (window.devicePixelRatio || 1);
+    g.clearRect(0, 0, w, h);
+
+    var top = 12;
+    var bottom = h - 18;
+    var scale = (bottom - top) / 60;
+
+    g.strokeStyle = "#1D3541";
+    g.lineWidth = 1;
+    for (var ms = 0; ms <= 60; ms += 16.7) {
+      var y = bottom - ms * scale;
+      g.beginPath();
+      g.moveTo(0, y);
+      g.lineTo(w, y);
+      g.stroke();
+    }
+
+    var budgetY = bottom - BUDGET * scale;
+    g.strokeStyle = "rgba(120,199,184,.65)";
+    g.setLineDash([5, 4]);
+    g.beginPath();
+    g.moveTo(0, budgetY);
+    g.lineTo(w, budgetY);
+    g.stroke();
+    g.setLineDash([]);
+
+    var bw = w / MAX_SAMPLES;
+    var startIdx = MAX_SAMPLES - samples.length;
+    for (var i = 0; i < samples.length; i++) {
+      var dt = samples[i].dt;
+      var clipped = Math.min(dt, 60);
+      var bh = Math.max(1.5, clipped * scale);
+      var color = dt > 33 ? "#EF4444" : (dt > BUDGET ? "#F59E0B" : "#2F7F8E");
+      g.fillStyle = color;
+      var x = (startIdx + i) * bw;
+      g.fillRect(x + 0.5, bottom - bh, Math.max(1, bw - 1.2), bh);
+    }
+
+    g.fillStyle = "#5E7C8B";
+    g.font = "10px ui-monospace, Consolas, monospace";
+    g.fillText("60 ms", 6, top + 10);
+    g.fillText("16.7 ms 预算", 6, budgetY - 5);
+    g.fillText("0", 6, bottom - 4);
+  }
+
+  function updateBeat(now) {
+    var rect = beat.parentElement.getBoundingClientRect();
+    var span = Math.max(40, rect.width - 24);
+    var x = (now / 8) % span;
+    beat.style.transform = "translateX(" + x.toFixed(2) + "px)";
+    beat.style.opacity = (0.55 + 0.45 * Math.abs(Math.sin(now / 420))).toFixed(3);
+  }
+
+  function gapStats(gaps, elapsed) {
+    var maxGap = 0;
+    var dropped = 0;
+    var sum = 0;
+    for (var i = 0; i < gaps.length; i++) {
+      var dt = gaps[i];
+      if (dt > maxGap) maxGap = dt;
+      sum += dt;
+      var f = Math.round(dt / BUDGET);
+      if (f > 1) dropped += f - 1;
+    }
+    var avg = gaps.length ? sum / gaps.length : 0;
+    return {
+      frames: gaps.length,
+      maxGap: maxGap,
+      dropped: dropped,
+      fps: avg > 0 ? 1000 / avg : 0,
+      elapsed: elapsed
+    };
+  }
+
+  function renderStats(m) {
+    document.getElementById("mFps").textContent = m.fps.toFixed(1);
+    document.getElementById("mMax").textContent = m.maxGap.toFixed(1) + " ms";
+    document.getElementById("mDrop").textContent = String(m.dropped);
+    document.getElementById("mTime").textContent = m.elapsed.toFixed(0) + " ms";
+  }
+
+  function renderCompare() {
+    var rows = [
+      { label: "同步保存（UI 线程）", r: results.sync, bad: true },
+      { label: "后台保存（" + (asyncMode || "worker") + "）", r: results.async, bad: false }
+    ];
+    cmpBody.innerHTML = rows.map(function (row) {
+      var r = row.r;
+      if (!r) return "<tr><td>" + row.label + "</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>";
+      return "<tr" + (row.bad ? " class=\"bad\"" : "") + "><td>" + row.label + "</td><td>" +
+        r.elapsed.toFixed(0) + " ms</td><td>" + r.maxGap.toFixed(1) + " ms</td><td>" +
+        r.dropped + "</td><td>" + r.fps.toFixed(1) + "</td></tr>";
+    }).join("");
+  }
+
+  function setProgress(p, label) {
+    progFill.style.width = (p * 100).toFixed(2) + "%";
+    progPct.textContent = Math.round(p * 100) + "%";
+    if (label) progLabel.textContent = label;
+  }
+
+  function lock(on) {
+    btnSync.disabled = on;
+    btnAsync.disabled = on;
+    workload.disabled = on;
+  }
+
+  function begin(mode) {
+    var mult = parseInt(workload.value, 10) || 1;
+    var target = BASE_MS * mult;
+    lock(true);
+    setProgress(0, mode === "sync" ? "同步：主线程忙等中" : "后台：任务进行中");
+    run = { mode: mode, start: performance.now(), end: performance.now() + target, target: target, gaps: [] };
+    return run;
+  }
+
+  function finish(mode, elapsed) {
+    if (!run) return;
+    var m = gapStats(run.gaps, elapsed);
+    results[mode] = m;
+    renderStats(m);
+    renderCompare();
+    setProgress(1, mode === "sync" ? "完成（期间画面完全冻结）" : "完成（画面全程流畅）");
+    lock(false);
+    if (mode === "sync") {
+      verdict.innerHTML = "同步保存：主线程被占用 <b>" + m.elapsed.toFixed(0) +
+        " ms</b>，最长一帧 <b>" + m.maxGap.toFixed(0) + " ms</b>，估算掉 <b>" + m.dropped +
+        " 帧</b>。心跳停住、进度条从 0 直接跳到 100% —— 这就是把保存放在 UI 线程的代价。";
+    } else {
+      verdict.innerHTML = "后台保存：同样 <b>" + m.elapsed.toFixed(0) +
+        " ms</b> 完成任务，但最长帧只有 <b>" + m.maxGap.toFixed(1) + " ms</b>，平均 <b>" +
+        m.fps.toFixed(0) + " fps</b>，掉帧 <b>" + m.dropped + " 帧</b>。进度条能连续推进，用户可以继续滚动和打字。";
+    }
+    run = null;
+  }
+
+  function runSync() {
+    var r = begin("sync");
+    var started = performance.now();
+    setProgress(0, "同步：主线程忙等中（进度条画不出来）");
+    while (performance.now() < r.end) { /* 真实阻塞 */ }
+    finish("sync", performance.now() - started);
+  }
+
+  var WORKER_SRC = [
+    "self.onmessage = function (e) {",
+    "  var total = e.data.ms;",
+    "  var t0 = performance.now();",
+    "  var lastSent = 0;",
+    "  function chunk() {",
+    "    var until = Math.min(performance.now() + 8, t0 + total);",
+    "    while (performance.now() < until) {}",
+    "    var p = Math.min(1, (performance.now() - t0) / total);",
+    "    if (p - lastSent >= 0.01 || p >= 1) { lastSent = p; self.postMessage({ type: \"progress\", p: p }); }",
+    "    if (performance.now() < t0 + total) { setTimeout(chunk, 0); }",
+    "    else { self.postMessage({ type: \"done\" }); }",
+    "  }",
+    "  chunk();",
+    "};"
+  ].join("\n");
+
+  function runAsyncWorker(r, started) {
+    var url = URL.createObjectURL(new Blob([WORKER_SRC], { type: "text/javascript" }));
+    var worker = new Worker(url);
+    asyncMode = "真实 Worker 线程";
+    var settled = false;
+    var watchdog = setTimeout(function () { fail(); }, r.target * 3 + 1500);
+    function fail() {
+      if (settled) return;
+      settled = true;
+      clearTimeout(watchdog);
+      try { worker.terminate(); } catch (err) {}
+      try { URL.revokeObjectURL(url); } catch (err) {}
+      runAsyncChunked(r, started);
+    }
+    worker.onerror = function () { fail(); };
+    worker.onmessage = function (e) {
+      var data = e.data || {};
+      if (data.type === "progress") {
+        setProgress(data.p, "后台：保存管线推进中（规范化 → 校验 → 备份 → 写入）");
+      } else if (data.type === "done") {
+        if (settled) return;
+        settled = true;
+        clearTimeout(watchdog);
+        try { worker.terminate(); } catch (err) {}
+        try { URL.revokeObjectURL(url); } catch (err) {}
+        finish("async", performance.now() - started);
+      }
+    };
+    worker.postMessage({ ms: r.target });
+  }
+
+  function runAsyncChunked(r, started) {
+    asyncMode = "分片让步（file:// 下禁用 Worker）";
+    var t0 = performance.now();
+    function chunk() {
+      var until = Math.min(performance.now() + 4, t0 + r.target);
+      while (performance.now() < until) { /* 4 ms 后主动让出 */ }
+      var p = Math.min(1, (performance.now() - t0) / r.target);
+      setProgress(p, "后台：保存管线推进中（规范化 → 校验 → 备份 → 写入）");
+      if (performance.now() < t0 + r.target) setTimeout(chunk, 0);
+      else finish("async", performance.now() - started);
+    }
+    chunk();
+  }
+
+  function runAsync() {
+    var r = begin("async");
+    var started = performance.now();
+    var ok = false;
+    try {
+      runAsyncWorker(r, started);
+      ok = true;
+    } catch (err) {
+      ok = false;
+    }
+    if (!ok) runAsyncChunked(r, started);
+  }
+
+  btnSync.addEventListener("click", function () { if (!run) runSync(); });
+  btnAsync.addEventListener("click", function () { if (!run) runAsync(); });
+
+  function frame(now) {
+    var dt = now - last;
+    last = now;
+    samples.push({ t: now, dt: dt });
+    if (samples.length > MAX_SAMPLES) samples.shift();
+    if (run) {
+      run.gaps.push(dt);
+      if (now >= run.end + BUDGET) {
+        if (run.mode === "sync") finish("sync", run.target);
+      }
+    }
+    draw();
+    updateBeat(now);
+    requestAnimationFrame(frame);
+  }
+
+  resize();
+  draw();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

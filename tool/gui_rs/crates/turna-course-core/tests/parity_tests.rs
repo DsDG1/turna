@@ -963,3 +963,161 @@ fn csv_validation_empty_clearing_anki_media_and_dynamic_builders() {
     let val = NativeCourseValidator.validate_bundle(&bundle);
     assert!(val.ok, "dynamic lessons failed validator: {:?}", val.problems);
 }
+
+#[test]
+fn full_hierarchy_extra_fields_roundtrip_losslessly() {
+    use std::collections::BTreeMap;
+    use serde_json::Value;
+
+    // Deterministic xorshift64 PRNG (zero extra dev-dependencies).
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn gen_value(&mut self, depth: usize) -> Value {
+            let tag = self.next_u64() % if depth >= 2 { 5 } else { 7 };
+            match tag {
+                0 => Value::Null,
+                1 => Value::Bool(self.next_u64().is_multiple_of(2)),
+                2 => json!((self.next_u64() % 100_000) as i64 - 50_000),
+                3 => {
+                    // Use exact representable decimal halves/quarters to keep JSON f64 roundtrip exact.
+                    let q = (self.next_u64() % 400) as f64 / 4.0 - 50.0;
+                    json!(q)
+                }
+                4 => {
+                    let samples = [
+                        "custom-value",
+                        "Türkçe ğüşıöç İI",
+                        "课程自定义扩展字段",
+                        "with\nnewline\tand\"quotes\"",
+                        "",
+                    ];
+                    let s = samples[(self.next_u64() as usize) % samples.len()];
+                    json!(format!("{s}_{}", self.next_u64() % 997))
+                }
+                5 => {
+                    let len = (self.next_u64() % 4) as usize;
+                    Value::Array((0..len).map(|_| self.gen_value(depth + 1)).collect())
+                }
+                _ => {
+                    let len = 1 + (self.next_u64() % 3) as usize;
+                    let mut map = serde_json::Map::new();
+                    for k in 0..len {
+                        let key = format!("nested_{k}_{}", self.next_u64() % 97);
+                        map.insert(key, self.gen_value(depth + 1));
+                    }
+                    Value::Object(map)
+                }
+            }
+        }
+        fn gen_extra_map(&mut self, prefix: &str, count: usize) -> BTreeMap<String, Value> {
+            let mut m = BTreeMap::new();
+            for i in 0..count {
+                let key = format!("x_{prefix}_{i}_{}", self.next_u64() % 10_000);
+                m.insert(key, self.gen_value(0));
+            }
+            m
+        }
+    }
+
+    let mut rng = Rng(0x7052_4E41_2026_1213);
+    for round in 0..24usize {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _ = init_new_course(tmp.path(), &NewCourseConfig::default()).expect("init");
+        let mut store = CourseStore::new();
+        store.load(tmp.path()).expect("initial load");
+
+        // Ensure expressions & grammar_points are non-empty so their custom Deserialize paths execute.
+        if store.bundle.expressions.is_empty() {
+            store.bundle.expressions.push(ExpressionEntry {
+                id: format!("e_rt_{round}"),
+                term: "Günaydın".to_string(),
+                translation: "早上好".to_string(),
+                pronunciation: Some("gyu-nay-dun".to_string()),
+                level: Some("A1".to_string()),
+                tags: vec!["greeting".to_string()],
+                extra: BTreeMap::new(),
+            });
+        }
+        if store.bundle.grammar_points.is_empty() {
+            store.bundle.grammar_points.push(GrammarPoint {
+                id: format!("g_rt_{round}"),
+                title: "元音和谐".to_string(),
+                explanation: "前后元音匹配规则".to_string(),
+                level: Some("A1".to_string()),
+                ..Default::default()
+            });
+        }
+
+        // Inject random unknown keys into ALL 11 `extra` layers + lesson.content.
+        store.bundle.index.extra.extend(rng.gen_extra_map("idx", 3));
+        for shell in &mut store.bundle.index.sections {
+            shell.extra.extend(rng.gen_extra_map("shell", 2));
+        }
+        for sec in &mut store.bundle.sections {
+            sec.extra.extend(rng.gen_extra_map("sec", 2));
+            for unit in &mut sec.units {
+                unit.extra.extend(rng.gen_extra_map("unit", 2));
+                for lesson in &mut unit.lessons {
+                    lesson.extra.extend(rng.gen_extra_map("lesson", 3));
+                    lesson.content.insert(
+                        format!("x_content_{round}"),
+                        rng.gen_value(0),
+                    );
+                }
+            }
+        }
+        for v in &mut store.bundle.vocab {
+            v.extra.extend(rng.gen_extra_map("vocab", 2));
+        }
+        for e in &mut store.bundle.expressions {
+            e.extra.extend(rng.gen_extra_map("expr", 2));
+        }
+        for g in &mut store.bundle.grammar_points {
+            g.extra.extend(rng.gen_extra_map("grammar", 2));
+        }
+        store.bundle.vocab_extra.extend(rng.gen_extra_map("vocab_file", 2));
+        store.bundle.expressions_extra.extend(rng.gen_extra_map("expr_file", 2));
+        store.bundle.grammar_extra.extend(rng.gen_extra_map("grammar_file", 2));
+        store.mark_content_mutated();
+
+        let save1 = store.save_with_validator(&NativeCourseValidator);
+        assert!(
+            save1.ok,
+            "round {round} save1 failed: {} ({:?})",
+            save1.message,
+            save1.errors
+        );
+        let expected_after_save1 = store.bundle.clone();
+
+        let mut reloaded1 = CourseStore::new();
+        reloaded1.load(tmp.path()).expect("reload1");
+        assert_eq!(
+            reloaded1.bundle, expected_after_save1,
+            "round {round}: full bundle mismatch after save -> load"
+        );
+
+        // Incremental mutation on a single lesson + save must preserve all untouched extra maps.
+        let sid = reloaded1.bundle.sections[0].id.clone();
+        let uid = reloaded1.bundle.sections[0].units[0].id.clone();
+        let lid = reloaded1.bundle.sections[0].units[0].lessons[0].id.clone();
+        reloaded1.rename_lesson(&sid, &uid, &lid, format!("Roundtrip Renamed {round}"));
+        let save2 = reloaded1.save_with_validator(&NativeCourseValidator);
+        assert!(save2.ok, "round {round} incremental save2 failed: {}", save2.message);
+        let expected_after_save2 = reloaded1.bundle.clone();
+
+        let mut reloaded2 = CourseStore::new();
+        reloaded2.load(tmp.path()).expect("reload2");
+        assert_eq!(
+            reloaded2.bundle, expected_after_save2,
+            "round {round}: incremental save dropped or mutated extra fields"
+        );
+    }
+}

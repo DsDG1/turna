@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git *)",
+      "Bash(grep -iE \"instance|QApplication\\(\\\\\\(|$| \\\\[\\)\")",
+      "Bash(python3 -c \"import pytesseract; print\\('pytesseract OK', pytesseract.__version__\\)\")",
+      "Bash(python3 -c \"import PIL; print\\('PIL OK', PIL.__version__\\)\")",
+      "Bash(python3 -c \"import pdf2image; print\\('pdf2image OK'\\)\")",
+      "Bash(python3 -c \"import fitz; print\\('PyMuPDF OK'\\)\")",
+      "Bash(python3 -c \"import json; d=json.load\\(open\\('tests/ai_goldens/intent_routes.json'\\)\\); print\\(type\\(d\\)\\); print\\('count:', len\\(d\\) if isinstance\\(d,\\(list,dict\\)\\) else '?'\\); import sys; print\\(json.dumps\\(\\(d[-4:] if isinstance\\(d,list\\) else dict\\(list\\(d.items\\(\\)\\)[-4:]\\)\\), ensure_ascii=False, indent=1\\)\\)\")",
+      "Bash(JAVA_HOME=\"/c/Program Files/Microsoft/jdk-17.0.8.101-hotspot\" flutter build apk --debug)",
+      "Bash(flutter test *)"
+    ]
+  }
+}

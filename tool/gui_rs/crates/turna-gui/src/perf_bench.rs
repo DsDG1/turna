@@ -759,11 +759,11 @@ fn perf_bench_large_course_full_suite() {
     println!("[GUI]  Teacher Vocab Table (1500 rows):     {:7.3} ms/frame ({:.1} FPS)", ms_teacher_vocab, 1000.0 / ms_teacher_vocab);
 
     // Command Palette open
-    app.palette_state.trigger_open();
-    app.palette_state.query = "第1课".to_string();
+    app.dialogs.palette_state.trigger_open();
+    app.dialogs.palette_state.query = "第1课".to_string();
     let ms_palette = measure_frames(&ctx, &mut app, 2, 15);
     println!("[GUI]  Command Palette (576 lessons):       {:7.3} ms/frame ({:.1} FPS)", ms_palette, 1000.0 / ms_palette);
-    app.palette_state.open = false;
+    app.dialogs.palette_state.open = false;
 
     // Copilot refresh
     let t0 = Instant::now();
@@ -851,7 +851,7 @@ fn perf_bench_large_course_full_suite() {
 
     // 3d. Manifest Audio dialog (1,500 rows)
     app.workspace.apply_preset(WorkspacePreset::Authoring);
-    app.manifest_dialog.audio_doc.assets = (0..1500)
+    app.dialogs.manifest_dialog.audio_doc.assets = (0..1500)
         .map(|i| {
             let mut e = AudioManifestEntry::new(format!("media/audio/dlg_{i:04}.mp3"));
             e.lesson_id = Some(format!("section{}-u1-l1", (i % 12) + 1));
@@ -865,19 +865,19 @@ fn perf_bench_large_course_full_suite() {
             e
         })
         .collect();
-    app.manifest_dialog.tab = ManifestTab::Audio;
-    app.manifest_dialog.open = true;
+    app.dialogs.manifest_dialog.tab = ManifestTab::Audio;
+    app.dialogs.manifest_dialog.open = true;
     let ms_manifest_audio = measure_frames(&ctx, &mut app, 2, 15);
     println!(
         "[GUI]  Manifest Audio Dialog (1500 rows):     {:7.3} ms/frame ({:.1} FPS)",
         ms_manifest_audio,
         1000.0 / ms_manifest_audio
     );
-    app.manifest_dialog.open = false;
-    app.manifest_dialog.audio_doc.assets.clear();
+    app.dialogs.manifest_dialog.open = false;
+    app.dialogs.manifest_dialog.audio_doc.assets.clear();
 
     // 3e. CoursePlan dialog (12 sections + 2,000 lexicon rows loaded; `tab` is private so Outline renders)
-    app.course_plan_state.current.sections = (0..12)
+    app.dialogs.course_plan_state.current.sections = (0..12)
         .map(|i| PlannedSection {
             id: format!("section{}", i + 1),
             title: format!("第 {} 章规划", i + 1),
@@ -894,7 +894,7 @@ fn perf_bench_large_course_full_suite() {
             review_terms: Vec::new(),
         })
         .collect();
-    app.course_plan_state.current.global_vocab = (0..2000)
+    app.dialogs.course_plan_state.current.global_vocab = (0..2000)
         .map(|i| PlannedWord {
             id: format!("pw_{i:04}"),
             term: format!("planword{i}"),
@@ -903,14 +903,14 @@ fn perf_bench_large_course_full_suite() {
             introduced_in_section: format!("section{}", (i % 12) + 1),
         })
         .collect();
-    app.course_plan_state.open = true;
+    app.dialogs.course_plan_state.open = true;
     let ms_course_plan = measure_frames(&ctx, &mut app, 2, 15);
     println!(
         "[GUI]  CoursePlan Dialog (2000 vocab loaded): {:7.3} ms/frame ({:.1} FPS)",
         ms_course_plan,
         1000.0 / ms_course_plan
     );
-    app.course_plan_state.open = false;
+    app.dialogs.course_plan_state.open = false;
 
     // 3f. Valid 12-section large course: validate_and_lint_bundle + incremental 1-lesson do_save()
     let valid_course_dir = tmp.path().join("valid-large-course");

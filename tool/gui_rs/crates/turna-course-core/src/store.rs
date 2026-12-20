@@ -338,6 +338,89 @@ impl CourseStore {
         }
     }
 
+    /// Clone a history-free working copy PLUS `saved_snapshot` for an off-thread incremental
+    /// save pipeline (`run_save_pipeline` -> `save_with_validator`).
+    pub fn snapshot_for_bg_save(&self) -> CourseStore {
+        let bundle = clone_bundle_parallel(&self.bundle);
+        let saved_snapshot = if self.revision == self.saved_revision {
+            clone_bundle_parallel(&bundle)
+        } else {
+            clone_bundle_parallel(&self.saved_snapshot)
+        };
+        CourseStore {
+            course_dir: self.course_dir.clone(),
+            bundle,
+            saved_snapshot,
+            undo_stack: VecDeque::new(),
+            redo_stack: VecDeque::new(),
+            max_undo: self.max_undo,
+            last_problems: Vec::new(),
+            revision: self.revision,
+            saved_revision: self.saved_revision,
+            next_revision: self.next_revision,
+            problems_revision: self.problems_revision,
+            structure_revision: self.structure_revision,
+            resources_revision: self.resources_revision,
+            content_revision: self.content_revision,
+        }
+    }
+
+    /// Extract the post-save `(bundle, saved_snapshot, last_problems)` from a background worker
+    /// store so it can be reconciled back onto the UI-thread `CourseStore`.
+    pub fn into_bg_save_parts(self) -> (CourseBundle, CourseBundle, Vec<Problem>) {
+        (self.bundle, self.saved_snapshot, self.last_problems)
+    }
+
+    /// Reconcile a completed background save back onto the live UI-thread store.
+    ///
+    /// Returns `true` if the user made additional edits while the save was in flight
+    /// (`self.revision != base_revision`), in which case the newer in-memory edits are preserved
+    /// and `is_dirty()` remains `true` while `saved_snapshot` still advances to what hit disk.
+    pub fn apply_bg_save_result(
+        &mut self,
+        base_revision: u64,
+        ok: bool,
+        autopilot_changed: bool,
+        worker_bundle: CourseBundle,
+        worker_saved_snapshot: CourseBundle,
+        last_problems: Vec<Problem>,
+    ) -> bool {
+        let had_concurrent_edits = self.revision != base_revision;
+        self.last_problems = last_problems;
+        self.problems_revision = self.problems_revision.wrapping_add(1);
+
+        if ok {
+            self.saved_snapshot = worker_saved_snapshot;
+            if !had_concurrent_edits {
+                self.bundle = worker_bundle;
+                self.saved_revision = self.revision;
+                if autopilot_changed {
+                    self.bump_all_domain_revisions();
+                }
+            }
+        } else if !had_concurrent_edits {
+            restore_bundle_incrementally(&mut self.bundle, &self.saved_snapshot);
+            self.revision = self.saved_revision;
+            self.bump_all_domain_revisions();
+        }
+        had_concurrent_edits
+    }
+
+    /// Install problems computed by a background validation worker and return `(errors, warnings)`.
+    pub fn apply_bg_validation_problems(&mut self, problems: Vec<Problem>) -> (usize, usize) {
+        let mut errs = 0usize;
+        let mut warns = 0usize;
+        for p in &problems {
+            match p.level {
+                ProblemLevel::Error => errs += 1,
+                ProblemLevel::Warning => warns += 1,
+            }
+        }
+        self.last_problems = problems;
+        self.problems_revision = self.problems_revision.wrapping_add(1);
+        (errs, warns)
+    }
+
     pub fn is_loaded(&self) -> bool {
         self.course_dir.is_some()
     }
