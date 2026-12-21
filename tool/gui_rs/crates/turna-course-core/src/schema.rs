@@ -1,6 +1,6 @@
 //! Domain schema constants, templates, guide blocks, and interaction field specs.
 //!
-//! Mirrors `retired-python-gui/src/backend/schema_constants.py`, `lesson_content.py`,
+//! Mirrors the retired Python editor, `lesson_content.py`,
 //! `tool/course_cli.py`, and Flutter `lib/domain/course/*.dart`.
 
 use serde::{Deserialize, Serialize};
@@ -189,15 +189,15 @@ impl TemplateType {
     /// RGB color matching `TEMPLATE_COLORS` in `lesson_content.py` / `theme_tokens.py`.
     pub fn badge_rgb(self) -> [u8; 3] {
         match self {
-            TemplateType::Guide => [0x4A, 0x95, 0xA8],     // #4A95A8 brandSky
+            TemplateType::Guide => [0x4A, 0x95, 0xA8], // #4A95A8 brandSky
             TemplateType::Listening => [0x1F, 0x72, 0x7E], // #1F727E BRAND_TEAL
-            TemplateType::Dialogue => [0xB8, 0x5C, 0x3F],  // #B85C3F anatolianClay
-            TemplateType::Reading => [0x10, 0xB9, 0x81],   // #10B981 emerald
-            TemplateType::Mastery => [0xF5, 0x9E, 0x0B],   // #F59E0B amber
-            TemplateType::Intro => [0x63, 0x66, 0xF1],     // #6366F1 indigo
-            TemplateType::Practice => [0x8B, 0x5C, 0xF6],  // #8B5CF6 violet
-            TemplateType::Review => [0xEC, 0x48, 0x99],    // #EC4899 rose
-            TemplateType::Legacy => [0x6B, 0x72, 0x80],    // #6B7280 slate
+            TemplateType::Dialogue => [0xB8, 0x5C, 0x3F], // #B85C3F anatolianClay
+            TemplateType::Reading => [0x10, 0xB9, 0x81], // #10B981 emerald
+            TemplateType::Mastery => [0xF5, 0x9E, 0x0B], // #F59E0B amber
+            TemplateType::Intro => [0x63, 0x66, 0xF1], // #6366F1 indigo
+            TemplateType::Practice => [0x8B, 0x5C, 0xF6], // #8B5CF6 violet
+            TemplateType::Review => [0xEC, 0x48, 0x99], // #EC4899 rose
+            TemplateType::Legacy => [0x6B, 0x72, 0x80], // #6B7280 slate
         }
     }
 
@@ -218,12 +218,22 @@ impl TemplateType {
             TemplateType::Intro | TemplateType::Practice => {
                 &["subLessons", "linkedGrammarPointIds"]
             }
-            TemplateType::Review => &["subLessons", "stages", "reviewPolicy", "linkedGrammarPointIds"],
+            TemplateType::Review => &[
+                "subLessons",
+                "stages",
+                "reviewPolicy",
+                "linkedGrammarPointIds",
+            ],
             TemplateType::Listening => &["listeningPhases", "linkedGrammarPointIds"],
             TemplateType::Dialogue => &["dialogueScene", "stages", "linkedGrammarPointIds"],
             TemplateType::Reading => &["readingPassage", "stages", "linkedGrammarPointIds"],
             TemplateType::Mastery => &["stages", "linkedGrammarPointIds"],
-            TemplateType::Legacy => &["stages", "subLessons", "listeningPhases", "linkedGrammarPointIds"],
+            TemplateType::Legacy => &[
+                "stages",
+                "subLessons",
+                "listeningPhases",
+                "linkedGrammarPointIds",
+            ],
         }
     }
 
@@ -498,7 +508,10 @@ pub fn switch_template(lesson: &mut Lesson, new_template: TemplateType) {
             }
         }
         TemplateType::Reading => {
-            if let Some(rp) = old_content.remove("readingPassage").filter(Value::is_object) {
+            if let Some(rp) = old_content
+                .remove("readingPassage")
+                .filter(Value::is_object)
+            {
                 content.insert("readingPassage".to_string(), rp);
             }
             let existing_stages = take_stages_from_content(&mut old_content);
@@ -786,185 +799,219 @@ impl InteractionType {
 
     pub fn field_specs(self) -> &'static [FieldSpec] {
         match self {
-            InteractionType::ShowWord => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("wordId", FieldKind::RefWord),
-                    FieldSpec::opt("context", FieldKind::String),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
-                    FieldSpec::opt("expressionId", FieldKind::RefExpression),
-                    FieldSpec::opt("term", FieldKind::String),
-                    FieldSpec::opt("translation", FieldKind::String),
-                    FieldSpec::opt("pronunciation", FieldKind::String),
-                    FieldSpec::opt("audioAsset", FieldKind::String),
-                    FieldSpec::opt("imageAsset", FieldKind::String),
-                    FieldSpec::opt("example", FieldKind::String),
-                ]
-            },
-            InteractionType::MultipleChoice => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("prompt", FieldKind::String),
-                    FieldSpec::req("options", FieldKind::StringList),
-                    FieldSpec::req("correctIndex", FieldKind::Int),
-                    FieldSpec::opt("imageAsset", FieldKind::String),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
-                    FieldSpec::opt("audioAssets", FieldKind::StringList),
-                ]
-            },
-            InteractionType::MultiSelect => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("prompt", FieldKind::String),
-                    FieldSpec::req("options", FieldKind::StringList),
-                    FieldSpec::req("correctIndices", FieldKind::IntList),
-                    FieldSpec::opt("minSelections", FieldKind::Int),
-                    FieldSpec::opt("maxSelections", FieldKind::Int),
-                    FieldSpec::opt("imageAsset", FieldKind::String),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
-                ]
-            },
-            InteractionType::FillBlank => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("sentence", FieldKind::String),
-                    FieldSpec::req("answer", FieldKind::String),
-                    FieldSpec::opt("hint", FieldKind::String),
-                    FieldSpec::opt("choices", FieldKind::StringList),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
-                    FieldSpec::opt("audioAssets", FieldKind::StringList),
-                    FieldSpec::opt("imageAssets", FieldKind::StringList),
-                ]
-            },
-            InteractionType::TranslateSentence => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("source", FieldKind::String),
-                    FieldSpec::req("expected", FieldKind::String),
-                    FieldSpec::opt("acceptedAnswers", FieldKind::StringList),
-                    FieldSpec::opt("hints", FieldKind::StringList),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
-                ]
-            },
-            InteractionType::ListenAndPick => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("audioAsset", FieldKind::String),
-                    FieldSpec::req("prompt", FieldKind::String),
-                    FieldSpec::req("options", FieldKind::StringList),
-                    FieldSpec::req("correctIndex", FieldKind::Int),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
-                ]
-            },
-            InteractionType::TypeTheWord => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("audioAsset", FieldKind::String),
-                    FieldSpec::req("prompt", FieldKind::String),
-                    FieldSpec::req("expected", FieldKind::String),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
-                ]
-            },
-            InteractionType::ListenOnly => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::opt("audioAsset", FieldKind::String),
-                    FieldSpec::opt("transcript", FieldKind::String),
-                    FieldSpec::opt("prompt", FieldKind::String),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
-                ]
-            },
-            InteractionType::ReorderSentence => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("scrambled", FieldKind::StringList),
-                    FieldSpec::req("correct", FieldKind::StringList),
-                    FieldSpec::opt("acceptedAnswers", FieldKind::StringList),
-                    FieldSpec::opt("prompt", FieldKind::String),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
-                ]
-            },
-            InteractionType::ReadingMcq => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("prompt", FieldKind::String),
-                    FieldSpec::req("options", FieldKind::StringList),
-                    FieldSpec::req("correctIndex", FieldKind::Int),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
-                ]
-            },
-            InteractionType::ReadingTrueFalse => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("statement", FieldKind::String),
-                    FieldSpec::req("answer", FieldKind::Bool),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
-                ]
-            },
-            InteractionType::ReadingShortAnswer => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("prompt", FieldKind::String),
-                    FieldSpec::req("expectedAnswer", FieldKind::String),
-                    FieldSpec::opt("acceptedAnswers", FieldKind::StringList),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
-                ]
-            },
-            InteractionType::AnkiCard => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("front", FieldKind::String),
-                    FieldSpec::req("back", FieldKind::String),
-                    FieldSpec::opt("hint", FieldKind::String),
-                    FieldSpec::opt("sourceNoteId", FieldKind::String),
-                    FieldSpec::opt("audioAssets", FieldKind::StringList),
-                    FieldSpec::opt("imageAssets", FieldKind::StringList),
-                    FieldSpec::opt("frontAudioAssets", FieldKind::StringList),
-                    FieldSpec::opt("frontImageAssets", FieldKind::StringList),
-                    FieldSpec::opt("backAudioAssets", FieldKind::StringList),
-                    FieldSpec::opt("backImageAssets", FieldKind::StringList),
-                ]
-            },
-            InteractionType::AnkiHtmlCard => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("frontHtml", FieldKind::String),
-                    FieldSpec::req("backHtml", FieldKind::String),
-                    FieldSpec::opt("css", FieldKind::String),
-                    FieldSpec::opt("mediaBasePath", FieldKind::String),
-                    FieldSpec::opt("allowJs", FieldKind::Bool),
-                    FieldSpec::opt("sourceNoteId", FieldKind::String),
-                    FieldSpec::opt("sourceCardId", FieldKind::String),
-                    FieldSpec::opt("audioAssets", FieldKind::StringList),
-                    FieldSpec::opt("wordId", FieldKind::String),
-                ]
-            },
-            InteractionType::ReadAloud => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("targetText", FieldKind::String),
-                    FieldSpec::opt("prompt", FieldKind::String),
-                    FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
-                ]
-            },
-            InteractionType::ImageRecall => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("imageAssets", FieldKind::StringList),
-                    FieldSpec::req("answerText", FieldKind::String),
-                    FieldSpec::opt("hint", FieldKind::String),
-                    FieldSpec::opt("sourceNoteId", FieldKind::String),
-                ]
-            },
-            InteractionType::Dictation => const {
-                &[
-                    FieldSpec::opt("id", FieldKind::String),
-                    FieldSpec::req("audioAssets", FieldKind::StringList),
-                    FieldSpec::req("expected", FieldKind::String),
-                    FieldSpec::opt("hint", FieldKind::String),
-                    FieldSpec::opt("sourceNoteId", FieldKind::String),
-                ]
-            },
+            InteractionType::ShowWord => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("wordId", FieldKind::RefWord),
+                        FieldSpec::opt("context", FieldKind::String),
+                        FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                        FieldSpec::opt("expressionId", FieldKind::RefExpression),
+                        FieldSpec::opt("term", FieldKind::String),
+                        FieldSpec::opt("translation", FieldKind::String),
+                        FieldSpec::opt("pronunciation", FieldKind::String),
+                        FieldSpec::opt("audioAsset", FieldKind::String),
+                        FieldSpec::opt("imageAsset", FieldKind::String),
+                        FieldSpec::opt("example", FieldKind::String),
+                    ]
+                }
+            }
+            InteractionType::MultipleChoice => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("prompt", FieldKind::String),
+                        FieldSpec::req("options", FieldKind::StringList),
+                        FieldSpec::req("correctIndex", FieldKind::Int),
+                        FieldSpec::opt("imageAsset", FieldKind::String),
+                        FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                        FieldSpec::opt("audioAssets", FieldKind::StringList),
+                    ]
+                }
+            }
+            InteractionType::MultiSelect => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("prompt", FieldKind::String),
+                        FieldSpec::req("options", FieldKind::StringList),
+                        FieldSpec::req("correctIndices", FieldKind::IntList),
+                        FieldSpec::opt("minSelections", FieldKind::Int),
+                        FieldSpec::opt("maxSelections", FieldKind::Int),
+                        FieldSpec::opt("imageAsset", FieldKind::String),
+                        FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                    ]
+                }
+            }
+            InteractionType::FillBlank => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("sentence", FieldKind::String),
+                        FieldSpec::req("answer", FieldKind::String),
+                        FieldSpec::opt("hint", FieldKind::String),
+                        FieldSpec::opt("choices", FieldKind::StringList),
+                        FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                        FieldSpec::opt("audioAssets", FieldKind::StringList),
+                        FieldSpec::opt("imageAssets", FieldKind::StringList),
+                    ]
+                }
+            }
+            InteractionType::TranslateSentence => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("source", FieldKind::String),
+                        FieldSpec::req("expected", FieldKind::String),
+                        FieldSpec::opt("acceptedAnswers", FieldKind::StringList),
+                        FieldSpec::opt("hints", FieldKind::StringList),
+                        FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                    ]
+                }
+            }
+            InteractionType::ListenAndPick => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("audioAsset", FieldKind::String),
+                        FieldSpec::req("prompt", FieldKind::String),
+                        FieldSpec::req("options", FieldKind::StringList),
+                        FieldSpec::req("correctIndex", FieldKind::Int),
+                        FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                    ]
+                }
+            }
+            InteractionType::TypeTheWord => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("audioAsset", FieldKind::String),
+                        FieldSpec::req("prompt", FieldKind::String),
+                        FieldSpec::req("expected", FieldKind::String),
+                        FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                    ]
+                }
+            }
+            InteractionType::ListenOnly => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::opt("audioAsset", FieldKind::String),
+                        FieldSpec::opt("transcript", FieldKind::String),
+                        FieldSpec::opt("prompt", FieldKind::String),
+                        FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                    ]
+                }
+            }
+            InteractionType::ReorderSentence => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("scrambled", FieldKind::StringList),
+                        FieldSpec::req("correct", FieldKind::StringList),
+                        FieldSpec::opt("acceptedAnswers", FieldKind::StringList),
+                        FieldSpec::opt("prompt", FieldKind::String),
+                        FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                    ]
+                }
+            }
+            InteractionType::ReadingMcq => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("prompt", FieldKind::String),
+                        FieldSpec::req("options", FieldKind::StringList),
+                        FieldSpec::req("correctIndex", FieldKind::Int),
+                        FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                    ]
+                }
+            }
+            InteractionType::ReadingTrueFalse => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("statement", FieldKind::String),
+                        FieldSpec::req("answer", FieldKind::Bool),
+                        FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                    ]
+                }
+            }
+            InteractionType::ReadingShortAnswer => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("prompt", FieldKind::String),
+                        FieldSpec::req("expectedAnswer", FieldKind::String),
+                        FieldSpec::opt("acceptedAnswers", FieldKind::StringList),
+                        FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                    ]
+                }
+            }
+            InteractionType::AnkiCard => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("front", FieldKind::String),
+                        FieldSpec::req("back", FieldKind::String),
+                        FieldSpec::opt("hint", FieldKind::String),
+                        FieldSpec::opt("sourceNoteId", FieldKind::String),
+                        FieldSpec::opt("audioAssets", FieldKind::StringList),
+                        FieldSpec::opt("imageAssets", FieldKind::StringList),
+                        FieldSpec::opt("frontAudioAssets", FieldKind::StringList),
+                        FieldSpec::opt("frontImageAssets", FieldKind::StringList),
+                        FieldSpec::opt("backAudioAssets", FieldKind::StringList),
+                        FieldSpec::opt("backImageAssets", FieldKind::StringList),
+                    ]
+                }
+            }
+            InteractionType::AnkiHtmlCard => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("frontHtml", FieldKind::String),
+                        FieldSpec::req("backHtml", FieldKind::String),
+                        FieldSpec::opt("css", FieldKind::String),
+                        FieldSpec::opt("mediaBasePath", FieldKind::String),
+                        FieldSpec::opt("allowJs", FieldKind::Bool),
+                        FieldSpec::opt("sourceNoteId", FieldKind::String),
+                        FieldSpec::opt("sourceCardId", FieldKind::String),
+                        FieldSpec::opt("audioAssets", FieldKind::StringList),
+                        FieldSpec::opt("wordId", FieldKind::String),
+                    ]
+                }
+            }
+            InteractionType::ReadAloud => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("targetText", FieldKind::String),
+                        FieldSpec::opt("prompt", FieldKind::String),
+                        FieldSpec::opt("grammarPointId", FieldKind::RefGrammar),
+                    ]
+                }
+            }
+            InteractionType::ImageRecall => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("imageAssets", FieldKind::StringList),
+                        FieldSpec::req("answerText", FieldKind::String),
+                        FieldSpec::opt("hint", FieldKind::String),
+                        FieldSpec::opt("sourceNoteId", FieldKind::String),
+                    ]
+                }
+            }
+            InteractionType::Dictation => {
+                const {
+                    &[
+                        FieldSpec::opt("id", FieldKind::String),
+                        FieldSpec::req("audioAssets", FieldKind::StringList),
+                        FieldSpec::req("expected", FieldKind::String),
+                        FieldSpec::opt("hint", FieldKind::String),
+                        FieldSpec::opt("sourceNoteId", FieldKind::String),
+                    ]
+                }
+            }
         }
     }
 
@@ -1016,7 +1063,14 @@ impl InteractionType {
 }
 
 const SEMANTIC_FIELD_GROUPS: &[&[&str]] = &[
-    &["prompt", "sentence", "source", "statement", "front", "frontHtml"],
+    &[
+        "prompt",
+        "sentence",
+        "source",
+        "statement",
+        "front",
+        "frontHtml",
+    ],
     &[
         "expected",
         "answer",
@@ -1085,7 +1139,11 @@ pub fn switch_runtime_type(item: &Value, new_type: InteractionType) -> Value {
 
     for spec in new_specs {
         if spec.name == "id" {
-            if let Some(id) = old_map.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(id) = old_map
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
                 new_map.insert("id".to_string(), Value::String(id.to_string()));
             }
             continue;
@@ -1106,14 +1164,18 @@ pub fn switch_runtime_type(item: &Value, new_type: InteractionType) -> Value {
             },
             FieldKind::StringList => match val {
                 Value::Array(arr) if arr.iter().all(Value::is_string) => Some(Value::Array(arr)),
-                Value::String(s) if !s.trim().is_empty() => Some(Value::Array(vec![Value::String(s)])),
+                Value::String(s) if !s.trim().is_empty() => {
+                    Some(Value::Array(vec![Value::String(s)]))
+                }
                 _ => None,
             },
             FieldKind::IntList => match val {
                 Value::Array(arr) if arr.iter().all(|v| v.as_i64().is_some()) => {
                     Some(Value::Array(arr))
                 }
-                Value::Number(n) if n.as_i64().is_some() => Some(Value::Array(vec![Value::Number(n)])),
+                Value::Number(n) if n.as_i64().is_some() => {
+                    Some(Value::Array(vec![Value::Number(n)]))
+                }
                 _ => None,
             },
             FieldKind::Int => match val {

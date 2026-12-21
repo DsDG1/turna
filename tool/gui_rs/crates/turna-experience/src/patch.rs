@@ -1,6 +1,6 @@
 //! Reversible Patch Protocol, Transaction Snapshots & Node-Level ConflictGuard.
 //!
-//! Mirrors `retired-python-gui/src/backend/experience/{patch.py, transaction.py, conflict_guard.py}`.
+//! Mirrors the retired Python editor.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -330,7 +330,11 @@ impl CoursePatch {
                 } else if patches.len() == 1 {
                     format!("{label}: {}", patches[0].summary())
                 } else {
-                    format!("{label}（{} 项）: {} …", patches.len(), patches[0].summary())
+                    format!(
+                        "{label}（{} 项）: {} …",
+                        patches.len(),
+                        patches[0].summary()
+                    )
                 }
             }
         }
@@ -618,9 +622,7 @@ fn apply_field(
                 "level" => v.level = value_to_opt_string(val)?,
                 "tags" => v.tags = value_to_string_vec(val)?,
                 "pos" => {
-                    if val.is_null()
-                        || val.as_str().is_some_and(|s| s.trim().is_empty())
-                    {
+                    if val.is_null() || val.as_str().is_some_and(|s| s.trim().is_empty()) {
                         v.extra.remove("pos");
                     } else {
                         v.extra.insert("pos".to_string(), val.clone());
@@ -971,11 +973,7 @@ impl ConflictGuard {
     }
 
     pub fn release(&mut self, node_id: &str, owner: &str) {
-        if self
-            .locks
-            .get(node_id)
-            .is_some_and(|(o, _)| o == owner)
-        {
+        if self.locks.get(node_id).is_some_and(|(o, _)| o == owner) {
             self.locks.remove(node_id);
         }
     }

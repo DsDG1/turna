@@ -1,12 +1,10 @@
 //! Proactive suggestion engine (all P0–P3 collectors dispatching real Experience OS skills).
 //!
-//! Mirrors `retired-python-gui/src/backend/experience/proactive.py` & `suggestions/p0..p3`.
+//! Mirrors the retired Python editor & `suggestions/p0..p3`.
 
 use std::collections::HashSet;
 
-use turna_course_core::{
-    audit_course, CourseStore, HealthFinding, HealthSeverity, ProblemLevel,
-};
+use turna_course_core::{audit_course, CourseStore, HealthFinding, HealthSeverity, ProblemLevel};
 
 use crate::context_bus::{BundleAnalysisCache, ContextBus, FocusSnapshot, SuggestionCacheKey};
 use crate::policy::PolicyEngine;
@@ -64,7 +62,9 @@ pub enum SuggestionAction {
     /// P2 (surface-aware): Batch-polish multi-selected resources (`resource.batch_polish`).
     BatchPolishResources,
     /// P2: AI-fill listening audio/transcript gaps in a section (`listening.fill_gaps`).
-    FillListeningGaps { section_id: String },
+    FillListeningGaps {
+        section_id: String,
+    },
     /// P3: AI-generate a graded reading passage + comprehension items (`reading.passages_gen`).
     GenerateReadingPassage {
         section_id: String,
@@ -72,7 +72,10 @@ pub enum SuggestionAction {
         lesson_id: String,
     },
     /// P3: AI-weave spiral vocabulary reinforcement items in a unit (`unit.spiral_vocab`).
-    SpiralVocabUnit { section_id: String, unit_id: String },
+    SpiralVocabUnit {
+        section_id: String,
+        unit_id: String,
+    },
     /// P3: Rebalance a lesson whose interaction types are monotonic (`lesson.balance`).
     BalanceLesson {
         section_id: String,
@@ -80,7 +83,10 @@ pub enum SuggestionAction {
         lesson_id: String,
     },
     /// P3: Contextual AI edit for the currently focused tree node (`section.edit` / `unit.edit` / `lesson.edit`).
-    EditFocusedNode { kind: String, node_id: String },
+    EditFocusedNode {
+        kind: String,
+        node_id: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -446,7 +452,10 @@ fn collect_suggestions_from_analysis(
         out.push(Suggestion {
             id: "p2-attachments".to_string(),
             priority: Priority::P2,
-            title: format!("工坊已有 {} 个附件可用于生成或参考", ctx.workshop_attachments),
+            title: format!(
+                "工坊已有 {} 个附件可用于生成或参考",
+                ctx.workshop_attachments
+            ),
             why: "在 AI 课程工坊中可直接基于已导入附件执行有依据生成（grounded_fill）。"
                 .to_string(),
             preview_summary: "打开 AI 课程工坊查看附件并生成课程内容".to_string(),
@@ -456,10 +465,7 @@ fn collect_suggestions_from_analysis(
             lesson_id: String::new(),
         });
     }
-    if ctx.workshop_image_attachments > 0
-        && allow_ocr_skill
-        && !is_deferred("p2-workshop-ocr")
-    {
+    if ctx.workshop_image_attachments > 0 && allow_ocr_skill && !is_deferred("p2-workshop-ocr") {
         out.push(Suggestion {
             id: "p2-workshop-ocr".to_string(),
             priority: Priority::P2,
@@ -527,9 +533,7 @@ fn collect_suggestions_from_analysis(
     // 10. P2 `p2-multi-resource` (surface-aware): dispatch `BatchPolishResources` when on Resources surface
     let on_resources_surface =
         focus.surface.is_empty() || focus.surface.eq_ignore_ascii_case("resources");
-    if ctx.selected_resource_count >= 2
-        && on_resources_surface
-        && !is_deferred("p2-multi-resource")
+    if ctx.selected_resource_count >= 2 && on_resources_surface && !is_deferred("p2-multi-resource")
     {
         out.push(Suggestion {
             id: "p2-multi-resource".to_string(),
@@ -581,8 +585,9 @@ fn collect_suggestions_from_analysis(
                 ),
                 why: "连续使用单一互动题型会降低学习节奏变化，建议通过 `lesson.balance` 均衡题型。"
                     .to_string(),
-                preview_summary: "调用 AI 调整当前课时的互动题型配比（支持 PreviewHost 确认与撤销）。"
-                    .to_string(),
+                preview_summary:
+                    "调用 AI 调整当前课时的互动题型配比（支持 PreviewHost 确认与撤销）。"
+                        .to_string(),
                 action: SuggestionAction::BalanceLesson {
                     section_id: sid.clone(),
                     unit_id: uid.clone(),
@@ -600,7 +605,10 @@ fn collect_suggestions_from_analysis(
         out.push(Suggestion {
             id: "p3-pos-alignment".to_string(),
             priority: Priority::P3,
-            title: format!("{} 条词汇缺失、非法或含标签冲突词性", analysis.pos_issue_count),
+            title: format!(
+                "{} 条词汇缺失、非法或含标签冲突词性",
+                analysis.pos_issue_count
+            ),
             why: "补齐并统一规范 POS 词性可提升练习题干扰项与语法关联质量。".to_string(),
             preview_summary: "运行 `/pos` 查看词性对齐建议或批量 AI 对齐".to_string(),
             action: SuggestionAction::OpenPosReview,

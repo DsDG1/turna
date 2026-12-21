@@ -69,7 +69,8 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([480.0, 360.0])
         .with_maximized(saved_settings.window_maximized);
     if let (Some(x), Some(y)) = (saved_settings.window_pos_x, saved_settings.window_pos_y) {
-        if x.is_finite() && y.is_finite() && x > -2000.0 && y > -2000.0 && x < 6000.0 && y < 4000.0 {
+        if x.is_finite() && y.is_finite() && x > -2000.0 && y > -2000.0 && x < 6000.0 && y < 4000.0
+        {
             vp = vp.with_position([x, y]);
         }
     }

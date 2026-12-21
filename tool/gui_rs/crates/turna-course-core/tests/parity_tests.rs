@@ -25,10 +25,9 @@ fn all_templates_default_content_and_switch_preserves_linked_grammar() {
             content: tpl.default_content(),
             ..Lesson::default()
         };
-        lesson.content.insert(
-            "linkedGrammarPointIds".to_string(),
-            json!(["gp-1"]),
-        );
+        lesson
+            .content
+            .insert("linkedGrammarPointIds".to_string(), json!(["gp-1"]));
         switch_template(&mut lesson, TemplateType::Practice);
         assert_eq!(lesson.template.as_deref(), Some("practice"));
         assert_eq!(
@@ -105,7 +104,11 @@ fn turkish_folding_and_answer_matching_handle_dotted_and_dotless_i() {
     assert_eq!(fold_turkish("İSTANBUL"), "istanbul");
     assert_eq!(fold_turkish("IĞDIR"), fold_turkish("ığdır"));
     assert_eq!(fold_turkish("IĞDIR"), "iğdir");
-    assert!(matches_course_answer("İstanbul!", "istanbul", &[] as &[&str]));
+    assert!(matches_course_answer(
+        "İstanbul!",
+        "istanbul",
+        &[] as &[&str]
+    ));
     assert!(matches_course_answer("selam", "merhaba", &["Selam!"]));
     assert!(!matches_course_answer("", "merhaba", &[] as &[&str]));
 }
@@ -152,7 +155,10 @@ fn media_service_rejects_all_unsafe_schemes_and_traversal() {
         "javascript:alert(1)",
         "C:\\Windows\\win.ini",
     ] {
-        assert!(reject_unsafe_media_value(bad).is_err(), "should reject {bad}");
+        assert!(
+            reject_unsafe_media_value(bad).is_err(),
+            "should reject {bad}"
+        );
     }
     assert!(is_internal_media_uri("anki://note/1"));
     assert!(is_internal_media_uri("turnapack://media/a.mp3"));
@@ -211,7 +217,8 @@ fn apply_lessons_into_unit_supports_skip_and_overwrite() {
         ..Section::default()
     };
 
-    let (added, overwritten) = apply_lessons_into_unit(&mut store, &sid, &uid, draft_sec.clone(), false);
+    let (added, overwritten) =
+        apply_lessons_into_unit(&mut store, &sid, &uid, draft_sec.clone(), false);
     assert_eq!((added, overwritten), (1, 0));
 
     let (added2, overwritten2) = apply_lessons_into_unit(&mut store, &sid, &uid, draft_sec, true);
@@ -251,7 +258,11 @@ fn merge_section_resources_extracts_and_deduplicates_embedded_resources() {
     assert_eq!((v, e, g), (1, 1, 1));
     assert!(!sec.extra.contains_key("words"));
     assert!(store.bundle.vocab.iter().any(|x| x.id == "w-new-emb"));
-    assert!(store.bundle.expressions.iter().any(|x| x.id == "exp-new-emb"));
+    assert!(store
+        .bundle
+        .expressions
+        .iter()
+        .any(|x| x.id == "exp-new-emb"));
     assert!(store
         .bundle
         .grammar_points
@@ -280,8 +291,14 @@ fn strip_html_decodes_entities_and_tags() {
 
 #[test]
 fn parse_csv_tags_handles_commas_and_pipes() {
-    assert_eq!(parse_csv_tags("A1, greeting,  core "), vec!["A1", "greeting", "core"]);
-    assert_eq!(parse_csv_tags("A1 | greeting | core"), vec!["A1", "greeting", "core"]);
+    assert_eq!(
+        parse_csv_tags("A1, greeting,  core "),
+        vec!["A1", "greeting", "core"]
+    );
+    assert_eq!(
+        parse_csv_tags("A1 | greeting | core"),
+        vec!["A1", "greeting", "core"]
+    );
 }
 
 #[test]
@@ -341,8 +358,9 @@ fn duplicate_and_term_conflict_detection() {
 
 #[test]
 fn unique_suffixed_id_avoids_collisions() {
-    let existing: std::collections::HashSet<String> =
-        ["sec-1".to_string(), "sec-1-2".to_string()].into_iter().collect();
+    let existing: std::collections::HashSet<String> = ["sec-1".to_string(), "sec-1-2".to_string()]
+        .into_iter()
+        .collect();
     let next = unique_suffixed_id("sec-1", &existing, "sec");
     assert_eq!(next, "sec-1-3");
 }
@@ -392,7 +410,10 @@ fn media_service_rejects_data_uri_and_vbscript() {
 
 #[test]
 fn normalize_course_answer_ignores_punctuation_and_extra_spaces() {
-    assert_eq!(normalize_course_answer("  Merhaba,   dünya!  "), "merhaba dünya");
+    assert_eq!(
+        normalize_course_answer("  Merhaba,   dünya!  "),
+        "merhaba dünya"
+    );
     assert_eq!(normalize_course_answer("Nasılsın?"), "nasilsin");
 }
 
@@ -531,13 +552,21 @@ fn wave_b1_validator_rejects_external_audio_url_empty_intro_and_null_goal() {
     // 1. Empty introducedInLessonId & explicit null learningGoal & padded CEFR level must fail validate
     if let Some(v) = store.bundle.vocab.first_mut() {
         v.level = Some(" A1 ".to_string());
-        v.extra.insert("learningGoal".to_string(), serde_json::Value::Null);
-        v.extra.insert("introducedInLessonId".to_string(), json!(""));
+        v.extra
+            .insert("learningGoal".to_string(), serde_json::Value::Null);
+        v.extra
+            .insert("introducedInLessonId".to_string(), json!(""));
     }
     let val = NativeCourseValidator.validate_bundle(&store.bundle);
     assert!(!val.ok);
-    assert!(val.problems.iter().any(|p| p.message.contains("unknown level")));
-    assert!(val.problems.iter().any(|p| p.message.contains("learningGoal")));
+    assert!(val
+        .problems
+        .iter()
+        .any(|p| p.message.contains("unknown level")));
+    assert!(val
+        .problems
+        .iter()
+        .any(|p| p.message.contains("learningGoal")));
     assert!(val
         .problems
         .iter()
@@ -560,7 +589,8 @@ fn wave_b1_validator_rejects_external_audio_url_empty_intro_and_null_goal() {
     let lint = NativeCourseValidator.lint_bundle(&store2.bundle);
     assert!(
         lint.iter()
-            .any(|p| p.level == ProblemLevel::Error && p.message.contains("https://evil.example/a.mp3")),
+            .any(|p| p.level == ProblemLevel::Error
+                && p.message.contains("https://evil.example/a.mp3")),
         "expected external URL audio error, got: {:?}",
         lint
     );
@@ -576,10 +606,13 @@ fn wave_b1_validator_rejects_external_audio_url_empty_intro_and_null_goal() {
 #[test]
 fn wave_b1_presets_pass_pedagogy_and_schema_helpers_work() {
     for pid in ["intro-3step", "practice-mix"] {
-        let lesson = build_preset_lesson_with_vocab(pid, None, Some(("w-1", "Merhaba", "你好"))).unwrap();
+        let lesson =
+            build_preset_lesson_with_vocab(pid, None, Some(("w-1", "Merhaba", "你好"))).unwrap();
         let findings = evaluate_lesson_pedagogy(&lesson, "A1", &[]);
         assert!(
-            !findings.iter().any(|f| f.code == "sublesson_length" || f.code == "same_answer_index"),
+            !findings
+                .iter()
+                .any(|f| f.code == "sublesson_length" || f.code == "same_answer_index"),
             "preset {pid} failed pedagogy: {:?}",
             findings
         );
@@ -588,8 +621,12 @@ fn wave_b1_presets_pass_pedagogy_and_schema_helpers_work() {
     // switch_template strips reviewPolicy when switching away from review, while keeping unknown keys
     let mut rev = build_preset_lesson("mastery-mix", None).unwrap();
     rev.template = Some("review".to_string());
-    rev.content.insert("reviewPolicy".to_string(), json!({"minItems": 2, "maxItems": 4}));
-    rev.content.insert("customNote".to_string(), json!("keep-me"));
+    rev.content.insert(
+        "reviewPolicy".to_string(),
+        json!({"minItems": 2, "maxItems": 4}),
+    );
+    rev.content
+        .insert("customNote".to_string(), json!("keep-me"));
     switch_template(&mut rev, TemplateType::Mastery);
     assert!(rev.content.get("reviewPolicy").is_none());
     assert_eq!(rev.content.get("customNote"), Some(&json!("keep-me")));
@@ -619,7 +656,8 @@ fn wave_b1_presets_pass_pedagogy_and_schema_helpers_work() {
     let sec_id = store.bundle.sections[0].id.clone();
     let mut inc = store.bundle.sections[0].clone();
     inc.id = "sec-inc".to_string();
-    inc.units = vec![store.bundle.sections[0].units[0].clone_with_fresh_ids(Some("导入单元".to_string()))];
+    inc.units =
+        vec![store.bundle.sections[0].units[0].clone_with_fresh_ids(Some("导入单元".to_string()))];
     let (added_u, _) = apply_units_into_section(&mut store, &sec_id, inc, false);
     assert_eq!(added_u, 1);
     assert!(store.bundle.sections[0].units.len() >= 2);
@@ -638,7 +676,12 @@ fn roundtrip_preserves_shell_metadata_and_in_memory_validation() {
     store.load(tmp.path()).unwrap();
     let s0 = store.bundle.sections[0].id.clone();
     let s1 = store.add_section("Second Section", Some("A2".to_string()));
-    let s1_idx = store.bundle.sections.iter().position(|s| s.id == s1).unwrap();
+    let s1_idx = store
+        .bundle
+        .sections
+        .iter()
+        .position(|s| s.id == s1)
+        .unwrap();
     store.bundle.sections[s1_idx].prerequisite_section_ids = Some(vec![s0.clone()]);
     assert!(store.save_with_validator(&NativeCourseValidator).ok);
 
@@ -654,7 +697,12 @@ fn roundtrip_preserves_shell_metadata_and_in_memory_validation() {
 
     let mut reloaded = CourseStore::new();
     reloaded.load(tmp.path()).unwrap();
-    let r_idx = reloaded.bundle.sections.iter().position(|s| s.id == s1).unwrap();
+    let r_idx = reloaded
+        .bundle
+        .sections
+        .iter()
+        .position(|s| s.id == s1)
+        .unwrap();
     assert_eq!(reloaded.bundle.sections[r_idx].level.as_deref(), Some("A2"));
     assert_eq!(
         reloaded.bundle.sections[r_idx].prerequisite_section_ids,
@@ -682,7 +730,10 @@ fn roundtrip_preserves_shell_metadata_and_in_memory_validation() {
         .prerequisite_lesson_ids
         .push("l-dep".to_string());
     let cloned_uid = reloaded
-        .clone_unit(&reloaded.bundle.sections[0].id.clone(), &reloaded.bundle.sections[0].units[0].id.clone())
+        .clone_unit(
+            &reloaded.bundle.sections[0].id.clone(),
+            &reloaded.bundle.sections[0].units[0].id.clone(),
+        )
         .unwrap();
     let cloned_u = reloaded.bundle.sections[0]
         .units
@@ -714,11 +765,21 @@ fn merge_validation_bulk_plan_skip_existing_and_undo_frames() {
     let mut c1 = store.bundle.sections[0].clone();
     c1.id = existing_sid.clone();
     let c2 = c1.clone();
-    let plan = plan_bulk_import(&store.bundle, &[c1.clone(), c2], ImportStrategy::AppendAsNew);
+    let plan = plan_bulk_import(
+        &store.bundle,
+        &[c1.clone(), c2],
+        ImportStrategy::AppendAsNew,
+    );
     assert_eq!(plan.items.len(), 2);
     assert_eq!(plan.total_errors(), 0);
-    assert_eq!(plan.items[0].preview.target_section_id, format!("{existing_sid}-2"));
-    assert_eq!(plan.items[1].preview.target_section_id, format!("{existing_sid}-3"));
+    assert_eq!(
+        plan.items[0].preview.target_section_id,
+        format!("{existing_sid}-2")
+    );
+    assert_eq!(
+        plan.items[1].preview.target_section_id,
+        format!("{existing_sid}-3")
+    );
 
     // SkipExisting performs 0 mutations and pushes 0 undo frames.
     store.max_undo = 3;
@@ -729,10 +790,17 @@ fn merge_validation_bulk_plan_skip_existing_and_undo_frames() {
     let skip_arg = store.bundle.sections[0].clone();
     let (_, sum) = apply_section_merge(&mut store, skip_arg, ImportStrategy::SkipExisting);
     assert_eq!(store.bundle, before_skip);
-    assert_eq!(sum.lessons_skipped, store.bundle.sections[0].units[0].lessons.len());
+    assert_eq!(
+        sum.lessons_skipped,
+        store.bundle.sections[0].units[0].lessons.len()
+    );
 
     // apply_bulk_import records 1 undo without calling store.undo() or corrupting earlier state.
-    let imported = apply_bulk_import(&mut store, vec![inc.clone(), inc.clone()], ImportStrategy::AppendAsNew);
+    let imported = apply_bulk_import(
+        &mut store,
+        vec![inc.clone(), inc.clone()],
+        ImportStrategy::AppendAsNew,
+    );
     assert_eq!(imported.len(), 2);
     assert!(store.undo());
     assert_eq!(store.bundle, before_skip);
@@ -822,8 +890,12 @@ fn health_guide_hygiene_spiral_boundary_and_listening_gaps() {
     });
     let findings = audit_course(&bundle, 100);
     // `w-long` ("kahve") reinforced in u2 -> no spiral gap for u2; `w-short` ("ev") NOT matched inside `evet`!
-    assert!(findings.iter().any(|f| f.kind == "spiral_gap" && f.detail.contains("ev")));
-    assert!(!findings.iter().any(|f| f.kind == "spiral_gap" && f.detail.contains("kahve")));
+    assert!(findings
+        .iter()
+        .any(|f| f.kind == "spiral_gap" && f.detail.contains("ev")));
+    assert!(!findings
+        .iter()
+        .any(|f| f.kind == "spiral_gap" && f.detail.contains("kahve")));
     let tgap = findings
         .iter()
         .find(|f| f.kind == "listening_transcript_gap")
@@ -860,7 +932,10 @@ fn csv_validation_empty_clearing_anki_media_and_dynamic_builders() {
     assert_eq!(merged[0].level, None);
     assert!(merged[0].tags.is_empty());
     assert!(!merged[0].extra.contains_key("pos"));
-    assert_eq!(merged[0].extra.get("learningGoal"), Some(&json!("keep-goal")));
+    assert_eq!(
+        merged[0].extra.get("learningGoal"),
+        Some(&json!("keep-goal"))
+    );
 
     // Invalid CEFR level rejected on CSV import.
     let bad_csv = tmp.path().join("bad.csv");
@@ -961,13 +1036,17 @@ fn csv_validation_empty_clearing_anki_media_and_dynamic_builders() {
         ..Default::default()
     });
     let val = NativeCourseValidator.validate_bundle(&bundle);
-    assert!(val.ok, "dynamic lessons failed validator: {:?}", val.problems);
+    assert!(
+        val.ok,
+        "dynamic lessons failed validator: {:?}",
+        val.problems
+    );
 }
 
 #[test]
 fn full_hierarchy_extra_fields_roundtrip_losslessly() {
-    use std::collections::BTreeMap;
     use serde_json::Value;
+    use std::collections::BTreeMap;
 
     // Deterministic xorshift64 PRNG (zero extra dev-dependencies).
     struct Rng(u64);
@@ -1028,7 +1107,7 @@ fn full_hierarchy_extra_fields_roundtrip_losslessly() {
     }
 
     let mut rng = Rng(0x7052_4E41_2026_1213);
-    for round in 0..24usize {
+    for round in 0..200usize {
         let tmp = tempfile::tempdir().expect("tempdir");
         let _ = init_new_course(tmp.path(), &NewCourseConfig::default()).expect("init");
         let mut store = CourseStore::new();
@@ -1067,10 +1146,9 @@ fn full_hierarchy_extra_fields_roundtrip_losslessly() {
                 unit.extra.extend(rng.gen_extra_map("unit", 2));
                 for lesson in &mut unit.lessons {
                     lesson.extra.extend(rng.gen_extra_map("lesson", 3));
-                    lesson.content.insert(
-                        format!("x_content_{round}"),
-                        rng.gen_value(0),
-                    );
+                    lesson
+                        .content
+                        .insert(format!("x_content_{round}"), rng.gen_value(0));
                 }
             }
         }
@@ -1083,17 +1161,25 @@ fn full_hierarchy_extra_fields_roundtrip_losslessly() {
         for g in &mut store.bundle.grammar_points {
             g.extra.extend(rng.gen_extra_map("grammar", 2));
         }
-        store.bundle.vocab_extra.extend(rng.gen_extra_map("vocab_file", 2));
-        store.bundle.expressions_extra.extend(rng.gen_extra_map("expr_file", 2));
-        store.bundle.grammar_extra.extend(rng.gen_extra_map("grammar_file", 2));
+        store
+            .bundle
+            .vocab_extra
+            .extend(rng.gen_extra_map("vocab_file", 2));
+        store
+            .bundle
+            .expressions_extra
+            .extend(rng.gen_extra_map("expr_file", 2));
+        store
+            .bundle
+            .grammar_extra
+            .extend(rng.gen_extra_map("grammar_file", 2));
         store.mark_content_mutated();
 
         let save1 = store.save_with_validator(&NativeCourseValidator);
         assert!(
             save1.ok,
             "round {round} save1 failed: {} ({:?})",
-            save1.message,
-            save1.errors
+            save1.message, save1.errors
         );
         let expected_after_save1 = store.bundle.clone();
 
@@ -1110,7 +1196,11 @@ fn full_hierarchy_extra_fields_roundtrip_losslessly() {
         let lid = reloaded1.bundle.sections[0].units[0].lessons[0].id.clone();
         reloaded1.rename_lesson(&sid, &uid, &lid, format!("Roundtrip Renamed {round}"));
         let save2 = reloaded1.save_with_validator(&NativeCourseValidator);
-        assert!(save2.ok, "round {round} incremental save2 failed: {}", save2.message);
+        assert!(
+            save2.ok,
+            "round {round} incremental save2 failed: {}",
+            save2.message
+        );
         let expected_after_save2 = reloaded1.bundle.clone();
 
         let mut reloaded2 = CourseStore::new();

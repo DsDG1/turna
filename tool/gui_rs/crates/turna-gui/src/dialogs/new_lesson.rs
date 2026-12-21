@@ -1,6 +1,6 @@
 //! New Lesson Dialog & 3-Step Functional Lesson Wizard.
 //!
-//! Mirrors `retired-python-gui/src/dialogs/new_lesson_dialog.py` & `functional_lesson_wizard.py`.
+//! Mirrors the retired Python editor & `functional_lesson_wizard.py`.
 
 use egui::{ComboBox, RichText, ScrollArea, TextEdit};
 use serde_json::json;
@@ -195,10 +195,7 @@ impl NewLessonDialogState {
                 let mut phases = Vec::new();
                 for i in 0..self.listening_phase_count.max(1) {
                     let ptype = canonical_types[i.min(canonical_types.len() - 1)];
-                    let pname = phase_names
-                        .get(i)
-                        .copied()
-                        .unwrap_or("听力阶段");
+                    let pname = phase_names.get(i).copied().unwrap_or("听力阶段");
                     if ptype == "summary" {
                         // Canonical schema forbids `items` on `summary` phases (`listening_phase_has_items`).
                         phases.push(json!({
@@ -384,6 +381,397 @@ impl NewLessonDialogState {
     }
 }
 
+fn new_lesson_quick_pane(
+    ui: &mut egui::Ui,
+    state: &mut NewLessonDialogState,
+    store: &mut CourseStore,
+    outcome: &mut NewLessonOutcome,
+    close_clicked: &mut bool,
+) {
+    let nw = crate::ui_kit::clamped_field_width(ui, 320.0, 120.0);
+    egui::Grid::new("quick_new_lesson_grid")
+        .num_columns(2)
+        .spacing([12.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("课时名称:");
+            ui.add(TextEdit::singleline(&mut state.name).desired_width(nw));
+            ui.end_row();
+
+            ui.label("课型模板:");
+            ComboBox::from_id_salt("quick_new_tpl")
+                .selected_text(format!(
+                    "{} ({})",
+                    state.template.label(),
+                    state.template.as_str()
+                ))
+                .show_ui(ui, |ui| {
+                    for tpl in TemplateType::ALL {
+                        if ui
+                            .selectable_value(
+                                &mut state.template,
+                                *tpl,
+                                format!("{} ({})", tpl.label(), tpl.as_str()),
+                            )
+                            .clicked()
+                            && state.name.starts_with('新')
+                        {
+                            state.name = format!("新{}", tpl.label());
+                        }
+                    }
+                });
+            ui.end_row();
+
+            ui.label("预设骨架:");
+            let preset_label = LESSON_PRESETS
+                .iter()
+                .find(|p| p.id == state.preset_id)
+                .map(|p| p.label)
+                .unwrap_or("（空白默认骨架）");
+            ComboBox::from_id_salt("quick_new_preset")
+                .selected_text(preset_label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut state.preset_id, String::new(), "（空白默认骨架）");
+                    let cur_tpl = state.template;
+                    for p in LESSON_PRESETS.iter().filter(|p| p.template == cur_tpl) {
+                        ui.selectable_value(
+                            &mut state.preset_id,
+                            p.id.to_string(),
+                            format!("★ {} — {}", p.label, p.description),
+                        );
+                    }
+                    for p in LESSON_PRESETS.iter().filter(|p| p.template != cur_tpl) {
+                        if ui
+                            .selectable_value(
+                                &mut state.preset_id,
+                                p.id.to_string(),
+                                format!("[{}] {} — {}", p.template.label(), p.label, p.description),
+                            )
+                            .clicked()
+                        {
+                            state.template = p.template;
+                        }
+                    }
+                });
+            ui.end_row();
+        });
+
+    ui.add_space(6.0);
+    ui.checkbox(
+        &mut state.generate_with_ai,
+        "✨ 创建后立即打开 AI 节点编辑生成内容",
+    );
+
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        if ui.button("✅ 创建课时").clicked() {
+            let name = if state.name.trim().is_empty() {
+                format!("新{}", state.template.label())
+            } else {
+                state.name.trim().to_string()
+            };
+            let created = if !state.preset_id.is_empty() {
+                store.add_lesson_from_preset(
+                    &state.section_id,
+                    &state.unit_id,
+                    &state.preset_id,
+                    Some(&name),
+                )
+            } else {
+                store.add_lesson(&state.section_id, &state.unit_id, name, state.template)
+            };
+            if let Some(lid) = created {
+                *outcome = NewLessonOutcome::Created {
+                    section_id: state.section_id.clone(),
+                    unit_id: state.unit_id.clone(),
+                    lesson_id: lid,
+                    trigger_ai: state.generate_with_ai,
+                };
+            }
+        }
+        if ui.button("取消").clicked() {
+            *close_clicked = true;
+        }
+    });
+}
+
+fn new_lesson_wizard_step_preset(ui: &mut egui::Ui, state: &mut NewLessonDialogState) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("课时名称:");
+        let nw = crate::ui_kit::clamped_field_width(ui, 300.0, 90.0);
+        ui.add(TextEdit::singleline(&mut state.name).desired_width(nw));
+    });
+    ui.add_space(6.0);
+    ui.label(RichText::new("选择课型:").strong());
+    ui.horizontal_wrapped(|ui| {
+        for tpl in TemplateType::ALL {
+            if ui
+                .selectable_label(state.template == *tpl, tpl.label())
+                .clicked()
+            {
+                state.template = *tpl;
+                if state.name.starts_with('新') {
+                    state.name = format!("新{}", tpl.label());
+                }
+            }
+        }
+    });
+    ui.add_space(8.0);
+    ui.label(RichText::new("可选：套用标准预设").strong());
+    ComboBox::from_id_salt("wizard_preset_combo")
+        .selected_text(
+            LESSON_PRESETS
+                .iter()
+                .find(|p| p.id == state.preset_id)
+                .map(|p| p.label)
+                .unwrap_or("（按第 2 步自定义结构）"),
+        )
+        .show_ui(ui, |ui| {
+            ui.selectable_value(
+                &mut state.preset_id,
+                String::new(),
+                "（按第 2 步自定义结构）",
+            );
+            let cur_tpl = state.template;
+            for p in LESSON_PRESETS.iter().filter(|p| p.template == cur_tpl) {
+                ui.selectable_value(
+                    &mut state.preset_id,
+                    p.id.to_string(),
+                    format!("★ {} — {}", p.label, p.description),
+                );
+            }
+            for p in LESSON_PRESETS.iter().filter(|p| p.template != cur_tpl) {
+                if ui
+                    .selectable_value(
+                        &mut state.preset_id,
+                        p.id.to_string(),
+                        format!("[{}] {} — {}", p.template.label(), p.label, p.description),
+                    )
+                    .clicked()
+                {
+                    state.template = p.template;
+                }
+            }
+        });
+}
+
+fn new_lesson_wizard_step_preview(
+    ui: &mut egui::Ui,
+    state: &mut NewLessonDialogState,
+    store: &CourseStore,
+) {
+    let eff_tpl = state.effective_template();
+    let cache_hit = state
+        .cached_preview
+        .as_ref()
+        .is_some_and(|c| c.key.matches(state, store));
+    if !cache_hit {
+        let key = WizardPreviewKey::from_state(state, store);
+        let value = state.build_wizard_content(store);
+        state.cached_preview = Some(CachedWizardPreview {
+            key,
+            value,
+            pretty_json: None,
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!(
+                "蓝图结构预览：{}（{}）",
+                state.name,
+                eff_tpl.label()
+            ))
+            .strong(),
+        );
+        ui.checkbox(&mut state.show_raw_preview_json, "查看原始 JSON");
+    });
+    if state.show_raw_preview_json {
+        if let Some(cache) = state.cached_preview.as_mut() {
+            if cache.pretty_json.is_none() {
+                cache.pretty_json =
+                    Some(serde_json::to_string_pretty(&cache.value).unwrap_or_default());
+            }
+        }
+    }
+    ScrollArea::vertical()
+        .id_salt("wizard_preview_scroll")
+        .max_height(220.0)
+        .show(ui, |ui| {
+            if let Some(cache) = state.cached_preview.as_ref() {
+                if state.show_raw_preview_json {
+                    ui.monospace(cache.pretty_json.as_deref().unwrap_or_default());
+                } else {
+                    render_wizard_blueprint_summary(ui, eff_tpl, &cache.value);
+                }
+            }
+        });
+}
+
+fn new_lesson_wizard_step_structure(ui: &mut egui::Ui, state: &mut NewLessonDialogState) {
+    egui::Grid::new("wizard_step2_grid")
+        .num_columns(2)
+        .spacing([12.0, 8.0])
+        .show(ui, |ui| {
+            match state.template {
+                TemplateType::Listening => {
+                    ui.label("听力阶段数:");
+                    ui.add(egui::DragValue::new(&mut state.listening_phase_count).range(1..=6));
+                    ui.end_row();
+                    ui.label("每阶段题数:");
+                    ui.add(egui::DragValue::new(&mut state.items_per_stage).range(1..=10));
+                    ui.end_row();
+                }
+                TemplateType::Reading => {
+                    ui.label("阅读段落数:");
+                    ui.add(egui::DragValue::new(&mut state.reading_paragraph_count).range(1..=8));
+                    ui.end_row();
+                    ui.label("阅读难度 (1-5):");
+                    ui.add(egui::DragValue::new(&mut state.reading_difficulty).range(1..=5));
+                    ui.end_row();
+                    ui.label("理解题数:");
+                    ui.add(egui::DragValue::new(&mut state.items_per_stage).range(1..=10));
+                    ui.end_row();
+                }
+                TemplateType::Mastery => {
+                    ui.label("测评题数:");
+                    ui.add(egui::DragValue::new(&mut state.items_per_stage).range(3..=20));
+                    ui.end_row();
+                    ui.label("题型配比:");
+                    ui.horizontal_wrapped(|ui| {
+                        for it in [
+                            InteractionType::MultipleChoice,
+                            InteractionType::FillBlank,
+                            InteractionType::TranslateSentence,
+                            InteractionType::ReorderSentence,
+                            InteractionType::MultiSelect,
+                            InteractionType::ReadAloud,
+                        ] {
+                            let mut checked = state.mastery_mix.contains(&it);
+                            if ui.checkbox(&mut checked, it.label()).changed() {
+                                if checked {
+                                    if !state.mastery_mix.contains(&it) {
+                                        state.mastery_mix.push(it);
+                                    }
+                                } else {
+                                    state.mastery_mix.retain(|x| *x != it);
+                                }
+                            }
+                        }
+                    });
+                    ui.end_row();
+                }
+                TemplateType::Guide => {
+                    ui.label("导览分页数:");
+                    ui.add(egui::DragValue::new(&mut state.guide_page_count).range(1..=10));
+                    ui.end_row();
+                }
+                _ => {
+                    ui.label("阶段数 (stages):");
+                    ui.add(egui::DragValue::new(&mut state.stage_count).range(1..=6));
+                    ui.end_row();
+                    ui.label("每阶段题数:");
+                    ui.add(egui::DragValue::new(&mut state.items_per_stage).range(1..=10));
+                    ui.end_row();
+                }
+            }
+            ui.label("主互动题型:");
+            ComboBox::from_id_salt("wizard_primary_it")
+                .selected_text(state.primary_interaction.label())
+                .show_ui(ui, |ui| {
+                    for it in InteractionType::ALL {
+                        ui.selectable_value(
+                            &mut state.primary_interaction,
+                            *it,
+                            format!("{} ({})", it.label(), it.as_str()),
+                        );
+                    }
+                });
+            ui.end_row();
+        });
+    ui.add_space(6.0);
+    ui.checkbox(&mut state.generate_with_ai, "✨ 创建后使用 AI 自动填充内容");
+}
+
+fn new_lesson_wizard_steps(
+    ui: &mut egui::Ui,
+    state: &mut NewLessonDialogState,
+    store: &CourseStore,
+    domain_editor: egui::Color32,
+) {
+    if let Some(clicked_step) = crate::ui_kit::step_indicator(
+        ui,
+        state.wizard_step,
+        &[
+            ("选课型与预设", ""),
+            ("阶段与题型配比", ""),
+            ("蓝图预览并创建", ""),
+        ],
+        domain_editor,
+    ) {
+        state.wizard_step = clicked_step;
+    }
+    ui.add_space(6.0);
+
+    match state.wizard_step {
+        0 => new_lesson_wizard_step_preset(ui, state),
+        1 => new_lesson_wizard_step_structure(ui, state),
+        _ => new_lesson_wizard_step_preview(ui, state, store),
+    }
+}
+
+fn new_lesson_wizard_nav_bar(
+    ui: &mut egui::Ui,
+    state: &mut NewLessonDialogState,
+    store: &mut CourseStore,
+    outcome: &mut NewLessonOutcome,
+    close_clicked: &mut bool,
+) {
+    ui.horizontal(|ui| {
+        if state.wizard_step > 0 && ui.button("⬅ 上一步").clicked() {
+            state.wizard_step -= 1;
+        }
+        if state.wizard_step < 2 {
+            if ui.button("下一步 ➡").clicked() {
+                state.wizard_step += 1;
+            }
+        } else if ui.button("✅ 完成并创建课时").clicked() {
+            let eff_tpl = state.effective_template();
+            let name = if state.name.trim().is_empty() {
+                format!("新{}", eff_tpl.label())
+            } else {
+                state.name.trim().to_string()
+            };
+            let created = if !state.preset_id.is_empty() {
+                store.add_lesson_from_preset(
+                    &state.section_id,
+                    &state.unit_id,
+                    &state.preset_id,
+                    Some(&name),
+                )
+            } else {
+                let content = state.build_wizard_content(store);
+                store.add_lesson_with_content(
+                    &state.section_id,
+                    &state.unit_id,
+                    name,
+                    eff_tpl,
+                    content,
+                )
+            };
+            if let Some(lid) = created {
+                *outcome = NewLessonOutcome::Created {
+                    section_id: state.section_id.clone(),
+                    unit_id: state.unit_id.clone(),
+                    lesson_id: lid,
+                    trigger_ai: state.generate_with_ai,
+                };
+            }
+        }
+        if ui.button("取消").clicked() {
+            *close_clicked = true;
+        }
+    });
+}
+
 pub fn show_new_lesson_dialog(
     ctx: &egui::Context,
     store: &mut CourseStore,
@@ -405,397 +793,28 @@ pub fn show_new_lesson_dialog(
                 ui,
                 &mut state.mode,
                 &[
-                    (NewLessonMode::Quick, Some(crate::icons::Icon::Plus), "快速新建"),
-                    (NewLessonMode::Wizard, Some(crate::icons::Icon::Sparkles), "功能课三步向导"),
+                    (
+                        NewLessonMode::Quick,
+                        Some(crate::icons::Icon::Plus),
+                        "快速新建",
+                    ),
+                    (
+                        NewLessonMode::Wizard,
+                        Some(crate::icons::Icon::Sparkles),
+                        "功能课三步向导",
+                    ),
                 ],
             );
             ui.add_space(6.0);
 
             match state.mode {
                 NewLessonMode::Quick => {
-                    let nw = crate::ui_kit::clamped_field_width(ui, 320.0, 120.0);
-                    egui::Grid::new("quick_new_lesson_grid")
-                        .num_columns(2)
-                        .spacing([12.0, 8.0])
-                        .show(ui, |ui| {
-                            ui.label("课时名称:");
-                            ui.add(TextEdit::singleline(&mut state.name).desired_width(nw));
-                            ui.end_row();
-
-                            ui.label("课型模板:");
-                            ComboBox::from_id_salt("quick_new_tpl")
-                                .selected_text(format!(
-                                    "{} ({})",
-                                    state.template.label(),
-                                    state.template.as_str()
-                                ))
-                                .show_ui(ui, |ui| {
-                                    for tpl in TemplateType::ALL {
-                                        if ui
-                                            .selectable_value(
-                                                &mut state.template,
-                                                *tpl,
-                                                format!("{} ({})", tpl.label(), tpl.as_str()),
-                                            )
-                                            .clicked()
-                                            && state.name.starts_with('新')
-                                        {
-                                            state.name = format!("新{}", tpl.label());
-                                        }
-                                    }
-                                });
-                            ui.end_row();
-
-                            ui.label("预设骨架:");
-                            let preset_label = LESSON_PRESETS
-                                .iter()
-                                .find(|p| p.id == state.preset_id)
-                                .map(|p| p.label)
-                                .unwrap_or("（空白默认骨架）");
-                            ComboBox::from_id_salt("quick_new_preset")
-                                .selected_text(preset_label)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut state.preset_id,
-                                        String::new(),
-                                        "（空白默认骨架）",
-                                    );
-                                    let cur_tpl = state.template;
-                                    for p in LESSON_PRESETS
-                                        .iter()
-                                        .filter(|p| p.template == cur_tpl)
-                                    {
-                                        ui.selectable_value(
-                                            &mut state.preset_id,
-                                            p.id.to_string(),
-                                            format!("★ {} — {}", p.label, p.description),
-                                        );
-                                    }
-                                    for p in LESSON_PRESETS
-                                        .iter()
-                                        .filter(|p| p.template != cur_tpl)
-                                    {
-                                        if ui
-                                            .selectable_value(
-                                                &mut state.preset_id,
-                                                p.id.to_string(),
-                                                format!("[{}] {} — {}", p.template.label(), p.label, p.description),
-                                            )
-                                            .clicked()
-                                        {
-                                            state.template = p.template;
-                                        }
-                                    }
-                                });
-                            ui.end_row();
-                        });
-
-                    ui.add_space(6.0);
-                    ui.checkbox(
-                        &mut state.generate_with_ai,
-                        "✨ 创建后立即打开 AI 节点编辑生成内容",
-                    );
-
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("✅ 创建课时").clicked() {
-                            let name = if state.name.trim().is_empty() {
-                                format!("新{}", state.template.label())
-                            } else {
-                                state.name.trim().to_string()
-                            };
-                            let created = if !state.preset_id.is_empty() {
-                                store.add_lesson_from_preset(
-                                    &state.section_id,
-                                    &state.unit_id,
-                                    &state.preset_id,
-                                    Some(&name),
-                                )
-                            } else {
-                                store.add_lesson(&state.section_id, &state.unit_id, name, state.template)
-                            };
-                            if let Some(lid) = created {
-                                outcome = NewLessonOutcome::Created {
-                                    section_id: state.section_id.clone(),
-                                    unit_id: state.unit_id.clone(),
-                                    lesson_id: lid,
-                                    trigger_ai: state.generate_with_ai,
-                                };
-                            }
-                        }
-                        if ui.button("取消").clicked() {
-                            close_clicked = true;
-                        }
-                    });
+                    new_lesson_quick_pane(ui, state, store, &mut outcome, &mut close_clicked);
                 }
                 NewLessonMode::Wizard => {
-                    if let Some(clicked_step) = crate::ui_kit::step_indicator(
-                        ui,
-                        state.wizard_step,
-                        &[
-                            ("选课型与预设", ""),
-                            ("阶段与题型配比", ""),
-                            ("蓝图预览并创建", ""),
-                        ],
-                        p_nl.domain_editor,
-                    ) {
-                        state.wizard_step = clicked_step;
-                    }
-                    ui.add_space(6.0);
-
-                    match state.wizard_step {
-                        0 => {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("课时名称:");
-                                let nw = crate::ui_kit::clamped_field_width(ui, 300.0, 90.0);
-                                ui.add(TextEdit::singleline(&mut state.name).desired_width(nw));
-                            });
-                            ui.add_space(6.0);
-                            ui.label(RichText::new("选择课型:").strong());
-                            ui.horizontal_wrapped(|ui| {
-                                for tpl in TemplateType::ALL {
-                                    if ui
-                                        .selectable_label(state.template == *tpl, tpl.label())
-                                        .clicked()
-                                    {
-                                        state.template = *tpl;
-                                        if state.name.starts_with('新') {
-                                            state.name = format!("新{}", tpl.label());
-                                        }
-                                    }
-                                }
-                            });
-                            ui.add_space(8.0);
-                            ui.label(RichText::new("可选：套用标准预设").strong());
-                            ComboBox::from_id_salt("wizard_preset_combo")
-                                .selected_text(
-                                    LESSON_PRESETS
-                                        .iter()
-                                        .find(|p| p.id == state.preset_id)
-                                        .map(|p| p.label)
-                                        .unwrap_or("（按第 2 步自定义结构）"),
-                                )
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut state.preset_id,
-                                        String::new(),
-                                        "（按第 2 步自定义结构）",
-                                    );
-                                    let cur_tpl = state.template;
-                                    for p in LESSON_PRESETS
-                                        .iter()
-                                        .filter(|p| p.template == cur_tpl)
-                                    {
-                                        ui.selectable_value(
-                                            &mut state.preset_id,
-                                            p.id.to_string(),
-                                            format!("★ {} — {}", p.label, p.description),
-                                        );
-                                    }
-                                    for p in LESSON_PRESETS
-                                        .iter()
-                                        .filter(|p| p.template != cur_tpl)
-                                    {
-                                        if ui
-                                            .selectable_value(
-                                                &mut state.preset_id,
-                                                p.id.to_string(),
-                                                format!("[{}] {} — {}", p.template.label(), p.label, p.description),
-                                            )
-                                            .clicked()
-                                        {
-                                            state.template = p.template;
-                                        }
-                                    }
-                                });
-                        }
-                        1 => {
-                            egui::Grid::new("wizard_step2_grid")
-                                .num_columns(2)
-                                .spacing([12.0, 8.0])
-                                .show(ui, |ui| {
-                                    match state.template {
-                                        TemplateType::Listening => {
-                                            ui.label("听力阶段数:");
-                                            ui.add(egui::DragValue::new(&mut state.listening_phase_count).range(1..=6));
-                                            ui.end_row();
-                                            ui.label("每阶段题数:");
-                                            ui.add(egui::DragValue::new(&mut state.items_per_stage).range(1..=10));
-                                            ui.end_row();
-                                        }
-                                        TemplateType::Reading => {
-                                            ui.label("阅读段落数:");
-                                            ui.add(egui::DragValue::new(&mut state.reading_paragraph_count).range(1..=8));
-                                            ui.end_row();
-                                            ui.label("阅读难度 (1-5):");
-                                            ui.add(egui::DragValue::new(&mut state.reading_difficulty).range(1..=5));
-                                            ui.end_row();
-                                            ui.label("理解题数:");
-                                            ui.add(egui::DragValue::new(&mut state.items_per_stage).range(1..=10));
-                                            ui.end_row();
-                                        }
-                                        TemplateType::Mastery => {
-                                            ui.label("测评题数:");
-                                            ui.add(egui::DragValue::new(&mut state.items_per_stage).range(3..=20));
-                                            ui.end_row();
-                                            ui.label("题型配比:");
-                                            ui.horizontal_wrapped(|ui| {
-                                                for it in [
-                                                    InteractionType::MultipleChoice,
-                                                    InteractionType::FillBlank,
-                                                    InteractionType::TranslateSentence,
-                                                    InteractionType::ReorderSentence,
-                                                    InteractionType::MultiSelect,
-                                                    InteractionType::ReadAloud,
-                                                ] {
-                                                    let mut checked = state.mastery_mix.contains(&it);
-                                                    if ui.checkbox(&mut checked, it.label()).changed() {
-                                                        if checked {
-                                                            if !state.mastery_mix.contains(&it) {
-                                                                state.mastery_mix.push(it);
-                                                            }
-                                                        } else {
-                                                            state.mastery_mix.retain(|x| *x != it);
-                                                        }
-                                                    }
-                                                }
-                                            });
-                                            ui.end_row();
-                                        }
-                                        TemplateType::Guide => {
-                                            ui.label("导览分页数:");
-                                            ui.add(egui::DragValue::new(&mut state.guide_page_count).range(1..=10));
-                                            ui.end_row();
-                                        }
-                                        _ => {
-                                            ui.label("阶段数 (stages):");
-                                            ui.add(egui::DragValue::new(&mut state.stage_count).range(1..=6));
-                                            ui.end_row();
-                                            ui.label("每阶段题数:");
-                                            ui.add(egui::DragValue::new(&mut state.items_per_stage).range(1..=10));
-                                            ui.end_row();
-                                        }
-                                    }
-                                    ui.label("主互动题型:");
-                                    ComboBox::from_id_salt("wizard_primary_it")
-                                        .selected_text(state.primary_interaction.label())
-                                        .show_ui(ui, |ui| {
-                                            for it in InteractionType::ALL {
-                                                ui.selectable_value(
-                                                    &mut state.primary_interaction,
-                                                    *it,
-                                                    format!("{} ({})", it.label(), it.as_str()),
-                                                );
-                                            }
-                                        });
-                                    ui.end_row();
-                                });
-                            ui.add_space(6.0);
-                            ui.checkbox(&mut state.generate_with_ai, "✨ 创建后使用 AI 自动填充内容");
-                        }
-                        _ => {
-                            let eff_tpl = state.effective_template();
-                            let cache_hit = state
-                                .cached_preview
-                                .as_ref()
-                                .is_some_and(|c| c.key.matches(state, store));
-                            if !cache_hit {
-                                let key = WizardPreviewKey::from_state(state, store);
-                                let value = state.build_wizard_content(store);
-                                state.cached_preview = Some(CachedWizardPreview {
-                                    key,
-                                    value,
-                                    pretty_json: None,
-                                });
-                            }
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "蓝图结构预览：{}（{}）",
-                                        state.name,
-                                        eff_tpl.label()
-                                    ))
-                                    .strong(),
-                                );
-                                ui.checkbox(&mut state.show_raw_preview_json, "查看原始 JSON");
-                            });
-                            if state.show_raw_preview_json {
-                                if let Some(cache) = state.cached_preview.as_mut() {
-                                    if cache.pretty_json.is_none() {
-                                        cache.pretty_json = Some(
-                                            serde_json::to_string_pretty(&cache.value)
-                                                .unwrap_or_default(),
-                                        );
-                                    }
-                                }
-                            }
-                            ScrollArea::vertical()
-                                .id_salt("wizard_preview_scroll")
-                                .max_height(220.0)
-                                .show(ui, |ui| {
-                                    if let Some(cache) = state.cached_preview.as_ref() {
-                                        if state.show_raw_preview_json {
-                                            ui.monospace(
-                                                cache.pretty_json.as_deref().unwrap_or_default(),
-                                            );
-                                        } else {
-                                            render_wizard_blueprint_summary(
-                                                ui,
-                                                eff_tpl,
-                                                &cache.value,
-                                            );
-                                        }
-                                    }
-                                });
-                        }
-                    }
-
+                    new_lesson_wizard_steps(ui, state, store, p_nl.domain_editor);
                     ui.separator();
-                    ui.horizontal(|ui| {
-                        if state.wizard_step > 0 && ui.button("⬅ 上一步").clicked() {
-                            state.wizard_step -= 1;
-                        }
-                        if state.wizard_step < 2 {
-                            if ui.button("下一步 ➡").clicked() {
-                                state.wizard_step += 1;
-                            }
-                        } else if ui.button("✅ 完成并创建课时").clicked() {
-                            let eff_tpl = state.effective_template();
-                            let name = if state.name.trim().is_empty() {
-                                format!("新{}", eff_tpl.label())
-                            } else {
-                                state.name.trim().to_string()
-                            };
-                            let created = if !state.preset_id.is_empty() {
-                                store.add_lesson_from_preset(
-                                    &state.section_id,
-                                    &state.unit_id,
-                                    &state.preset_id,
-                                    Some(&name),
-                                )
-                            } else {
-                                let content = state.build_wizard_content(store);
-                                store.add_lesson_with_content(
-                                    &state.section_id,
-                                    &state.unit_id,
-                                    name,
-                                    eff_tpl,
-                                    content,
-                                )
-                            };
-                            if let Some(lid) = created {
-                                outcome = NewLessonOutcome::Created {
-                                    section_id: state.section_id.clone(),
-                                    unit_id: state.unit_id.clone(),
-                                    lesson_id: lid,
-                                    trigger_ai: state.generate_with_ai,
-                                };
-                            }
-                        }
-                        if ui.button("取消").clicked() {
-                            close_clicked = true;
-                        }
-                    });
+                    new_lesson_wizard_nav_bar(ui, state, store, &mut outcome, &mut close_clicked);
                 }
             }
         });
@@ -813,10 +832,15 @@ fn render_wizard_blueprint_summary(
     tpl: TemplateType,
     content: &serde_json::Value,
 ) {
-    ui.label(RichText::new(format!("课型模板：{} ({})", tpl.label(), tpl.as_str())).color(BRAND_TEAL));
+    ui.label(
+        RichText::new(format!("课型模板：{} ({})", tpl.label(), tpl.as_str())).color(BRAND_TEAL),
+    );
     if let Some(subs) = content.get("subLessons").and_then(|v| v.as_array()) {
         for (i, sl) in subs.iter().enumerate() {
-            let name = sl.get("name").and_then(|v| v.as_str()).unwrap_or("教学环节");
+            let name = sl
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("教学环节");
             let item_count: usize = sl
                 .get("stages")
                 .and_then(|v| v.as_array())
@@ -833,17 +857,29 @@ fn render_wizard_blueprint_summary(
         for (i, ph) in phases.iter().enumerate() {
             let name = ph.get("name").and_then(|v| v.as_str()).unwrap_or("阶段");
             let pt = ph.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            let cnt = ph.get("items").and_then(|v| v.as_array()).map(Vec::len).unwrap_or(0);
+            let cnt = ph
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(Vec::len)
+                .unwrap_or(0);
             ui.label(format!("• 听力阶段 {}：{name} [{pt}]（{cnt} 题）", i + 1));
         }
     }
     if let Some(rp) = content.get("readingPassage").and_then(|v| v.as_object()) {
-        let pcnt = rp.get("paragraphs").and_then(|v| v.as_array()).map(Vec::len).unwrap_or(0);
+        let pcnt = rp
+            .get("paragraphs")
+            .and_then(|v| v.as_array())
+            .map(Vec::len)
+            .unwrap_or(0);
         let diff = rp.get("difficulty").and_then(|v| v.as_u64()).unwrap_or(1);
         ui.label(format!("• 阅读短文：{pcnt} 段 · 难度 {diff}"));
     }
     if let Some(dlg) = content.get("dialogueScene").and_then(|v| v.as_object()) {
-        let tcnt = dlg.get("turns").and_then(|v| v.as_array()).map(Vec::len).unwrap_or(0);
+        let tcnt = dlg
+            .get("turns")
+            .and_then(|v| v.as_array())
+            .map(Vec::len)
+            .unwrap_or(0);
         ui.label(format!("• 情景对话：{tcnt} 轮对话"));
     }
     if let Some(pages) = content.get("pages").and_then(|v| v.as_array()) {
@@ -852,7 +888,11 @@ fn render_wizard_blueprint_summary(
     if let Some(stages) = content.get("stages").and_then(|v| v.as_array()) {
         for (i, st) in stages.iter().enumerate() {
             let name = st.get("name").and_then(|v| v.as_str()).unwrap_or("步骤");
-            let cnt = st.get("items").and_then(|v| v.as_array()).map(Vec::len).unwrap_or(0);
+            let cnt = st
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(Vec::len)
+                .unwrap_or(0);
             ui.label(format!("• 教学步骤 {}：{name}（{cnt} 题）", i + 1));
         }
     }

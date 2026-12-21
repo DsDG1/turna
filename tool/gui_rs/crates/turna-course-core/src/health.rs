@@ -1,6 +1,6 @@
 //! Course-level read-only health audit + repair worklist + section quality scoring.
 //!
-//! Mirrors `retired-python-gui/src/backend/course_health.py` & `content_quality.py` spiral/reading/quality checks.
+//! Mirrors the retired Python editor & `content_quality.py` spiral/reading/quality checks.
 //! Never writes to disk and never calls any LLM.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -9,9 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value;
 
 use crate::model::{value_contains_str, CourseBundle, Lesson, Section, VocabEntry};
-use crate::pedagogy::{
-    build_vocab_role_map, count_lesson_pedagogy_warnings, VocabRoleMap,
-};
+use crate::pedagogy::{build_vocab_role_map, count_lesson_pedagogy_warnings, VocabRoleMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HealthSeverity {
@@ -435,7 +433,10 @@ impl<'a> SectionQualityAcc<'a> {
     #[inline]
     pub(crate) fn feed_interaction(&mut self, item: &'a Value) {
         self.total_items += 1;
-        let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+        let rt = item
+            .get("runtimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if !rt.is_empty() {
             self.rts.insert(rt);
         } else {
@@ -507,10 +508,7 @@ pub fn compute_section_quality_mean(section: &Section, vocab: &[VocabEntry]) -> 
 }
 
 /// Batch-friendly variant of `compute_section_quality_mean` reusing a prebuilt `VocabRoleMap`.
-pub fn compute_section_quality_mean_with_roles(
-    section: &Section,
-    role_map: &VocabRoleMap,
-) -> f32 {
+pub fn compute_section_quality_mean_with_roles(section: &Section, role_map: &VocabRoleMap) -> f32 {
     if section.units.is_empty() {
         return 1.0;
     }
@@ -556,7 +554,13 @@ fn feed_item_practice_corpus<'a>(
             fold_turkish_into(s, text_buf);
         }
     }
-    for key in ["options", "choices", "scrambled", "correct", "acceptedAnswers"] {
+    for key in [
+        "options",
+        "choices",
+        "scrambled",
+        "correct",
+        "acceptedAnswers",
+    ] {
         if let Some(arr) = item.get(key).and_then(Value::as_array) {
             for s in arr.iter().filter_map(Value::as_str) {
                 text_buf.push(' ');
@@ -720,7 +724,11 @@ fn audit_section_fused<'a>(
             let mut intro_in_this_lesson: BTreeSet<&'a str> = BTreeSet::new();
             let mut corpus_text = String::new();
 
-            if let Some(rp) = lesson.content.get("readingPassage").and_then(Value::as_object) {
+            if let Some(rp) = lesson
+                .content
+                .get("readingPassage")
+                .and_then(Value::as_object)
+            {
                 if let Some(wfm) = rp.get("wordFormMap").and_then(Value::as_object) {
                     for target in wfm.values().filter_map(Value::as_str) {
                         last_seen_id.insert(target, g_idx_build);
@@ -743,7 +751,10 @@ fn audit_section_fused<'a>(
             if run_lesson_checks {
                 // Reading empty / placeholder passage check (runs BEFORE empty_lesson skip!)
                 if lesson.template.as_deref() == Some("reading") {
-                    let rp = lesson.content.get("readingPassage").and_then(Value::as_object);
+                    let rp = lesson
+                        .content
+                        .get("readingPassage")
+                        .and_then(Value::as_object);
                     let title_ok = rp
                         .and_then(|o| o.get("title"))
                         .and_then(Value::as_str)
@@ -827,7 +838,10 @@ fn audit_section_fused<'a>(
                     }
                 }
 
-                let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+                let rt = item
+                    .get("runtimeType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 if rt == "showWord" {
                     if let Some(wid) = item.get("wordId").and_then(Value::as_str) {
                         if !wid.is_empty() {
@@ -835,7 +849,12 @@ fn audit_section_fused<'a>(
                         }
                     }
                 } else {
-                    feed_item_practice_corpus(item, g_idx_build, &mut last_seen_id, &mut corpus_text);
+                    feed_item_practice_corpus(
+                        item,
+                        g_idx_build,
+                        &mut last_seen_id,
+                        &mut corpus_text,
+                    );
                 }
 
                 if run_interaction_checks {
@@ -1034,8 +1053,7 @@ fn audit_section_fused<'a>(
             unit_id: "",
             lesson_id: "",
             title: format!("听力缺口：{missing_audio_count} 处缺音频资源"),
-            detail: "听力阶段或听音/听写/只听题缺少 audioAsset，请补齐路径或生成音频。"
-                .to_string(),
+            detail: "听力阶段或听音/听写/只听题缺少 audioAsset，请补齐路径或生成音频。".to_string(),
             action_id: "listening.fill_gaps",
         });
         f.scope.insert(

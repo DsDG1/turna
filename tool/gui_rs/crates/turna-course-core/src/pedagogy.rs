@@ -32,27 +32,52 @@ pub struct LevelRule {
 pub fn level_rule(level: &str) -> LevelRule {
     let lv = level.trim();
     if lv.eq_ignore_ascii_case("A1") {
-        LevelRule { min_new_words: 4, max_new_words: 8, sentence_words: 8 }
+        LevelRule {
+            min_new_words: 4,
+            max_new_words: 8,
+            sentence_words: 8,
+        }
     } else if lv.eq_ignore_ascii_case("A2") {
-        LevelRule { min_new_words: 6, max_new_words: 12, sentence_words: 12 }
+        LevelRule {
+            min_new_words: 6,
+            max_new_words: 12,
+            sentence_words: 12,
+        }
     } else if lv.eq_ignore_ascii_case("B1") {
-        LevelRule { min_new_words: 8, max_new_words: 15, sentence_words: 18 }
+        LevelRule {
+            min_new_words: 8,
+            max_new_words: 15,
+            sentence_words: 18,
+        }
     } else if lv.eq_ignore_ascii_case("B2") {
-        LevelRule { min_new_words: 10, max_new_words: 18, sentence_words: 24 }
+        LevelRule {
+            min_new_words: 10,
+            max_new_words: 18,
+            sentence_words: 24,
+        }
     } else if lv.eq_ignore_ascii_case("C1") {
-        LevelRule { min_new_words: 10, max_new_words: 20, sentence_words: 30 }
+        LevelRule {
+            min_new_words: 10,
+            max_new_words: 20,
+            sentence_words: 30,
+        }
     } else if lv.eq_ignore_ascii_case("C2") {
-        LevelRule { min_new_words: 10, max_new_words: 24, sentence_words: 40 }
+        LevelRule {
+            min_new_words: 10,
+            max_new_words: 24,
+            sentence_words: 40,
+        }
     } else {
-        LevelRule { min_new_words: 4, max_new_words: 8, sentence_words: 8 }
+        LevelRule {
+            min_new_words: 4,
+            max_new_words: 8,
+            sentence_words: 8,
+        }
     }
 }
 
 pub fn is_valid_cefr_level(level: &str) -> bool {
-    matches!(
-        level.trim(),
-        "A1" | "A2" | "B1" | "B2" | "C1" | "C2"
-    )
+    matches!(level.trim(), "A1" | "A2" | "B1" | "B2" | "C1" | "C2")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +101,17 @@ const NON_MEANING_MCQ_MARKERS: &[&str] = &["字母", "拼写", "念什么", "读
 const NEGATION_WORDS: &[&str] = &["hayır", "değil", "non", "no"];
 const YES_NO_PARTICLES: &[&str] = &["evet", "hayır", "oui", "non", "yes", "no"];
 const LISTEN_ORDER_MARKERS: &[&str] = &[
-    "第", "先", "后", "最后", "开头", "结尾", "Ayşe", "Müşteri", "店主", "店员", "顾客",
+    "第",
+    "先",
+    "后",
+    "最后",
+    "开头",
+    "结尾",
+    "Ayşe",
+    "Müşteri",
+    "店主",
+    "店员",
+    "顾客",
 ];
 
 pub fn is_production_type(rt: &str) -> bool {
@@ -91,7 +126,10 @@ pub fn is_choice_type(rt: &str) -> bool {
 }
 
 pub fn is_gradable_pedagogy_item(item: &Value) -> bool {
-    let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+    let rt = item
+        .get("runtimeType")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     !matches!(rt, "showWord" | "listenOnly" | "ankiCard" | "ankiHtmlCard")
 }
 
@@ -153,10 +191,43 @@ pub fn target_token_count(text: &str) -> usize {
         let is_sep = ch.is_whitespace()
             || matches!(
                 ch,
-                '.' | ',' | '!' | '?' | ';' | ':' | '"' | '\'' | '’' | '‘' | '“' | '”'
-                    | '«' | '»' | '(' | ')' | '[' | ']' | '{' | '}' | '…' | '—' | '–'
-                    | '-' | '。' | '，' | '！' | '？' | '；' | '：' | '（' | '）' | '【'
-                    | '】' | '「' | '」' | '『' | '』'
+                '.' | ','
+                    | '!'
+                    | '?'
+                    | ';'
+                    | ':'
+                    | '"'
+                    | '\''
+                    | '’'
+                    | '‘'
+                    | '“'
+                    | '”'
+                    | '«'
+                    | '»'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '…'
+                    | '—'
+                    | '–'
+                    | '-'
+                    | '。'
+                    | '，'
+                    | '！'
+                    | '？'
+                    | '；'
+                    | '：'
+                    | '（'
+                    | '）'
+                    | '【'
+                    | '】'
+                    | '「'
+                    | '」'
+                    | '『'
+                    | '』'
             );
         if is_sep {
             in_tok = false;
@@ -252,7 +323,11 @@ fn is_ambiguous_fill_blank_rt(item: &Value, role_map: &HashMap<String, String>) 
     if contains_cjk(sentence) {
         return false;
     }
-    let ans = item.get("answer").and_then(Value::as_str).unwrap_or("").trim();
+    let ans = item
+        .get("answer")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     if ans.is_empty() {
         return false;
     }
@@ -286,9 +361,7 @@ fn is_ambiguous_fill_blank_rt(item: &Value, role_map: &HashMap<String, String>) 
         return false;
     }
     if YES_NO_PARTICLES.contains(&ans_low.as_str())
-        && peers
-            .iter()
-            .all(|p| YES_NO_PARTICLES.contains(&p.as_str()))
+        && peers.iter().all(|p| YES_NO_PARTICLES.contains(&p.as_str()))
         && sentence.contains('?')
     {
         return false;
@@ -340,11 +413,8 @@ fn contains_unicode_word_boundary(haystack: &str, needle: &str) -> bool {
                 .chars()
                 .next_back()
                 .is_some_and(is_word_char);
-        let after_ok = end == haystack.len()
-            || !haystack[end..]
-                .chars()
-                .next()
-                .is_some_and(is_word_char);
+        let after_ok =
+            end == haystack.len() || !haystack[end..].chars().next().is_some_and(is_word_char);
         if before_ok && after_ok {
             return true;
         }
@@ -378,8 +448,7 @@ fn has_equals_then_underscore(s: &str) -> bool {
 }
 
 fn is_ambiguous_listen_pick_prelowered(item: &Value, t_low: &str) -> bool {
-    if item.get("runtimeType").and_then(Value::as_str) != Some("listenAndPick")
-        || t_low.is_empty()
+    if item.get("runtimeType").and_then(Value::as_str) != Some("listenAndPick") || t_low.is_empty()
     {
         return false;
     }
@@ -503,7 +572,10 @@ fn choice_item_has_multi_latin(item: &Value) -> bool {
     }
     item.get("options")
         .and_then(Value::as_array)
-        .is_some_and(|a| a.iter().any(|o| latin_token_count(o.as_str().unwrap_or("")) >= 2))
+        .is_some_and(|a| {
+            a.iter()
+                .any(|o| latin_token_count(o.as_str().unwrap_or("")) >= 2)
+        })
 }
 
 #[inline]
@@ -528,7 +600,10 @@ fn is_sentence_level_other_rt(item: &Value, rt: &str) -> bool {
 }
 
 pub fn is_sentence_level_item(item: &Value) -> bool {
-    let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+    let rt = item
+        .get("runtimeType")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if matches!(rt, "showWord" | "listenOnly" | "ankiCard" | "ankiHtmlCard") {
         return false;
     }
@@ -550,7 +625,10 @@ fn first_non_empty_str<'a>(item: &'a Value, keys: &[&str]) -> &'a str {
 }
 
 fn item_signature(item: &Value) -> String {
-    let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+    let rt = item
+        .get("runtimeType")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let stem = first_non_empty_str(
         item,
         &["prompt", "sentence", "source", "statement", "targetText"],
@@ -664,7 +742,9 @@ struct ContainerPedagogyAcc<'a> {
 impl<'a> ContainerPedagogyAcc<'a> {
     #[inline]
     fn item_id(item: &'a Value) -> &'a str {
-        item.get("id").and_then(Value::as_str).unwrap_or("<unknown>")
+        item.get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("<unknown>")
     }
 
     #[inline]
@@ -676,7 +756,10 @@ impl<'a> ContainerPedagogyAcc<'a> {
         role_map: &HashMap<String, String>,
         check_choice_ambiguity: bool,
     ) {
-        let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+        let rt = item
+            .get("runtimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         match rt {
             "fillBlank" => {
                 let is_pseudo = is_pseudo_fill_blank_rt(item);
@@ -808,9 +891,19 @@ impl<'a> ContainerPedagogyAcc<'a> {
 #[inline]
 fn has_any_interaction_containers(lesson: &Lesson) -> bool {
     let c = &lesson.content;
-    ["subLessons", "stages", "listeningPhases", "items", "questions"]
-        .iter()
-        .any(|k| c.get(*k).and_then(Value::as_array).is_some_and(|a| !a.is_empty()))
+    [
+        "subLessons",
+        "stages",
+        "listeningPhases",
+        "items",
+        "questions",
+    ]
+    .iter()
+    .any(|k| {
+        c.get(*k)
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+    })
 }
 
 fn evaluate_lesson_pedagogy_impl<S: FindingSink>(
@@ -880,7 +973,8 @@ fn evaluate_lesson_pedagogy_impl<S: FindingSink>(
                                         item.get("wordId").and_then(Value::as_str).unwrap_or("");
                                     if !wid.is_empty() && introduced.insert(wid) {
                                         if let Some(prev_idx) = last_intro_idx {
-                                            if index.saturating_sub(prev_idx) < MIN_NEW_WORD_DISTANCE
+                                            if index.saturating_sub(prev_idx)
+                                                < MIN_NEW_WORD_DISTANCE
                                             {
                                                 sink.push_warning("new_word_spacing", || {
                                                     format!(
@@ -970,16 +1064,26 @@ fn evaluate_lesson_pedagogy_impl<S: FindingSink>(
                 acc.feed(item, false, false, role_map, false);
             });
             acc.finish(ContainerLabel::Lesson(lesson_id), None, None, 0, sink);
-            if let Some(phases) = lesson.content.get("listeningPhases").and_then(Value::as_array) {
+            if let Some(phases) = lesson
+                .content
+                .get("listeningPhases")
+                .and_then(Value::as_array)
+            {
                 for phase in phases {
-                    let transcript = phase.get("transcript").and_then(Value::as_str).unwrap_or("");
+                    let transcript = phase
+                        .get("transcript")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     if transcript.trim().is_empty() {
                         continue;
                     }
                     let Some(pitems) = phase.get("items").and_then(Value::as_array) else {
                         continue;
                     };
-                    let pid = phase.get("id").and_then(Value::as_str).unwrap_or("<unknown>");
+                    let pid = phase
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("<unknown>");
                     let mut t_low_cache: Option<String> = None;
                     for item in pitems {
                         if item.get("runtimeType").and_then(Value::as_str) != Some("listenAndPick")
@@ -992,8 +1096,10 @@ fn evaluate_lesson_pedagogy_impl<S: FindingSink>(
                         }
                         let t_low = t_low_cache.get_or_insert_with(|| transcript.to_lowercase());
                         if is_ambiguous_listen_pick_prelowered(item, t_low) {
-                            let iid =
-                                item.get("id").and_then(Value::as_str).unwrap_or("<unknown>");
+                            let iid = item
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("<unknown>");
                             sink.push_warning("ambiguous_listen_pick", || {
                                 format!(
                                     "Lesson {lesson_id} phase {pid} has listenAndPick item {iid} whose prompt does not disambiguate multiple options present in transcript"
@@ -1039,7 +1145,10 @@ fn evaluate_lesson_pedagogy_impl<S: FindingSink>(
     let mut has_long_translation = false;
 
     crate::health::for_each_lesson_interaction(lesson, |item| {
-        let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+        let rt = item
+            .get("runtimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if is_choice_type(rt) {
             if let Some(ci) = item.get("correctIndex").and_then(Value::as_i64) {
                 choice_count += 1;
@@ -1088,7 +1197,10 @@ fn evaluate_lesson_pedagogy_impl<S: FindingSink>(
             }
             let expected = item.get("expected").and_then(Value::as_str).unwrap_or("");
             if expected.split_whitespace().count() > rules.sentence_words {
-                let iid = item.get("id").and_then(Value::as_str).unwrap_or("<unknown>");
+                let iid = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("<unknown>");
                 sink.push_warning("level_sentence_length", || {
                     format!(
                         "Translation {iid} exceeds the {level} sentence guide of {} words",
@@ -1181,7 +1293,7 @@ pub fn phase_two_prompt_block() -> String {
     )
 }
 
-/// Distractor quality rules block mirroring `retired-python-gui/src/backend/ai_pedagogy.py:distractor_rules_block`.
+/// Distractor quality rules block mirroring the retired Python editor.
 pub fn distractor_rules_block() -> &'static str {
     "选择题干扰项规则：\n\
 1. 提供 4 个选项时，正确项唯一；options 内不要重复字符串。\n\

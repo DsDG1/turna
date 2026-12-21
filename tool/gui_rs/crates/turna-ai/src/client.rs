@@ -2,7 +2,7 @@
 //! `max_retries == 0`-safe fallback, reasoning mode, non-SSE fallback, multimodal support,
 //! URL scheme validation, and persistent token usage tracking.
 //!
-//! Mirrors `retired-python-gui/src/backend/ai/client.py` & `parse.py`.
+//! Mirrors the retired Python editor & `parse.py`.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -432,8 +432,8 @@ impl AiClient {
         }
 
         if mode == StreamMode::PlainJson {
-            let val: Value = serde_json::from_str(remaining.trim())
-                .map_err(|e| AiError::Json(e.to_string()))?;
+            let val: Value =
+                serde_json::from_str(remaining.trim()).map_err(|e| AiError::Json(e.to_string()))?;
             let content = extract_message_content(&val).unwrap_or_default();
             if !content.is_empty() {
                 on_chunk(&content);
@@ -667,7 +667,10 @@ fn body_suggests_stream_options_error(body: &str) -> bool {
         || lower.contains("unsupported")
 }
 
-pub fn build_response_format(strictness: SchemaStrictness, schema: Option<&Value>) -> Option<Value> {
+pub fn build_response_format(
+    strictness: SchemaStrictness,
+    schema: Option<&Value>,
+) -> Option<Value> {
     match strictness {
         SchemaStrictness::Off => Some(json!({ "type": "json_object" })),
         SchemaStrictness::Auto | SchemaStrictness::On => {
@@ -739,10 +742,7 @@ fn record_usage_from_json(
 pub fn parse_json_obj(raw: &str) -> Result<Value, AiError> {
     let trimmed = raw.trim();
     let stripped = if let Some(rest) = trimmed.strip_prefix("```") {
-        let after_lang = rest
-            .find('\n')
-            .map(|i| &rest[i + 1..])
-            .unwrap_or(rest);
+        let after_lang = rest.find('\n').map(|i| &rest[i + 1..]).unwrap_or(rest);
         after_lang
             .trim_end()
             .strip_suffix("```")

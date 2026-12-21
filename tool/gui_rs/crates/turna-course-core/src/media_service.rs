@@ -1,6 +1,6 @@
 //! Safe course media picker, copy service, and unified asset path resolution.
 //!
-//! Mirrors `retired-python-gui/src/backend/course_media.py`, `application/media_service.py`,
+//! Mirrors the retired Python editor, `application/media_service.py`,
 //! and `tool/course_cli.py` audio/media resolution.
 
 use std::path::{Component, Path, PathBuf};
@@ -63,7 +63,9 @@ pub fn reject_unsafe_media_value(value: &str) -> Result<(), String> {
         || trimmed.starts_with('/')
         || trimmed.starts_with('\\')
     {
-        return Err(format!("不允许使用绝对路径、盘符或外部/脚本协议：{trimmed}"));
+        return Err(format!(
+            "不允许使用绝对路径、盘符或外部/脚本协议：{trimmed}"
+        ));
     }
     for comp in Path::new(trimmed).components() {
         if matches!(
@@ -161,8 +163,8 @@ pub fn copy_into_course_media(
         .and_then(|s| s.to_str())
         .unwrap_or("file");
     let base_name = safe_filename(raw_name);
-    let src_bytes = std::fs::read(source)
-        .map_err(|e| format!("读取源文件失败：{} ({e})", source.display()))?;
+    let src_bytes =
+        std::fs::read(source).map_err(|e| format!("读取源文件失败：{} ({e})", source.display()))?;
 
     let stem = Path::new(&base_name)
         .file_stem()

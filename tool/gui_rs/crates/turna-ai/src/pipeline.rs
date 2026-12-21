@@ -4,7 +4,7 @@
 //! `ai_fill_listening_gaps`, ID-deletion rollback guard, real-time progress reporting), and
 //! `NativeCourseValidator` validate-and-retry loop.
 //!
-//! Mirrors `retired-python-gui/src/backend/content_quality.py`, `ai_pipeline.py`, `ai_phased.py`,
+//! Mirrors the retired Python editor, `ai_pipeline.py`, `ai_phased.py`,
 //! `backend/ai/resource_fix.py`, `backend/ai/section_ops.py`, and `backend/ai/validate_loop.py`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -93,13 +93,27 @@ pub fn template_and_interaction_schema_block(
     source_lang: &str,
 ) -> String {
     let tpl_example = match template.trim().to_ascii_lowercase().as_str() {
-        "listening" => r#""content": { "listeningPhases": [{ "id": "lp1", "name": "Phase 1", "type": "wordPairing", "audioAsset": "", "transcript": "...", "items": [{ "runtimeType": "listenAndPick", "id": "...", "audioAsset": "", "prompt": "...", "options": ["A","B","C","D"], "correctIndex": 0 }] }] }"#,
-        "reading" => r#""content": { "readingPassage": { "title": "...", "paragraphs": ["..."], "difficulty": 1, "linkedWordIds": [], "linkedExpressionIds": [] }, "stages": [{ "id": "st1", "name": "Reading Check", "items": [{ "runtimeType": "readingMcq", "id": "...", "prompt": "...", "options": ["A","B","C","D"], "correctIndex": 0 }] }] }"#,
-        "dialogue" => r#""content": { "dialogueScene": { "id": "scene1", "title": "...", "characters": [{ "id": "host", "name": "Ayşe" }, { "id": "learner", "name": "你" }], "turns": [{ "id": "t1", "speakerId": "host", "text": "..." }, { "id": "t2", "speakerId": "learner", "interactionId": "i1" }] }, "stages": [{ "id": "st1", "name": "Dialogue Response", "items": [{ "runtimeType": "multipleChoice", "id": "i1", "prompt": "...", "options": ["A","B","C","D"], "correctIndex": 0 }] }] }"#,
-        "guide" => r#""content": { "pages": [{ "id": "gp1", "title": "...", "kicker": "", "intro": "...", "blocks": [{ "runtimeType": "text", "id": "gb1", "title": "...", "body": "..." }] }] } (block types: text | terms | classification | suffixBuilder | wordOrder)"#,
-        "review" => r#""content": { "reviewPolicy": { "minItems": 8, "maxItems": 14 }, "stages": [{ "id": "st1", "name": "Review Pool", "items": [{ "runtimeType": "fillBlank", "id": "...", "sentence": "_____, ...", "answer": "...", "choices": ["..."], "hint": "..." }] }] }"#,
-        "mastery" => r#""content": { "stages": [{ "id": "st1", "name": "Mastery Quiz", "items": [{ "runtimeType": "multipleChoice", "id": "...", "prompt": "...", "options": ["A","B","C","D"], "correctIndex": 0 }] }] }"#,
-        _ => r#""content": { "subLessons": [{ "id": "sl1", "name": "New Words & Practice", "stages": [{ "id": "st1", "name": "Stage 1", "items": [{ "runtimeType": "showWord", "id": "...", "wordId": "w-...", "context": "..." }, { "runtimeType": "translateSentence", "id": "...", "source": "...", "expected": "...", "hints": [] }, { "runtimeType": "fillBlank", "id": "...", "sentence": "_____, ...", "answer": "...", "hint": "..." }] }] }] }"#,
+        "listening" => {
+            r#""content": { "listeningPhases": [{ "id": "lp1", "name": "Phase 1", "type": "wordPairing", "audioAsset": "", "transcript": "...", "items": [{ "runtimeType": "listenAndPick", "id": "...", "audioAsset": "", "prompt": "...", "options": ["A","B","C","D"], "correctIndex": 0 }] }] }"#
+        }
+        "reading" => {
+            r#""content": { "readingPassage": { "title": "...", "paragraphs": ["..."], "difficulty": 1, "linkedWordIds": [], "linkedExpressionIds": [] }, "stages": [{ "id": "st1", "name": "Reading Check", "items": [{ "runtimeType": "readingMcq", "id": "...", "prompt": "...", "options": ["A","B","C","D"], "correctIndex": 0 }] }] }"#
+        }
+        "dialogue" => {
+            r#""content": { "dialogueScene": { "id": "scene1", "title": "...", "characters": [{ "id": "host", "name": "Ayşe" }, { "id": "learner", "name": "你" }], "turns": [{ "id": "t1", "speakerId": "host", "text": "..." }, { "id": "t2", "speakerId": "learner", "interactionId": "i1" }] }, "stages": [{ "id": "st1", "name": "Dialogue Response", "items": [{ "runtimeType": "multipleChoice", "id": "i1", "prompt": "...", "options": ["A","B","C","D"], "correctIndex": 0 }] }] }"#
+        }
+        "guide" => {
+            r#""content": { "pages": [{ "id": "gp1", "title": "...", "kicker": "", "intro": "...", "blocks": [{ "runtimeType": "text", "id": "gb1", "title": "...", "body": "..." }] }] } (block types: text | terms | classification | suffixBuilder | wordOrder)"#
+        }
+        "review" => {
+            r#""content": { "reviewPolicy": { "minItems": 8, "maxItems": 14 }, "stages": [{ "id": "st1", "name": "Review Pool", "items": [{ "runtimeType": "fillBlank", "id": "...", "sentence": "_____, ...", "answer": "...", "choices": ["..."], "hint": "..." }] }] }"#
+        }
+        "mastery" => {
+            r#""content": { "stages": [{ "id": "st1", "name": "Mastery Quiz", "items": [{ "runtimeType": "multipleChoice", "id": "...", "prompt": "...", "options": ["A","B","C","D"], "correctIndex": 0 }] }] }"#
+        }
+        _ => {
+            r#""content": { "subLessons": [{ "id": "sl1", "name": "New Words & Practice", "stages": [{ "id": "st1", "name": "Stage 1", "items": [{ "runtimeType": "showWord", "id": "...", "wordId": "w-...", "context": "..." }, { "runtimeType": "translateSentence", "id": "...", "source": "...", "expected": "...", "hints": [] }, { "runtimeType": "fillBlank", "id": "...", "sentence": "_____, ...", "answer": "...", "hint": "..." }] }] }] }"#
+        }
     };
 
     format!(
@@ -625,7 +639,7 @@ fn is_listening_runtime_type(rt: &str) -> bool {
 }
 
 /// 6-dimension + `pedagogy.rs` + `ai_bench.rs` deterministic quality scorer (0.0 ..= 1.0),
-/// matching `retired-python-gui/src/backend/content_quality.py`.
+/// matching the retired Python editor.
 pub fn score_section_quality(section: &Section) -> QualityReport {
     score_section_quality_with_errors(section, &[])
 }
@@ -747,7 +761,9 @@ pub fn score_section_quality_with_errors(
                 .unwrap_or(&[]);
             let tpl = l.template.as_deref().unwrap_or("");
             let has_listen_items = items.iter().any(|it| {
-                is_listening_runtime_type(it.get("runtimeType").and_then(Value::as_str).unwrap_or(""))
+                is_listening_runtime_type(
+                    it.get("runtimeType").and_then(Value::as_str).unwrap_or(""),
+                )
             });
             if tpl == "listening" || !phases.is_empty() || has_listen_items {
                 listening_lessons += 1;
@@ -873,7 +889,11 @@ pub fn score_section_quality_with_errors(
                             dimension: "distractor".to_string(),
                             severity: "warning".to_string(),
                             lesson_id: l.id.clone(),
-                            message: format!("课时「{}」选择题有效选项不足（仅 {} 个）", l.name, nonempty.len()),
+                            message: format!(
+                                "课时「{}」选择题有效选项不足（仅 {} 个）",
+                                l.name,
+                                nonempty.len()
+                            ),
                         });
                     }
                     // Option length-outlier ratio (>= 3x && >= 12)
@@ -977,7 +997,11 @@ pub fn score_section_quality_with_errors(
                 // Audio ready: item-level listening items
                 if is_listening_runtime_type(rt) {
                     listening_item_count += 1;
-                    let audio = it.get("audioAsset").and_then(Value::as_str).unwrap_or("").trim();
+                    let audio = it
+                        .get("audioAsset")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
                     let tr = it
                         .get("transcript")
                         .or_else(|| it.get("text"))
@@ -1002,7 +1026,10 @@ pub fn score_section_quality_with_errors(
                             dimension: "audio_ready".to_string(),
                             severity: "warning".to_string(),
                             lesson_id: l.id.clone(),
-                            message: format!("课时「{}」听力题 ({rt}) 缺少 audioAsset / transcript", l.name),
+                            message: format!(
+                                "课时「{}」听力题 ({rt}) 缺少 audioAsset / transcript",
+                                l.name
+                            ),
                         });
                     } else if has_audio && !has_tr {
                         listening_item_missing += 1;
@@ -1010,7 +1037,10 @@ pub fn score_section_quality_with_errors(
                             dimension: "audio_ready".to_string(),
                             severity: "warning".to_string(),
                             lesson_id: l.id.clone(),
-                            message: format!("课时「{}」听力题 ({rt}) 有音频但缺少 transcript", l.name),
+                            message: format!(
+                                "课时「{}」听力题 ({rt}) 有音频但缺少 transcript",
+                                l.name
+                            ),
                         });
                     }
                 }
@@ -1038,7 +1068,11 @@ pub fn score_section_quality_with_errors(
         let covered_words = word_hits.values().filter(|&&n| n > 0).count();
         for (wid, term, _folded) in &word_terms {
             if word_hits.get(wid).copied().unwrap_or(0) == 0 {
-                let display = if term.is_empty() { wid.as_str() } else { term.as_str() };
+                let display = if term.is_empty() {
+                    wid.as_str()
+                } else {
+                    term.as_str()
+                };
                 issues.push(ContentQualityIssue {
                     dimension: "coverage".to_string(),
                     severity: "warning".to_string(),
@@ -1147,7 +1181,10 @@ pub fn score_section_quality_with_errors(
             dimension: "resource_hygiene".to_string(),
             severity: "warning".to_string(),
             lesson_id: String::new(),
-            message: format!("{} 条资源带 needs-review/auto-fix 标签", hygiene.needs_review_count),
+            message: format!(
+                "{} 条资源带 needs-review/auto-fix 标签",
+                hygiene.needs_review_count
+            ),
         });
     }
     if hygiene.empty_translation_count > 0 {
@@ -1279,9 +1316,18 @@ pub fn apply_rule_based_resource_fix(section: &mut Section, grounded_pool: &Valu
             }
             // Fix item-level glitches in stages, subLessons[*].stages, listeningPhases, and questions
             if let Some(stages) = l.content.get_mut("stages").and_then(Value::as_array_mut) {
-                fixes += normalize_stages_array(stages, &mut word_item_hints, &mut expr_item_hints, &mut gp_item_hints);
+                fixes += normalize_stages_array(
+                    stages,
+                    &mut word_item_hints,
+                    &mut expr_item_hints,
+                    &mut gp_item_hints,
+                );
             }
-            if let Some(subs) = l.content.get_mut("subLessons").and_then(Value::as_array_mut) {
+            if let Some(subs) = l
+                .content
+                .get_mut("subLessons")
+                .and_then(Value::as_array_mut)
+            {
                 for (sub_i, sub) in subs.iter_mut().enumerate() {
                     if let Some(sub_obj) = sub.as_object_mut() {
                         if sub_obj
@@ -1290,10 +1336,15 @@ pub fn apply_rule_based_resource_fix(section: &mut Section, grounded_pool: &Valu
                             .map(|s| s.trim().is_empty())
                             .unwrap_or(true)
                         {
-                            sub_obj.insert("id".to_string(), Value::String(format!("sl{}", sub_i + 1)));
+                            sub_obj.insert(
+                                "id".to_string(),
+                                Value::String(format!("sl{}", sub_i + 1)),
+                            );
                             fixes += 1;
                         }
-                        if let Some(stages) = sub_obj.get_mut("stages").and_then(Value::as_array_mut) {
+                        if let Some(stages) =
+                            sub_obj.get_mut("stages").and_then(Value::as_array_mut)
+                        {
                             fixes += normalize_stages_array(
                                 stages,
                                 &mut word_item_hints,
@@ -1450,7 +1501,9 @@ fn record_item_ref_hints(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        word_hints.entry(wid.to_string()).or_insert_with(|| item.clone());
+        word_hints
+            .entry(wid.to_string())
+            .or_insert_with(|| item.clone());
     }
     if let Some(wids) = item.get("wordIds").and_then(Value::as_array) {
         for wid in wids
@@ -1459,7 +1512,9 @@ fn record_item_ref_hints(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            word_hints.entry(wid.to_string()).or_insert_with(|| item.clone());
+            word_hints
+                .entry(wid.to_string())
+                .or_insert_with(|| item.clone());
         }
     }
     if let Some(eid) = item
@@ -1468,7 +1523,9 @@ fn record_item_ref_hints(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        expr_hints.entry(eid.to_string()).or_insert_with(|| item.clone());
+        expr_hints
+            .entry(eid.to_string())
+            .or_insert_with(|| item.clone());
     }
     if let Some(gid) = item
         .get("grammarPointId")
@@ -1476,7 +1533,9 @@ fn record_item_ref_hints(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        gp_hints.entry(gid.to_string()).or_insert_with(|| item.clone());
+        gp_hints
+            .entry(gid.to_string())
+            .or_insert_with(|| item.clone());
     }
 }
 
@@ -1626,7 +1685,10 @@ fn normalize_item_rules(item: &mut Value) -> usize {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if matches!(rt.as_str(), "multipleChoice" | "listenAndPick" | "readingMcq") {
+    if matches!(
+        rt.as_str(),
+        "multipleChoice" | "listenAndPick" | "readingMcq"
+    ) {
         // Remove non-schema correctAnswer if present
         if obj.remove("correctAnswer").is_some() {
             fixes += 1;
@@ -1634,10 +1696,7 @@ fn normalize_item_rules(item: &mut Value) -> usize {
         if let Some(opts) = obj.get("options").and_then(Value::as_array) {
             let len = opts.len();
             if len > 0 {
-                let ci = obj
-                    .get("correctIndex")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize;
+                let ci = obj.get("correctIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
                 if ci >= len {
                     obj.insert("correctIndex".to_string(), json!(0));
                     fixes += 1;
@@ -1709,15 +1768,16 @@ pub fn collect_needs_review_targets(section: &Section) -> Vec<(String, Value)> {
                 if !entry.is_object() {
                     continue;
                 }
-                let has_flag_tag = entry
-                    .get("tags")
-                    .and_then(Value::as_array)
-                    .is_some_and(|tags| {
-                        tags.iter().filter_map(Value::as_str).any(|t| {
-                            let low = t.trim().to_ascii_lowercase();
-                            low == "needs-review" || low == "auto-fix"
-                        })
-                    });
+                let has_flag_tag =
+                    entry
+                        .get("tags")
+                        .and_then(Value::as_array)
+                        .is_some_and(|tags| {
+                            tags.iter().filter_map(Value::as_str).any(|t| {
+                                let low = t.trim().to_ascii_lowercase();
+                                low == "needs-review" || low == "auto-fix"
+                            })
+                        });
                 let trans = entry
                     .get("translation")
                     .and_then(Value::as_str)
@@ -2065,10 +2125,7 @@ pub fn collect_listening_gaps(section: &Section) -> Vec<ListeningGap> {
                 let Some(obj) = it.as_object() else {
                     continue;
                 };
-                let rt = obj
-                    .get("runtimeType")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let rt = obj.get("runtimeType").and_then(Value::as_str).unwrap_or("");
                 if is_listening_runtime_type(rt) && has_listening_gap_obj(obj) {
                     let iid = obj
                         .get("id")
@@ -2234,13 +2291,18 @@ pub async fn ai_fill_listening_gaps(
             // Mirror `turna_course_core::iter_lesson_interactions` exact container traversal order:
             // `subLessons` -> `stages` -> `listeningPhases` -> `items` -> `questions`.
             for container_key in ["subLessons", "stages", "listeningPhases"] {
-                if let Some(arr) = l.content.get_mut(container_key).and_then(Value::as_array_mut) {
+                if let Some(arr) = l
+                    .content
+                    .get_mut(container_key)
+                    .and_then(Value::as_array_mut)
+                {
                     for (ci, container) in arr.iter_mut().enumerate() {
                         if let Some(c_obj) = container.as_object_mut() {
                             if container_key == "listeningPhases" {
                                 filled += apply_patch(c_obj, &format!("{lid}-ph{}", ci + 1));
                             }
-                            if let Some(items) = c_obj.get_mut("items").and_then(Value::as_array_mut)
+                            if let Some(items) =
+                                c_obj.get_mut("items").and_then(Value::as_array_mut)
                             {
                                 for it in items.iter_mut() {
                                     item_idx += 1;
@@ -2291,10 +2353,7 @@ pub async fn ai_fill_listening_gaps(
                     for it in items.iter_mut() {
                         item_idx += 1;
                         if let Some(obj) = it.as_object_mut() {
-                            let rt = obj
-                                .get("runtimeType")
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
+                            let rt = obj.get("runtimeType").and_then(Value::as_str).unwrap_or("");
                             if is_listening_runtime_type(rt) {
                                 filled += apply_patch(obj, &format!("{lid}-it{item_idx}"));
                             }
@@ -2631,7 +2690,8 @@ pub async fn run_generation_pipeline_resumable(
         }
     }
 
-    let pool_str: Arc<str> = Arc::from(serde_json::to_string(&req.grounded_pool).unwrap_or_default());
+    let pool_str: Arc<str> =
+        Arc::from(serde_json::to_string(&req.grounded_pool).unwrap_or_default());
     let existing_resources_block =
         summarize_existing_course_resources(req.existing_course_resources.as_ref());
     let section_pedagogy = pedagogy_prompt_block(&req.level, &req.target_lang, &req.template);
@@ -3153,9 +3213,7 @@ pub async fn run_generation_pipeline_resumable(
 
         // 5b. Separate step: fill empty lessons when empty lessons exist
         if q0.empty_lessons > 0 && !req.skip_fix {
-            if let Ok(n) =
-                ai_fill_empty_lessons(client, cfg, sec, &req.target_lang, cancel).await
-            {
+            if let Ok(n) = ai_fill_empty_lessons(client, cfg, sec, &req.target_lang, cancel).await {
                 extra_filled += n;
             }
         }
@@ -3206,7 +3264,12 @@ pub async fn run_generation_pipeline_resumable(
         let mut q = score_section_quality_with_errors(sec, &val_errors);
         let sp = evaluate_unit_spiral(sec);
         if !sp.unsurfaced.is_empty() {
-            let preview: Vec<String> = sp.unsurfaced.iter().take(6).map(|w| w.term.clone()).collect();
+            let preview: Vec<String> = sp
+                .unsurfaced
+                .iter()
+                .take(6)
+                .map(|w| w.term.clone())
+                .collect();
             q.notes.push(format!(
                 "词汇螺旋缺口（{} 个词引入后未复现）：{}",
                 sp.unsurfaced.len(),
@@ -3271,7 +3334,8 @@ pub async fn run_generation_pipeline_resumable(
                             .unwrap_or(false);
                         if deleted {
                             steps[5].status = StepStatus::Failed;
-                            steps[5].note = "精修误删既有节点/资源 ID，已自动回滚保留初稿".to_string();
+                            steps[5].note =
+                                "精修误删既有节点/资源 ID，已自动回滚保留初稿".to_string();
                         } else {
                             val_errors = validate_section_with_native(&sec2, &req.target_lang);
                             let mut q2 = score_section_quality_with_errors(&sec2, &val_errors);
@@ -3309,7 +3373,8 @@ pub async fn run_generation_pipeline_resumable(
 
     // Step 7: Human-readable explanation
     let mut explanation = String::new();
-    if steps[6].status == StepStatus::Pending && !cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+    if steps[6].status == StepStatus::Pending && !cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+    {
         steps[6].status = StepStatus::Running;
         emit_progress(progress_tx.as_ref(), &steps);
         let exp_prompt = format!(

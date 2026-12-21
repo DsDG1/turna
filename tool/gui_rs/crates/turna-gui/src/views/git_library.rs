@@ -88,11 +88,24 @@ enum GitJobDone {
 
 #[derive(Debug, Clone)]
 enum PendingConfirm {
-    PushConfirm { message: String },
-    SoftReset { hash: String, subject: String },
-    HardReset { hash: String, subject: String },
-    DeleteBranch { name: String },
-    DeleteMemo { id: String, preview: String },
+    PushConfirm {
+        message: String,
+    },
+    SoftReset {
+        hash: String,
+        subject: String,
+    },
+    HardReset {
+        hash: String,
+        subject: String,
+    },
+    DeleteBranch {
+        name: String,
+    },
+    DeleteMemo {
+        id: String,
+        preview: String,
+    },
     OverwriteAssets {
         target: PathBuf,
         file_count: usize,
@@ -348,7 +361,12 @@ impl GitLibraryState {
         }
     }
 
-    pub fn connect_remote_async(&mut self, url: String, target_dir: String, settings: &AppSettings) {
+    pub fn connect_remote_async(
+        &mut self,
+        url: String,
+        target_dir: String,
+        settings: &AppSettings,
+    ) {
         let url = url.trim().to_string();
         if url.is_empty() {
             return;
@@ -361,26 +379,28 @@ impl GitLibraryState {
         self.remote_url = url.clone();
         self.local_dir = dir.clone();
         let cfg = self.exec_cfg(settings);
-        self.spawn_job(move || match GitRepo::clone_from_with_config(&url, &dir, cfg) {
-            Ok(repo) => GitJobDone::Command {
-                ok: true,
-                message: format!("同步/克隆成功：{}", redact_url_secrets(&url)),
-                refresh_repo: true,
-                open_dir: Some(repo.dir),
-                pull_conflict: false,
-                mutated_worktree: true,
-                synced_remote: true,
+        self.spawn_job(
+            move || match GitRepo::clone_from_with_config(&url, &dir, cfg) {
+                Ok(repo) => GitJobDone::Command {
+                    ok: true,
+                    message: format!("同步/克隆成功：{}", redact_url_secrets(&url)),
+                    refresh_repo: true,
+                    open_dir: Some(repo.dir),
+                    pull_conflict: false,
+                    mutated_worktree: true,
+                    synced_remote: true,
+                },
+                Err(e) => GitJobDone::Command {
+                    ok: false,
+                    message: e.to_string(),
+                    refresh_repo: false,
+                    open_dir: None,
+                    pull_conflict: false,
+                    mutated_worktree: false,
+                    synced_remote: false,
+                },
             },
-            Err(e) => GitJobDone::Command {
-                ok: false,
-                message: e.to_string(),
-                refresh_repo: false,
-                open_dir: None,
-                pull_conflict: false,
-                mutated_worktree: false,
-                synced_remote: false,
-            },
-        });
+        );
     }
 
     fn repo(&self, settings: &AppSettings) -> Option<GitRepo> {
@@ -396,7 +416,10 @@ impl GitLibraryState {
         let trimmed_local = self.local_dir.trim();
         let same_local = self.probe_cached_local_dir == trimmed_local;
         let same_course = self.probe_cached_course_dir.as_deref() == store.course_dir.as_deref();
-        if self.probe_cache_valid && same_local && same_course && self.probe_cached_rev == self.probe_rev
+        if self.probe_cache_valid
+            && same_local
+            && same_course
+            && self.probe_cached_rev == self.probe_rev
         {
             return;
         }
@@ -585,86 +608,86 @@ impl GitLibraryState {
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
                 Ok(done) => {
-                self.running = false;
-                self.rx = None;
-                match done {
-                    GitJobDone::Command {
-                        ok,
-                        message,
-                        refresh_repo,
-                        open_dir,
-                        pull_conflict,
-                        mutated_worktree,
-                        synced_remote,
-                    } => {
-                        self.pull_conflict = pull_conflict;
-                        self.feedback = Some((ok, message));
-                        if let Some(dir) = open_dir {
-                            self.local_dir = dir.display().to_string();
+                    self.running = false;
+                    self.rx = None;
+                    match done {
+                        GitJobDone::Command {
+                            ok,
+                            message,
+                            refresh_repo,
+                            open_dir,
+                            pull_conflict,
+                            mutated_worktree,
+                            synced_remote,
+                        } => {
+                            self.pull_conflict = pull_conflict;
+                            self.feedback = Some((ok, message));
+                            if let Some(dir) = open_dir {
+                                self.local_dir = dir.display().to_string();
+                            }
+                            self.probe_rev = self.probe_rev.wrapping_add(1);
+                            if ok && synced_remote {
+                                self.touch_remote_last_synced();
+                            }
+                            if ok && mutated_worktree && self.repo_matches_open_course(store) {
+                                action = GitLibraryAction::ReloadOpenCourse;
+                            }
+                            should_refresh = refresh_repo;
                         }
-                        self.probe_rev = self.probe_rev.wrapping_add(1);
-                        if ok && synced_remote {
-                            self.touch_remote_last_synced();
+                        GitJobDone::Refreshed(snap) => {
+                            self.current_branch = snap.current_branch;
+                            self.ahead_behind = snap.ahead_behind;
+                            self.branches = snap.branches;
+                            self.status_short = snap.status_short;
+                            self.diff_stat = snap.diff_stat;
+                            self.commits = snap.commits;
+                            self.repo_files = snap.repo_files;
+                            self.memos = snap.memos;
+                            self.probe_rev = self.probe_rev.wrapping_add(1);
+                            self.repo_files_rev = self.repo_files_rev.wrapping_add(1);
+                            self.file_tree_valid = false;
+                            self.flat_rows_valid = false;
+                            self.memos_rev = self.memos_rev.wrapping_add(1);
+                            self.memo_cache_valid = false;
                         }
-                        if ok && mutated_worktree && self.repo_matches_open_course(store) {
-                            action = GitLibraryAction::ReloadOpenCourse;
-                        }
-                        should_refresh = refresh_repo;
-                    }
-                    GitJobDone::Refreshed(snap) => {
-                        self.current_branch = snap.current_branch;
-                        self.ahead_behind = snap.ahead_behind;
-                        self.branches = snap.branches;
-                        self.status_short = snap.status_short;
-                        self.diff_stat = snap.diff_stat;
-                        self.commits = snap.commits;
-                        self.repo_files = snap.repo_files;
-                        self.memos = snap.memos;
-                        self.probe_rev = self.probe_rev.wrapping_add(1);
-                        self.repo_files_rev = self.repo_files_rev.wrapping_add(1);
-                        self.file_tree_valid = false;
-                        self.flat_rows_valid = false;
-                        self.memos_rev = self.memos_rev.wrapping_add(1);
-                        self.memo_cache_valid = false;
-                    }
-                    GitJobDone::ResourcesSynced {
-                        ok,
-                        message,
-                        synced_tables,
-                    } => {
-                        if ok {
-                            if let Some((vocab, exprs, grammar)) = synced_tables {
-                                store.push_undo();
-                                let (va, ea, ga) = merge_resources_only_into_bundle(
-                                    &mut store.bundle,
-                                    vocab,
-                                    exprs,
-                                    grammar,
-                                );
-                                self.feedback = Some((
+                        GitJobDone::ResourcesSynced {
+                            ok,
+                            message,
+                            synced_tables,
+                        } => {
+                            if ok {
+                                if let Some((vocab, exprs, grammar)) = synced_tables {
+                                    store.push_undo();
+                                    let (va, ea, ga) = merge_resources_only_into_bundle(
+                                        &mut store.bundle,
+                                        vocab,
+                                        exprs,
+                                        grammar,
+                                    );
+                                    self.feedback = Some((
                                     true,
                                     format!("{message}（合并至当前课程：词+{va} 表达+{ea} 语法+{ga}）"),
                                 ));
+                                } else {
+                                    self.feedback = Some((true, message));
+                                }
+                                should_refresh = true;
                             } else {
-                                self.feedback = Some((true, message));
+                                self.feedback = Some((false, message));
                             }
-                            should_refresh = true;
-                        } else {
-                            self.feedback = Some((false, message));
                         }
-                    }
-                    GitJobDone::AssetsTargetExists {
-                        target,
-                        file_count,
-                        lang,
-                    } => {
-                        self.pending_confirm = Some(PendingConfirm::OverwriteAssets {
+                        GitJobDone::AssetsTargetExists {
                             target,
                             file_count,
                             lang,
-                        });
+                        } => {
+                            self.pending_confirm = Some(PendingConfirm::OverwriteAssets {
+                                target,
+                                file_count,
+                                lang,
+                            });
+                        }
                     }
-                }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -735,7 +758,10 @@ pub fn show_git_library_view(
         let token = settings.git_lan_token.trim();
         let sig_changed = match &state.last_lan_settings_sig {
             Some((p, b, a, t)) => {
-                *p != port || b.as_str() != git_bin || a.as_str() != bind_addr || t.as_str() != token
+                *p != port
+                    || b.as_str() != git_bin
+                    || a.as_str() != bind_addr
+                    || t.as_str() != token
             }
             None => true,
         };
@@ -765,7 +791,8 @@ pub fn show_git_library_view(
     state.poll_file_viewer();
     state.ensure_path_probes(store);
     if state.running || state.lan_starting || state.ips_fetching {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(120));
     }
     if state.lan_handle.is_some() {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -850,9 +877,7 @@ fn derive_clone_target(clone_root: &str, url: &str) -> String {
     let sanitized: String = tail
         .chars()
         .map(|c| {
-            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-                || c.is_control()
-            {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
                 '-'
             } else {
                 c
@@ -871,6 +896,98 @@ fn derive_clone_target(clone_root: &str, url: &str) -> String {
 fn show_sync_tab(
     ui: &mut Ui,
     store: &mut CourseStore,
+    state: &mut GitLibraryState,
+    settings: &AppSettings,
+) -> GitLibraryAction {
+    let action = show_sync_transport_controls(ui, state, settings);
+
+    let Some(repo) = state.repo(settings) else {
+        ui.weak("请先选择本地 Git 仓库目录。");
+        return action;
+    };
+    if !state.cached_is_git_repo {
+        ui.colored_label(WARN_AMBER, "当前目录尚未初始化为 Git 仓库（缺少 .git）。");
+        return action;
+    }
+
+    ui.add_space(6.0);
+    show_sync_branch_actions(ui, store, state, settings, &repo);
+
+    let p_git = crate::theme::palette(ui.ctx());
+    if state.pull_conflict {
+        crate::ui_kit::accent_card(ui, p_git.warn, |ui| {
+            ui.colored_label(p_git.warn, "拉取存在分叉或本地冲突，请选择处理方案：");
+            ui.horizontal_wrapped(|ui| {
+                for (label, strat) in [
+                    ("Rebase 变基拉取", ConflictStrategy::Rebase),
+                    ("Stash + Pull + Pop", ConflictStrategy::StashPullPop),
+                    ("放弃本次合并", ConflictStrategy::Abort),
+                ] {
+                    if ui
+                        .add_enabled(!state.running, egui::Button::new(label))
+                        .clicked()
+                    {
+                        let r = repo.clone();
+                        state.spawn_job(move || match r.resolve_pull_conflict(strat) {
+                            Ok(msg) => GitJobDone::Command {
+                                ok: true,
+                                message: msg,
+                                refresh_repo: true,
+                                open_dir: None,
+                                pull_conflict: false,
+                                mutated_worktree: strat != ConflictStrategy::Abort,
+                                synced_remote: strat != ConflictStrategy::Abort,
+                            },
+                            Err(e) => GitJobDone::Command {
+                                ok: false,
+                                message: e.to_string(),
+                                refresh_repo: true,
+                                open_dir: None,
+                                pull_conflict: true,
+                                mutated_worktree: false,
+                                synced_remote: false,
+                            },
+                        });
+                    }
+                }
+            });
+        });
+    }
+
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("提交说明:");
+        let cw = crate::ui_kit::clamped_field_width(ui, 340.0, 128.0);
+        ui.add(TextEdit::singleline(&mut state.commit_message).desired_width(cw));
+        if ui
+            .add_enabled(!state.running, egui::Button::new("确认并推送..."))
+            .clicked()
+        {
+            state.pending_confirm = Some(PendingConfirm::PushConfirm {
+                message: state.commit_message.clone(),
+            });
+        }
+    });
+
+    ui.separator();
+    ui.label(RichText::new("变更预览 (git status -s / diff --stat):").strong());
+    ScrollArea::vertical()
+        .id_salt("git_status_scroll")
+        .max_height(180.0)
+        .show(ui, |ui| {
+            let text = if state.status_short.is_empty() {
+                "工作区干净".to_string()
+            } else {
+                format!("{}\n\n{}", state.status_short, state.diff_stat)
+            };
+            ui.monospace(text);
+        });
+
+    action
+}
+
+fn show_sync_transport_controls(
+    ui: &mut Ui,
     state: &mut GitLibraryState,
     settings: &AppSettings,
 ) -> GitLibraryAction {
@@ -895,9 +1012,7 @@ fn show_sync_tab(
         {
             state.refresh_async(settings);
         }
-        if state.cached_has_index_json
-            && ui.button("📖 在编辑器打开此库").clicked()
-        {
+        if state.cached_has_index_json && ui.button("📖 在编辑器打开此库").clicked() {
             action = GitLibraryAction::RequestOpenCourse(PathBuf::from(state.local_dir.trim()));
         }
     });
@@ -940,7 +1055,10 @@ fn show_sync_tab(
             match store_https_token(&target_url, &state.https_token_input) {
                 Ok(()) => {
                     state.https_token_input.clear();
-                    state.feedback = Some((true, "已将 HTTPS 令牌安全存入系统凭据库 (OS Keyring)".to_string()));
+                    state.feedback = Some((
+                        true,
+                        "已将 HTTPS 令牌安全存入系统凭据库 (OS Keyring)".to_string(),
+                    ));
                 }
                 Err(e) => state.feedback = Some((false, e)),
             }
@@ -964,16 +1082,16 @@ fn show_sync_tab(
         }
     });
 
-    let Some(repo) = state.repo(settings) else {
-        ui.weak("请先选择本地 Git 仓库目录。");
-        return action;
-    };
-    if !state.cached_is_git_repo {
-        ui.colored_label(WARN_AMBER, "当前目录尚未初始化为 Git 仓库（缺少 .git）。");
-        return action;
-    }
+    action
+}
 
-    ui.add_space(6.0);
+fn show_sync_branch_actions(
+    ui: &mut Ui,
+    store: &CourseStore,
+    state: &mut GitLibraryState,
+    settings: &AppSettings,
+    repo: &GitRepo,
+) {
     ui.horizontal_wrapped(|ui| {
         let (ahead, behind) = state.ahead_behind;
         ui.colored_label(
@@ -1094,7 +1212,10 @@ fn show_sync_tab(
         }
         ui.add(TextEdit::singleline(&mut state.assets_lang_override).desired_width(48.0));
         if ui
-            .add_enabled(!state.running, egui::Button::new("📦 复制到 assets/courses"))
+            .add_enabled(
+                !state.running,
+                egui::Button::new("📦 复制到 assets/courses"),
+            )
             .clicked()
         {
             let r = repo.clone();
@@ -1142,78 +1263,6 @@ fn show_sync_tab(
             });
         }
     });
-
-    let p_git = crate::theme::palette(ui.ctx());
-    if state.pull_conflict {
-        crate::ui_kit::accent_card(ui, p_git.warn, |ui| {
-            ui.colored_label(p_git.warn, "拉取存在分叉或本地冲突，请选择处理方案：");
-            ui.horizontal_wrapped(|ui| {
-                for (label, strat) in [
-                    ("Rebase 变基拉取", ConflictStrategy::Rebase),
-                    ("Stash + Pull + Pop", ConflictStrategy::StashPullPop),
-                    ("放弃本次合并", ConflictStrategy::Abort),
-                ] {
-                    if ui
-                        .add_enabled(!state.running, egui::Button::new(label))
-                        .clicked()
-                    {
-                        let r = repo.clone();
-                        state.spawn_job(move || match r.resolve_pull_conflict(strat) {
-                            Ok(msg) => GitJobDone::Command {
-                                ok: true,
-                                message: msg,
-                                refresh_repo: true,
-                                open_dir: None,
-                                pull_conflict: false,
-                                mutated_worktree: strat != ConflictStrategy::Abort,
-                                synced_remote: strat != ConflictStrategy::Abort,
-                            },
-                            Err(e) => GitJobDone::Command {
-                                ok: false,
-                                message: e.to_string(),
-                                refresh_repo: true,
-                                open_dir: None,
-                                pull_conflict: true,
-                                mutated_worktree: false,
-                                synced_remote: false,
-                            },
-                        });
-                    }
-                }
-            });
-        });
-    }
-
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.label("提交说明:");
-        let cw = crate::ui_kit::clamped_field_width(ui, 340.0, 128.0);
-        ui.add(TextEdit::singleline(&mut state.commit_message).desired_width(cw));
-        if ui
-            .add_enabled(!state.running, egui::Button::new("确认并推送..."))
-            .clicked()
-        {
-            state.pending_confirm = Some(PendingConfirm::PushConfirm {
-                message: state.commit_message.clone(),
-            });
-        }
-    });
-
-    ui.separator();
-    ui.label(RichText::new("变更预览 (git status -s / diff --stat):").strong());
-    ScrollArea::vertical()
-        .id_salt("git_status_scroll")
-        .max_height(180.0)
-        .show(ui, |ui| {
-            let text = if state.status_short.is_empty() {
-                "工作区干净".to_string()
-            } else {
-                format!("{}\n\n{}", state.status_short, state.diff_stat)
-            };
-            ui.monospace(text);
-        });
-
-    action
 }
 
 fn show_remotes_tab(
@@ -1617,50 +1666,48 @@ fn show_files_tab(
                     continue;
                 };
                 ui.push_id(row_idx, |ui| {
-                    ui.horizontal(|ui| {
-                        match row {
-                            FlatFileRow::Dir {
-                                depth,
-                                id,
-                                name,
-                                open,
-                                child_count,
-                            } => {
-                                if *depth > 0 {
-                                    ui.add_space((*depth as f32) * 16.0);
-                                }
-                                let arrow = if *open { "▾" } else { "▸" };
-                                if ui
-                                    .selectable_label(
-                                        false,
-                                        RichText::new(format!("{arrow} 📁 {name} ({child_count})")),
-                                    )
-                                    .clicked()
-                                {
-                                    toggle_dir = Some((id.clone(), !*open));
-                                }
+                    ui.horizontal(|ui| match row {
+                        FlatFileRow::Dir {
+                            depth,
+                            id,
+                            name,
+                            open,
+                            child_count,
+                        } => {
+                            if *depth > 0 {
+                                ui.add_space((*depth as f32) * 16.0);
                             }
-                            FlatFileRow::File {
-                                depth,
-                                name,
-                                full_rel,
-                                is_index_json,
-                            } => {
-                                if *depth > 0 {
-                                    ui.add_space((*depth as f32) * 16.0);
-                                }
-                                let lbl = ui.selectable_label(false, RichText::new(name).monospace());
-                                if lbl.double_clicked() {
-                                    let abs = local_root.join(full_rel);
-                                    open_request = Some((abs, full_rel.clone()));
-                                }
-                                if *is_index_json {
-                                    if let Some(dir) =
-                                        local_root.join(full_rel).parent().map(PathBuf::from)
-                                    {
-                                        if ui.small_button("📖 打开此课程").clicked() {
-                                            action = GitLibraryAction::RequestOpenCourse(dir);
-                                        }
+                            let arrow = if *open { "▾" } else { "▸" };
+                            if ui
+                                .selectable_label(
+                                    false,
+                                    RichText::new(format!("{arrow} 📁 {name} ({child_count})")),
+                                )
+                                .clicked()
+                            {
+                                toggle_dir = Some((id.clone(), !*open));
+                            }
+                        }
+                        FlatFileRow::File {
+                            depth,
+                            name,
+                            full_rel,
+                            is_index_json,
+                        } => {
+                            if *depth > 0 {
+                                ui.add_space((*depth as f32) * 16.0);
+                            }
+                            let lbl = ui.selectable_label(false, RichText::new(name).monospace());
+                            if lbl.double_clicked() {
+                                let abs = local_root.join(full_rel);
+                                open_request = Some((abs, full_rel.clone()));
+                            }
+                            if *is_index_json {
+                                if let Some(dir) =
+                                    local_root.join(full_rel).parent().map(PathBuf::from)
+                                {
+                                    if ui.small_button("📖 打开此课程").clicked() {
+                                        action = GitLibraryAction::RequestOpenCourse(dir);
                                     }
                                 }
                             }
@@ -1794,7 +1841,10 @@ fn show_lan_share_tab(
                 state.feedback = Some((true, "LAN 服务已停止".to_string()));
             }
             if ui
-                .add_enabled(!state.ips_fetching, egui::Button::new("🔄 刷新本机 IP").small())
+                .add_enabled(
+                    !state.ips_fetching,
+                    egui::Button::new("🔄 刷新本机 IP").small(),
+                )
                 .clicked()
             {
                 state.spawn_ips_refresh();
@@ -1808,7 +1858,11 @@ fn show_lan_share_tab(
     if let Some(handle) = &state.lan_handle {
         ui.separator();
         let port = handle.bound_addr.port();
-        ui.label(RichText::new("本机局域网共享地址:").strong().color(BRAND_TEAL));
+        ui.label(
+            RichText::new("本机局域网共享地址:")
+                .strong()
+                .color(BRAND_TEAL),
+        );
         for ip in &state.cached_local_ips {
             let url = format!("http://{ip}:{port}/");
             ui.horizontal(|ui| {
@@ -1820,7 +1874,11 @@ fn show_lan_share_tab(
             });
         }
         let peers = handle.active_peers();
-        ui.label(format!("在线客户端 ({}): {}", peers.len(), peers.join(", ")));
+        ui.label(format!(
+            "在线客户端 ({}): {}",
+            peers.len(),
+            peers.join(", ")
+        ));
         ScrollArea::vertical()
             .id_salt("lan_logs_scroll")
             .max_height(150.0)
@@ -1899,12 +1957,13 @@ fn show_memo_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSetting
         let mw = crate::ui_kit::clamped_field_width(ui, 400.0, 108.0);
         let input_resp = ui.add(
             TextEdit::singleline(&mut state.memo_input)
-                .hint_text("输入团队留言（回车发送；仅提交 .collaboration_memo.json 并同步远端）...")
+                .hint_text(
+                    "输入团队留言（回车发送；仅提交 .collaboration_memo.json 并同步远端）...",
+                )
                 .desired_width(mw),
         );
-        let enter_send = input_resp.lost_focus()
-            && ui.input(|i| i.key_pressed(Key::Enter))
-            && !state.running;
+        let enter_send =
+            input_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !state.running;
         if (enter_send
             || ui
                 .add_enabled(!state.running, egui::Button::new("发送并同步"))
@@ -1917,26 +1976,28 @@ fn show_memo_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSetting
             let parent = state.memo_reply_to.clone();
             state.memo_input.clear();
             state.memo_reply_to = None;
-            state.spawn_job(move || match post_memo_and_sync(&r, &author, &content, parent) {
-                Ok(_) => GitJobDone::Command {
-                    ok: true,
-                    message: "留言已发布并同步".to_string(),
-                    refresh_repo: true,
-                    open_dir: None,
-                    pull_conflict: false,
-                    mutated_worktree: false,
-                    synced_remote: true,
+            state.spawn_job(
+                move || match post_memo_and_sync(&r, &author, &content, parent) {
+                    Ok(_) => GitJobDone::Command {
+                        ok: true,
+                        message: "留言已发布并同步".to_string(),
+                        refresh_repo: true,
+                        open_dir: None,
+                        pull_conflict: false,
+                        mutated_worktree: false,
+                        synced_remote: true,
+                    },
+                    Err(e) => GitJobDone::Command {
+                        ok: false,
+                        message: format!("留言同步失败：{e}"),
+                        refresh_repo: true,
+                        open_dir: None,
+                        pull_conflict: false,
+                        mutated_worktree: false,
+                        synced_remote: false,
+                    },
                 },
-                Err(e) => GitJobDone::Command {
-                    ok: false,
-                    message: format!("留言同步失败：{e}"),
-                    refresh_repo: true,
-                    open_dir: None,
-                    pull_conflict: false,
-                    mutated_worktree: false,
-                    synced_remote: false,
-                },
-            });
+            );
         }
     });
 
@@ -2010,35 +2071,37 @@ fn show_memo_tab(ui: &mut Ui, state: &mut GitLibraryState, settings: &AppSetting
         state.memo_edit_id = None;
         let r = repo.clone();
         let actor = locked_user;
-        state.spawn_job(move || match edit_memo_and_sync(&r, &mid, &actor, &content) {
-            Ok(true) => GitJobDone::Command {
-                ok: true,
-                message: "留言已更新并同步".to_string(),
-                refresh_repo: true,
-                open_dir: None,
-                pull_conflict: false,
-                mutated_worktree: false,
-                synced_remote: true,
+        state.spawn_job(
+            move || match edit_memo_and_sync(&r, &mid, &actor, &content) {
+                Ok(true) => GitJobDone::Command {
+                    ok: true,
+                    message: "留言已更新并同步".to_string(),
+                    refresh_repo: true,
+                    open_dir: None,
+                    pull_conflict: false,
+                    mutated_worktree: false,
+                    synced_remote: true,
+                },
+                Ok(false) => GitJobDone::Command {
+                    ok: false,
+                    message: "仅作者本人可编辑此留言".to_string(),
+                    refresh_repo: false,
+                    open_dir: None,
+                    pull_conflict: false,
+                    mutated_worktree: false,
+                    synced_remote: false,
+                },
+                Err(e) => GitJobDone::Command {
+                    ok: false,
+                    message: format!("更新留言同步失败：{e}"),
+                    refresh_repo: true,
+                    open_dir: None,
+                    pull_conflict: false,
+                    mutated_worktree: false,
+                    synced_remote: false,
+                },
             },
-            Ok(false) => GitJobDone::Command {
-                ok: false,
-                message: "仅作者本人可编辑此留言".to_string(),
-                refresh_repo: false,
-                open_dir: None,
-                pull_conflict: false,
-                mutated_worktree: false,
-                synced_remote: false,
-            },
-            Err(e) => GitJobDone::Command {
-                ok: false,
-                message: format!("更新留言同步失败：{e}"),
-                refresh_repo: true,
-                open_dir: None,
-                pull_conflict: false,
-                mutated_worktree: false,
-                synced_remote: false,
-            },
-        });
+        );
     }
 }
 
@@ -2114,301 +2177,377 @@ fn show_confirm_modal(
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| match &confirm {
             PendingConfirm::PushConfirm { message } => {
-                ui.label(RichText::new("确认提交并推送当前仓库变更？").strong());
-                ui.label(format!("提交说明：{message}"));
-                if store.is_dirty() && state.repo_matches_open_course(store) {
-                    ui.colored_label(
-                        WARN_AMBER,
-                        "检测到当前打开的课程有未保存改动，推送前将自动校验并保存课程。",
-                    );
-                }
-                ui.separator();
-                ScrollArea::vertical()
-                    .id_salt("push_confirm_diff")
-                    .max_height(140.0)
-                    .show(ui, |ui| {
-                        let summary = if state.status_short.is_empty() {
-                            "（工作区无新改动，仅推送已有本地提交）".to_string()
-                        } else {
-                            format!("{}\n\n{}", state.status_short, state.diff_stat)
-                        };
-                        ui.monospace(summary);
-                    });
-                ui.horizontal(|ui| {
-                    if ui.button("✅ 确认提交并推送").clicked() {
-                        close = true;
-                        let mut ok_to_push = true;
-                        if store.is_dirty() && state.repo_matches_open_course(store) {
-                            let res = store.save_with_validator(&NativeCourseValidator);
-                            if !res.ok {
-                                state.feedback = Some((
-                                    false,
-                                    format!("推送前自动保存课程失败，已取消推送：{}", res.message),
-                                ));
-                                ok_to_push = false;
-                            }
-                        }
-                        if ok_to_push {
-                            if let Some(r) = state.repo(settings) {
-                                let msg = message.clone();
-                                state.spawn_job(move || match r.commit_and_push(&msg) {
-                                    Ok(out) => GitJobDone::Command {
-                                        ok: true,
-                                        message: if out.is_empty() {
-                                            "推送成功".to_string()
-                                        } else {
-                                            out
-                                        },
-                                        refresh_repo: true,
-                                        open_dir: None,
-                                        pull_conflict: false,
-                                        mutated_worktree: false,
-                                        synced_remote: true,
-                                    },
-                                    Err(e) => GitJobDone::Command {
-                                        ok: false,
-                                        message: e.to_string(),
-                                        refresh_repo: true,
-                                        open_dir: None,
-                                        pull_conflict: false,
-                                        mutated_worktree: false,
-                                        synced_remote: false,
-                                    },
-                                });
-                            }
-                        }
-                    }
-                    if ui.button("取消").clicked() {
-                        close = true;
-                    }
-                });
+                close = show_confirm_push(ui, store, state, settings, message);
             }
             PendingConfirm::SoftReset { hash, subject } => {
-                ui.colored_label(
-                    WARN_AMBER,
-                    RichText::new(format!("确认软重置 (git reset --soft {hash})？")).strong(),
-                );
-                ui.label(format!("目标提交：{subject}"));
-                ui.label("将移动分支指针至该提交，工作区与暂存区改动会被保留。");
-                ui.horizontal(|ui| {
-                    if ui.button("⏪ 确认软重置").clicked() {
-                        close = true;
-                        if let Some(r) = state.repo(settings) {
-                            let h = hash.clone();
-                            state.spawn_job(move || match r.reset_to(&h, false) {
-                                Ok(_) => GitJobDone::Command {
-                                    ok: true,
-                                    message: format!("已 reset --soft 至 {h}"),
-                                    refresh_repo: true,
-                                    open_dir: None,
-                                    pull_conflict: false,
-                                    mutated_worktree: false,
-                                    synced_remote: false,
-                                },
-                                Err(e) => GitJobDone::Command {
-                                    ok: false,
-                                    message: e.to_string(),
-                                    refresh_repo: false,
-                                    open_dir: None,
-                                    pull_conflict: false,
-                                    mutated_worktree: false,
-                                    synced_remote: false,
-                                },
-                            });
-                        }
-                    }
-                    if ui.button("取消").clicked() {
-                        close = true;
-                    }
-                });
+                close = show_confirm_soft_reset(ui, state, settings, hash, subject);
             }
             PendingConfirm::OverwriteAssets {
                 target,
                 file_count,
                 lang,
             } => {
-                ui.colored_label(
-                    WARN_AMBER,
-                    RichText::new(format!(
-                        "目标目录已存在且非空（共 {file_count} 个文件）：{}",
-                        target.display()
-                    ))
-                    .strong(),
+                close = show_confirm_overwrite_assets(
+                    ui,
+                    store,
+                    state,
+                    settings,
+                    target,
+                    *file_count,
+                    lang,
                 );
-                ui.label("确认覆盖复制当前仓库内容至该目录？");
-                ui.horizontal(|ui| {
-                    if ui.button("✅ 确认覆盖复制").clicked() {
-                        close = true;
-                        if let Some(r) = state.repo(settings) {
-                            let custom_root = {
-                                let s = settings.git_assets_repo_root.trim();
-                                if !s.is_empty() {
-                                    Some(PathBuf::from(s))
-                                } else {
-                                    store.course_dir.as_ref().and_then(|d| {
-                                        d.ancestors()
-                                            .find(|a| a.join("assets/courses").is_dir())
-                                            .map(Path::to_path_buf)
-                                    })
-                                }
-                            };
-                            let lang_c = lang.clone();
-                            state.spawn_job(move || {
-                                match copy_to_assets_checked(
-                                    &r.dir,
-                                    custom_root.as_deref(),
-                                    &lang_c,
-                                    true,
-                                ) {
-                                    Ok(dest) => GitJobDone::Command {
-                                        ok: true,
-                                        message: format!("已覆盖复制完整课程树至 {}", dest.display()),
-                                        refresh_repo: false,
-                                        open_dir: None,
-                                        pull_conflict: false,
-                                        mutated_worktree: false,
-                                        synced_remote: false,
-                                    },
-                                    Err(e) => GitJobDone::Command {
-                                        ok: false,
-                                        message: e.to_string(),
-                                        refresh_repo: false,
-                                        open_dir: None,
-                                        pull_conflict: false,
-                                        mutated_worktree: false,
-                                        synced_remote: false,
-                                    },
-                                }
-                            });
-                        }
-                    }
-                    if ui.button("取消").clicked() {
-                        close = true;
-                    }
-                });
             }
             PendingConfirm::HardReset { hash, subject } => {
-                ui.colored_label(
-                    DANGER_RED,
-                    RichText::new(format!("危险操作：强制重置 (git reset --hard {hash})")).strong(),
-                );
-                ui.label(format!("目标提交：{subject}"));
-                ui.label("所有未提交的本地修改将被永久丢弃且无法撤销！");
-                ui.horizontal(|ui| {
-                    if ui.button("⚠ 确认强制重置").clicked() {
-                        close = true;
-                        if let Some(r) = state.repo(settings) {
-                            let h = hash.clone();
-                            state.spawn_job(move || match r.reset_to(&h, true) {
-                                Ok(_) => GitJobDone::Command {
-                                    ok: true,
-                                    message: format!("已 reset --hard 至 {h}"),
-                                    refresh_repo: true,
-                                    open_dir: None,
-                                    pull_conflict: false,
-                                    mutated_worktree: true,
-                                    synced_remote: false,
-                                },
-                                Err(e) => GitJobDone::Command {
-                                    ok: false,
-                                    message: e.to_string(),
-                                    refresh_repo: false,
-                                    open_dir: None,
-                                    pull_conflict: false,
-                                    mutated_worktree: false,
-                                    synced_remote: false,
-                                },
-                            });
-                        }
-                    }
-                    if ui.button("取消").clicked() {
-                        close = true;
-                    }
-                });
+                close = show_confirm_hard_reset(ui, state, settings, hash, subject);
             }
             PendingConfirm::DeleteBranch { name } => {
-                ui.label(RichText::new(format!("确认删除本地分支 `{name}`？")).strong());
-                ui.horizontal(|ui| {
-                    if ui.button("🗑 确认删除").clicked() {
-                        close = true;
-                        if let Some(r) = state.repo(settings) {
-                            let n = name.clone();
-                            state.spawn_job(move || match r.delete_branch(&n) {
-                                Ok(_) => GitJobDone::Command {
-                                    ok: true,
-                                    message: format!("已删除分支 {n}"),
-                                    refresh_repo: true,
-                                    open_dir: None,
-                                    pull_conflict: false,
-                                    mutated_worktree: false,
-                                    synced_remote: false,
-                                },
-                                Err(e) => GitJobDone::Command {
-                                    ok: false,
-                                    message: e.to_string(),
-                                    refresh_repo: false,
-                                    open_dir: None,
-                                    pull_conflict: false,
-                                    mutated_worktree: false,
-                                    synced_remote: false,
-                                },
-                            });
-                        }
-                    }
-                    if ui.button("取消").clicked() {
-                        close = true;
-                    }
-                });
+                close = show_confirm_delete_branch(ui, state, settings, name);
             }
             PendingConfirm::DeleteMemo { id, preview } => {
-                ui.label(RichText::new("确认删除此留言及其所有子回复？").strong());
-                ui.weak(format!("「{preview}」"));
-                ui.horizontal(|ui| {
-                    if ui.button("🗑 确认删除并同步").clicked() {
-                        close = true;
-                        if let Some(r) = state.repo(settings) {
-                            let mid = id.clone();
-                            let actor = state.memo_author.clone();
-                            state.spawn_job(move || match delete_memo_and_sync(&r, &mid, &actor) {
-                                Ok(true) => GitJobDone::Command {
-                                    ok: true,
-                                    message: "留言已删除并同步远端".to_string(),
-                                    refresh_repo: true,
-                                    open_dir: None,
-                                    pull_conflict: false,
-                                    mutated_worktree: false,
-                                    synced_remote: true,
-                                },
-                                Ok(false) => GitJobDone::Command {
-                                    ok: false,
-                                    message: "仅作者本人可删除此留言".to_string(),
-                                    refresh_repo: false,
-                                    open_dir: None,
-                                    pull_conflict: false,
-                                    mutated_worktree: false,
-                                    synced_remote: false,
-                                },
-                                Err(e) => GitJobDone::Command {
-                                    ok: false,
-                                    message: format!("删除留言同步失败：{e}"),
-                                    refresh_repo: true,
-                                    open_dir: None,
-                                    pull_conflict: false,
-                                    mutated_worktree: false,
-                                    synced_remote: false,
-                                },
-                            });
-                        }
-                    }
-                    if ui.button("取消").clicked() {
-                        close = true;
-                    }
-                });
+                close = show_confirm_delete_memo(ui, state, settings, id, preview);
             }
         });
     if close {
         state.pending_confirm = None;
     }
+}
+
+fn show_confirm_push(
+    ui: &mut Ui,
+    store: &mut CourseStore,
+    state: &mut GitLibraryState,
+    settings: &AppSettings,
+    message: &str,
+) -> bool {
+    let mut close = false;
+    ui.label(RichText::new("确认提交并推送当前仓库变更？").strong());
+    ui.label(format!("提交说明：{message}"));
+    if store.is_dirty() && state.repo_matches_open_course(store) {
+        ui.colored_label(
+            WARN_AMBER,
+            "检测到当前打开的课程有未保存改动，推送前将自动校验并保存课程。",
+        );
+    }
+    ui.separator();
+    ScrollArea::vertical()
+        .id_salt("push_confirm_diff")
+        .max_height(140.0)
+        .show(ui, |ui| {
+            let summary = if state.status_short.is_empty() {
+                "（工作区无新改动，仅推送已有本地提交）".to_string()
+            } else {
+                format!("{}\n\n{}", state.status_short, state.diff_stat)
+            };
+            ui.monospace(summary);
+        });
+    ui.horizontal(|ui| {
+        if ui.button("✅ 确认提交并推送").clicked() {
+            close = true;
+            let mut ok_to_push = true;
+            if store.is_dirty() && state.repo_matches_open_course(store) {
+                let res = store.save_with_validator(&NativeCourseValidator);
+                if !res.ok {
+                    state.feedback = Some((
+                        false,
+                        format!("推送前自动保存课程失败，已取消推送：{}", res.message),
+                    ));
+                    ok_to_push = false;
+                }
+            }
+            if ok_to_push {
+                if let Some(r) = state.repo(settings) {
+                    let msg = message.to_string();
+                    state.spawn_job(move || match r.commit_and_push(&msg) {
+                        Ok(out) => GitJobDone::Command {
+                            ok: true,
+                            message: if out.is_empty() {
+                                "推送成功".to_string()
+                            } else {
+                                out
+                            },
+                            refresh_repo: true,
+                            open_dir: None,
+                            pull_conflict: false,
+                            mutated_worktree: false,
+                            synced_remote: true,
+                        },
+                        Err(e) => GitJobDone::Command {
+                            ok: false,
+                            message: e.to_string(),
+                            refresh_repo: true,
+                            open_dir: None,
+                            pull_conflict: false,
+                            mutated_worktree: false,
+                            synced_remote: false,
+                        },
+                    });
+                }
+            }
+        }
+        if ui.button("取消").clicked() {
+            close = true;
+        }
+    });
+    close
+}
+
+fn show_confirm_soft_reset(
+    ui: &mut Ui,
+    state: &mut GitLibraryState,
+    settings: &AppSettings,
+    hash: &str,
+    subject: &str,
+) -> bool {
+    let mut close = false;
+    ui.colored_label(
+        WARN_AMBER,
+        RichText::new(format!("确认软重置 (git reset --soft {hash})？")).strong(),
+    );
+    ui.label(format!("目标提交：{subject}"));
+    ui.label("将移动分支指针至该提交，工作区与暂存区改动会被保留。");
+    ui.horizontal(|ui| {
+        if ui.button("⏪ 确认软重置").clicked() {
+            close = true;
+            if let Some(r) = state.repo(settings) {
+                let h = hash.to_string();
+                state.spawn_job(move || match r.reset_to(&h, false) {
+                    Ok(_) => GitJobDone::Command {
+                        ok: true,
+                        message: format!("已 reset --soft 至 {h}"),
+                        refresh_repo: true,
+                        open_dir: None,
+                        pull_conflict: false,
+                        mutated_worktree: false,
+                        synced_remote: false,
+                    },
+                    Err(e) => GitJobDone::Command {
+                        ok: false,
+                        message: e.to_string(),
+                        refresh_repo: false,
+                        open_dir: None,
+                        pull_conflict: false,
+                        mutated_worktree: false,
+                        synced_remote: false,
+                    },
+                });
+            }
+        }
+        if ui.button("取消").clicked() {
+            close = true;
+        }
+    });
+    close
+}
+
+fn show_confirm_overwrite_assets(
+    ui: &mut Ui,
+    store: &CourseStore,
+    state: &mut GitLibraryState,
+    settings: &AppSettings,
+    target: &Path,
+    file_count: usize,
+    lang: &str,
+) -> bool {
+    let mut close = false;
+    ui.colored_label(
+        WARN_AMBER,
+        RichText::new(format!(
+            "目标目录已存在且非空（共 {file_count} 个文件）：{}",
+            target.display()
+        ))
+        .strong(),
+    );
+    ui.label("确认覆盖复制当前仓库内容至该目录？");
+    ui.horizontal(|ui| {
+        if ui.button("✅ 确认覆盖复制").clicked() {
+            close = true;
+            if let Some(r) = state.repo(settings) {
+                let custom_root = {
+                    let s = settings.git_assets_repo_root.trim();
+                    if !s.is_empty() {
+                        Some(PathBuf::from(s))
+                    } else {
+                        store.course_dir.as_ref().and_then(|d| {
+                            d.ancestors()
+                                .find(|a| a.join("assets/courses").is_dir())
+                                .map(Path::to_path_buf)
+                        })
+                    }
+                };
+                let lang_c = lang.to_string();
+                state.spawn_job(move || {
+                    match copy_to_assets_checked(&r.dir, custom_root.as_deref(), &lang_c, true) {
+                        Ok(dest) => GitJobDone::Command {
+                            ok: true,
+                            message: format!("已覆盖复制完整课程树至 {}", dest.display()),
+                            refresh_repo: false,
+                            open_dir: None,
+                            pull_conflict: false,
+                            mutated_worktree: false,
+                            synced_remote: false,
+                        },
+                        Err(e) => GitJobDone::Command {
+                            ok: false,
+                            message: e.to_string(),
+                            refresh_repo: false,
+                            open_dir: None,
+                            pull_conflict: false,
+                            mutated_worktree: false,
+                            synced_remote: false,
+                        },
+                    }
+                });
+            }
+        }
+        if ui.button("取消").clicked() {
+            close = true;
+        }
+    });
+    close
+}
+
+fn show_confirm_hard_reset(
+    ui: &mut Ui,
+    state: &mut GitLibraryState,
+    settings: &AppSettings,
+    hash: &str,
+    subject: &str,
+) -> bool {
+    let mut close = false;
+    ui.colored_label(
+        DANGER_RED,
+        RichText::new(format!("危险操作：强制重置 (git reset --hard {hash})")).strong(),
+    );
+    ui.label(format!("目标提交：{subject}"));
+    ui.label("所有未提交的本地修改将被永久丢弃且无法撤销！");
+    ui.horizontal(|ui| {
+        if ui.button("⚠ 确认强制重置").clicked() {
+            close = true;
+            if let Some(r) = state.repo(settings) {
+                let h = hash.to_string();
+                state.spawn_job(move || match r.reset_to(&h, true) {
+                    Ok(_) => GitJobDone::Command {
+                        ok: true,
+                        message: format!("已 reset --hard 至 {h}"),
+                        refresh_repo: true,
+                        open_dir: None,
+                        pull_conflict: false,
+                        mutated_worktree: true,
+                        synced_remote: false,
+                    },
+                    Err(e) => GitJobDone::Command {
+                        ok: false,
+                        message: e.to_string(),
+                        refresh_repo: false,
+                        open_dir: None,
+                        pull_conflict: false,
+                        mutated_worktree: false,
+                        synced_remote: false,
+                    },
+                });
+            }
+        }
+        if ui.button("取消").clicked() {
+            close = true;
+        }
+    });
+    close
+}
+
+fn show_confirm_delete_branch(
+    ui: &mut Ui,
+    state: &mut GitLibraryState,
+    settings: &AppSettings,
+    name: &str,
+) -> bool {
+    let mut close = false;
+    ui.label(RichText::new(format!("确认删除本地分支 `{name}`？")).strong());
+    ui.horizontal(|ui| {
+        if ui.button("🗑 确认删除").clicked() {
+            close = true;
+            if let Some(r) = state.repo(settings) {
+                let n = name.to_string();
+                state.spawn_job(move || match r.delete_branch(&n) {
+                    Ok(_) => GitJobDone::Command {
+                        ok: true,
+                        message: format!("已删除分支 {n}"),
+                        refresh_repo: true,
+                        open_dir: None,
+                        pull_conflict: false,
+                        mutated_worktree: false,
+                        synced_remote: false,
+                    },
+                    Err(e) => GitJobDone::Command {
+                        ok: false,
+                        message: e.to_string(),
+                        refresh_repo: false,
+                        open_dir: None,
+                        pull_conflict: false,
+                        mutated_worktree: false,
+                        synced_remote: false,
+                    },
+                });
+            }
+        }
+        if ui.button("取消").clicked() {
+            close = true;
+        }
+    });
+    close
+}
+
+fn show_confirm_delete_memo(
+    ui: &mut Ui,
+    state: &mut GitLibraryState,
+    settings: &AppSettings,
+    id: &str,
+    preview: &str,
+) -> bool {
+    let mut close = false;
+    ui.label(RichText::new("确认删除此留言及其所有子回复？").strong());
+    ui.weak(format!("「{preview}」"));
+    ui.horizontal(|ui| {
+        if ui.button("🗑 确认删除并同步").clicked() {
+            close = true;
+            if let Some(r) = state.repo(settings) {
+                let mid = id.to_string();
+                let actor = state.memo_author.clone();
+                state.spawn_job(move || match delete_memo_and_sync(&r, &mid, &actor) {
+                    Ok(true) => GitJobDone::Command {
+                        ok: true,
+                        message: "留言已删除并同步远端".to_string(),
+                        refresh_repo: true,
+                        open_dir: None,
+                        pull_conflict: false,
+                        mutated_worktree: false,
+                        synced_remote: true,
+                    },
+                    Ok(false) => GitJobDone::Command {
+                        ok: false,
+                        message: "仅作者本人可删除此留言".to_string(),
+                        refresh_repo: false,
+                        open_dir: None,
+                        pull_conflict: false,
+                        mutated_worktree: false,
+                        synced_remote: false,
+                    },
+                    Err(e) => GitJobDone::Command {
+                        ok: false,
+                        message: format!("删除留言同步失败：{e}"),
+                        refresh_repo: true,
+                        open_dir: None,
+                        pull_conflict: false,
+                        mutated_worktree: false,
+                        synced_remote: false,
+                    },
+                });
+            }
+        }
+        if ui.button("取消").clicked() {
+            close = true;
+        }
+    });
+    close
 }
 
 #[cfg(test)]

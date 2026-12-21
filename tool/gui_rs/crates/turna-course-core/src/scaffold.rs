@@ -1,6 +1,6 @@
 //! Course scaffolding and sample project generator.
 //!
-//! Mirrors `retired-python-gui/src/backend/course_scaffold.py`.
+//! Mirrors the retired Python editor.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -82,7 +82,11 @@ pub fn init_new_course(
         cfg.source_language.to_lowercase().as_str(),
         "chinese" | "zh" | "zh-cn" | "中文"
     );
-    let sec_desc = if is_zh { "示例章节" } else { "Sample section" };
+    let sec_desc = if is_zh {
+        "示例章节"
+    } else {
+        "Sample section"
+    };
 
     let vocab = sample_vocab(lang);
     let expressions = sample_expressions(lang);
@@ -208,8 +212,20 @@ fn sample_vocab(lang: &str) -> Vec<VocabEntry> {
     let pairs: &[(&str, &str, &str, &str, &str)] = if lang.eq_ignore_ascii_case("tr") {
         &[
             ("w-merhaba", "Merhaba", "你好", "greeting", "interjection"),
-            ("w-tesekkurler", "Teşekkürler", "谢谢", "greeting", "interjection"),
-            ("w-gule-gule", "Güle güle", "再见", "greeting", "interjection"),
+            (
+                "w-tesekkurler",
+                "Teşekkürler",
+                "谢谢",
+                "greeting",
+                "interjection",
+            ),
+            (
+                "w-gule-gule",
+                "Güle güle",
+                "再见",
+                "greeting",
+                "interjection",
+            ),
             ("w-su", "su", "水", "food", "noun"),
             ("w-cay", "çay", "茶", "food", "noun"),
         ]
@@ -260,9 +276,17 @@ fn sample_expressions(lang: &str) -> Vec<ExpressionEntry> {
 
 fn sample_grammar_points(lang: &str, expressions: &[ExpressionEntry]) -> Vec<GrammarPoint> {
     let (id, title, explanation) = if lang.eq_ignore_ascii_case("tr") {
-        ("g-greetings", "基础问候语", "用于日常见面与道别的常用礼貌表达。")
+        (
+            "g-greetings",
+            "基础问候语",
+            "用于日常见面与道别的常用礼貌表达。",
+        )
     } else {
-        ("g-greetings", "Basic Greetings", "Polite everyday greeting phrases.")
+        (
+            "g-greetings",
+            "Basic Greetings",
+            "Polite everyday greeting phrases.",
+        )
     };
     let ex_ids: Vec<String> = expressions.iter().map(|e| e.id.clone()).collect();
     vec![GrammarPoint {

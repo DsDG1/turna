@@ -1,6 +1,6 @@
 //! Lightweight LAN Smart HTTP Git server (`git http-backend` bridge over Tokio TCP).
 //!
-//! Mirrors `retired-python-gui/src/dialogs/git_library/lan_share.py`:
+//! Mirrors the retired Python editor:
 //! - Binds `0.0.0.0` or `127.0.0.1` with automatic port retry (up to 10 attempts)
 //! - Exact constant-time Bearer / Base64 Basic / `X-Turna-Token` authentication
 //! - Full writable `git push` support (`REMOTE_USER` + `-c http.receivepack=true` +
@@ -87,10 +87,7 @@ impl Drop for LanShareHandle {
 /// Start the LAN Git Smart HTTP server with up to 10 automatic port retries.
 pub async fn start_lan_share(cfg: LanShareConfig) -> Result<LanShareHandle, String> {
     if !cfg.repo_dir.is_dir() {
-        return Err(format!(
-            "共享仓库目录不存在：{}",
-            cfg.repo_dir.display()
-        ));
+        return Err(format!("共享仓库目录不存在：{}", cfg.repo_dir.display()));
     }
     let mut listener = None;
     let mut last_err = String::new();
@@ -393,7 +390,8 @@ async fn read_full_http_request(stream: &mut TcpStream) -> HttpRequestRead {
     let mut chunk = [0u8; 8192];
     let mut scanned_offset = 0usize;
     let header_end = loop {
-        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut chunk)).await
+        let Ok(Ok(n)) =
+            tokio::time::timeout(Duration::from_secs(30), stream.read(&mut chunk)).await
         else {
             return HttpRequestRead::Closed;
         };
@@ -402,7 +400,10 @@ async fn read_full_http_request(stream: &mut TcpStream) -> HttpRequestRead {
         }
         raw.extend_from_slice(&chunk[..n]);
         let search_start = scanned_offset.saturating_sub(3);
-        if let Some(rel) = raw[search_start..].windows(4).position(|w| w == b"\r\n\r\n") {
+        if let Some(rel) = raw[search_start..]
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+        {
             break search_start + rel;
         }
         scanned_offset = raw.len();
@@ -453,7 +454,9 @@ async fn read_full_http_request(stream: &mut TcpStream) -> HttpRequestRead {
                 return HttpRequestRead::Closed;
             };
             if n == 0 {
-                return HttpRequestRead::BadRequest("Truncated or invalid chunked transfer encoding");
+                return HttpRequestRead::BadRequest(
+                    "Truncated or invalid chunked transfer encoding",
+                );
             }
             body_buf.extend_from_slice(&chunk[..n]);
         }
@@ -592,10 +595,7 @@ async fn handle_connection(
 
     // Strict auth verification (Basic Base64 / Bearer / X-Turna-Token)
     if !verify_lan_auth_headers(&header_str, &cfg.access_token) {
-        push_log(
-            &logs,
-            format!("{ip} 401 Unauthorized - {method} {target}"),
-        );
+        push_log(&logs, format!("{ip} 401 Unauthorized - {method} {target}"));
         write_and_close(
             &mut stream,
             b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"TurnaGit\"\r\nContent-Length: 12\r\nConnection: close\r\n\r\nUnauthorized",
@@ -681,9 +681,11 @@ async fn handle_connection(
                 let _ = stdin.write_all(&body).await;
                 drop(stdin);
             }
-            let wait_res =
-                tokio::time::timeout(Duration::from_secs(CGI_TIMEOUT_SECS), child.wait_with_output())
-                    .await;
+            let wait_res = tokio::time::timeout(
+                Duration::from_secs(CGI_TIMEOUT_SECS),
+                child.wait_with_output(),
+            )
+            .await;
             match wait_res {
                 Ok(Ok(out)) => {
                     let stderr_raw = String::from_utf8_lossy(&out.stderr).trim().to_string();

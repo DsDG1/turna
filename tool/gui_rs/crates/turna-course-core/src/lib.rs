@@ -1,4 +1,6 @@
 pub mod anki_import;
+#[cfg(test)]
+mod cli_validator;
 pub mod diff;
 pub mod exchange;
 pub mod grading;
@@ -17,8 +19,8 @@ pub mod store;
 pub mod validator;
 
 pub use anki_import::{
-    convert_apkg_to_sections, parse_apkg, strip_html, AnkiCard, AnkiCollection, AnkiDeck,
-    AnkiNote, AnkiNotetype,
+    convert_apkg_to_sections, parse_apkg, strip_html, AnkiCard, AnkiCollection, AnkiDeck, AnkiNote,
+    AnkiNotetype,
 };
 pub use diff::{diff_bundles, diff_sections, DiffKind, StructuralDiffEntry, StructuralDiffReport};
 pub use exchange::{
@@ -79,13 +81,12 @@ pub use schema::{
 };
 pub use stats::{OverviewStats, SectionSummary};
 pub use store::{humanize_problem, CourseStore, SaveResult};
-pub use validator::{
-    CourseCliValidator, CourseValidator, NoopValidator, Problem, ProblemLevel, ValidationResult,
-};
+pub use validator::{CourseValidator, NoopValidator, Problem, ProblemLevel, ValidationResult};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli_validator::CourseCliValidator;
     use std::path::PathBuf;
 
     struct AlwaysFailValidator;
@@ -251,15 +252,26 @@ mod tests {
         let root = repo_root();
         if let Some(validator) = CourseCliValidator::discover(Some(&root)) {
             let res = validator.validate(tmp.path());
-            assert!(res.ok, "scaffold course failed validate: {:?}", res.problems);
+            assert!(
+                res.ok,
+                "scaffold course failed validate: {:?}",
+                res.problems
+            );
         }
     }
 
     #[test]
     fn grading_turkish_folding_and_read_aloud_lcs() {
         assert_eq!(fold_turkish("İstanbul Işık hâlâ"), "istanbul işik hala");
-        assert_eq!(normalize_course_answer("  Merhaba,  Dünya! "), "merhaba dünya");
-        assert!(matches_course_answer("ISTANBUL!", "İstanbul", &[] as &[&str]));
+        assert_eq!(
+            normalize_course_answer("  Merhaba,  Dünya! "),
+            "merhaba dünya"
+        );
+        assert!(matches_course_answer(
+            "ISTANBUL!",
+            "İstanbul",
+            &[] as &[&str]
+        ));
         assert!(matches_course_answer("selam", "Merhaba", &["Selam"]));
         assert!(!matches_course_answer("   ", "Merhaba", &[] as &[&str]));
 
@@ -362,14 +374,16 @@ mod tests {
         let orig_sec = store.bundle.sections[0].clone();
 
         // MergeSkipExisting on identical section is a no-op (0 added, 0 replaced)
-        let preview = preview_section_merge(&store.bundle, &orig_sec, ImportStrategy::MergeSkipExisting);
+        let preview =
+            preview_section_merge(&store.bundle, &orig_sec, ImportStrategy::MergeSkipExisting);
         assert!(!preview.will_create_section);
         assert_eq!(preview.lessons_added, 0);
         assert_eq!(preview.lessons_skipped, orig_sec.units[0].lessons.len());
 
         // AppendAsNew creates a new section with rewritten non-colliding IDs
         let orig_count = store.bundle.sections.len();
-        let (new_sid, _) = apply_section_merge(&mut store, orig_sec.clone(), ImportStrategy::AppendAsNew);
+        let (new_sid, _) =
+            apply_section_merge(&mut store, orig_sec.clone(), ImportStrategy::AppendAsNew);
         assert_ne!(new_sid, orig_sec.id);
         assert_eq!(store.bundle.sections.len(), orig_count + 1);
         assert!(store.undo());
@@ -428,22 +442,22 @@ mod tests {
             (
                 "missing_word_id_ref",
                 Box::new(|b| {
-                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]["items"][0]
-                        ["wordId"] = serde_json::json!("w-does-not-exist");
+                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]
+                        ["items"][0]["wordId"] = serde_json::json!("w-does-not-exist");
                 }),
             ),
             (
                 "mcq_correct_index_out_of_range",
                 Box::new(|b| {
-                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]["items"][1]
-                        ["correctIndex"] = serde_json::json!(99);
+                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]
+                        ["items"][1]["correctIndex"] = serde_json::json!(99);
                 }),
             ),
             (
                 "unknown_runtime_type",
                 Box::new(|b| {
-                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]["items"][1]
-                        ["runtimeType"] = serde_json::json!("nonExistentWidget");
+                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]
+                        ["items"][1]["runtimeType"] = serde_json::json!("nonExistentWidget");
                 }),
             ),
         ];
@@ -454,7 +468,10 @@ mod tests {
             let tmp_bad = tempfile::tempdir().unwrap();
             write_files_to_dir(&broken, tmp_bad.path()).unwrap();
             let nat_res = native.validate(tmp_bad.path());
-            assert!(!nat_res.ok, "Native validator missed broken fixture: {name}");
+            assert!(
+                !nat_res.ok,
+                "Native validator missed broken fixture: {name}"
+            );
             if let Some(ref cli) = cli_opt {
                 let cli_res = cli.validate(tmp_bad.path());
                 assert!(!cli_res.ok, "CLI validator missed broken fixture: {name}");
@@ -472,7 +489,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("sample.png");
         std::fs::write(&src, b"\x89PNG\r\n").unwrap();
-        let rel = copy_into_course_media(tmp.path(), &src, MediaKind::Image, Some("images")).unwrap();
+        let rel =
+            copy_into_course_media(tmp.path(), &src, MediaKind::Image, Some("images")).unwrap();
         assert_eq!(rel, "media/images/sample.png");
         assert!(tmp.path().join(&rel).is_file());
     }
@@ -569,14 +587,20 @@ mod tests {
             copy.content["stages"][0]["items"][0]["id"]
         );
         // Remapped turn.interactionId must point to the cloned stage item ID and pass native validate!
-        let new_item0 = copy.content["stages"][0]["items"][0]["id"].as_str().unwrap();
+        let new_item0 = copy.content["stages"][0]["items"][0]["id"]
+            .as_str()
+            .unwrap();
         let turn1_ref = copy.content["dialogueScene"]["turns"][1]["interactionId"]
             .as_str()
             .unwrap();
         assert_eq!(new_item0, turn1_ref);
 
         let val = NativeCourseValidator.validate_bundle(&store.bundle);
-        assert!(val.ok, "Cloned dialogue lesson failed validation: {:?}", val.problems);
+        assert!(
+            val.ok,
+            "Cloned dialogue lesson failed validation: {:?}",
+            val.problems
+        );
     }
 
     #[test]
@@ -733,7 +757,8 @@ mod tests {
             (
                 "multiselect_fewer_than_min",
                 Box::new(|b| {
-                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]["items"]
+                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]
+                        ["items"]
                         .as_array_mut()
                         .unwrap()
                         .push(serde_json::json!({
@@ -759,7 +784,8 @@ mod tests {
             (
                 "optional_field_wrong_type_allow_js",
                 Box::new(|b| {
-                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]["items"]
+                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]
+                        ["items"]
                         .as_array_mut()
                         .unwrap()
                         .push(serde_json::json!({
@@ -776,8 +802,8 @@ mod tests {
             (
                 "legacy_correct_answer_rejected",
                 Box::new(|b| {
-                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]["items"]
-                        [1]["correctAnswer"] = serde_json::json!("Merhaba");
+                    b.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"][0]
+                        ["items"][1]["correctAnswer"] = serde_json::json!("Merhaba");
                 }),
             ),
             (
@@ -797,7 +823,10 @@ mod tests {
             let tmp_bad = tempfile::tempdir().unwrap();
             write_files_to_dir(&broken, tmp_bad.path()).unwrap();
             let nat_res = native.validate(tmp_bad.path());
-            assert!(!nat_res.ok, "Native validator missed extended fixture: {name}");
+            assert!(
+                !nat_res.ok,
+                "Native validator missed extended fixture: {name}"
+            );
             if let Some(ref cli) = cli_opt {
                 let cli_res = cli.validate(tmp_bad.path());
                 assert!(!cli_res.ok, "CLI validator missed extended fixture: {name}");
@@ -811,7 +840,9 @@ mod tests {
             .insert("pos".to_string(), serde_json::json!("bogus_pos"));
         let lint_problems = native.lint_bundle(&lint_bundle);
         assert!(
-            lint_problems.iter().any(|p| p.message.contains("unknown pos")),
+            lint_problems
+                .iter()
+                .any(|p| p.message.contains("unknown pos")),
             "Expected unknown pos lint warning, got: {:?}",
             lint_problems
         );

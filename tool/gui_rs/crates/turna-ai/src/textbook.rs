@@ -925,7 +925,9 @@ pub async fn extract_chapters_concurrent_with_progress(
     preset: TextbookPreset,
     concurrency: usize,
     cancel: Option<&AtomicBool>,
-    progress_tx: Option<std::sync::mpsc::Sender<(usize, Result<(Vec<KnowledgeItem>, bool), String>)>>,
+    progress_tx: Option<
+        std::sync::mpsc::Sender<(usize, Result<(Vec<KnowledgeItem>, bool), String>)>,
+    >,
 ) -> Vec<(usize, Result<(Vec<KnowledgeItem>, bool), AiError>)> {
     let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 8)));
     let futs = chapters.iter().map(|ch| {
@@ -964,7 +966,17 @@ pub async fn extract_chapters_concurrent(
     concurrency: usize,
     cancel: Option<&AtomicBool>,
 ) -> Vec<(usize, Result<(Vec<KnowledgeItem>, bool), AiError>)> {
-    extract_chapters_concurrent_with_progress(client, cfg, chapters, ctx, preset, concurrency, cancel, None).await
+    extract_chapters_concurrent_with_progress(
+        client,
+        cfg,
+        chapters,
+        ctx,
+        preset,
+        concurrency,
+        cancel,
+        None,
+    )
+    .await
 }
 
 /// Targeted re-extraction of a single knowledge kind (`"vocab"` | `"expression"` | `"grammar"`)
@@ -1122,7 +1134,15 @@ fn contains_cjk(text: &str) -> bool {
 fn is_cjk_language(lang: &str) -> bool {
     matches!(
         lang.trim().to_ascii_lowercase().as_str(),
-        "zh" | "zh-cn" | "zh-tw" | "chinese" | "mandarin" | "cantonese" | "ja" | "japanese" | "ko" | "korean"
+        "zh" | "zh-cn"
+            | "zh-tw"
+            | "chinese"
+            | "mandarin"
+            | "cantonese"
+            | "ja"
+            | "japanese"
+            | "ko"
+            | "korean"
     )
 }
 
@@ -1230,7 +1250,9 @@ pub fn analyze_extraction_quality(
         } else if md_len > 0 {
             let s = (count as f32 / expected as f32).min(1.0);
             if s < 0.3 {
-                issues.push(format!("覆盖率偏低（{count} 个知识点 / 约 {expected} 个预期）。"));
+                issues.push(format!(
+                    "覆盖率偏低（{count} 个知识点 / 约 {expected} 个预期）。"
+                ));
             }
             s
         } else {
@@ -1937,12 +1959,14 @@ impl TextbookProject {
             .get("stage")
             .and_then(|v| serde_json::from_value::<WorkshopStage>(v.clone()).ok())
             .or_else(|| {
-                obj.get("ui_stage").and_then(Value::as_u64).map(|idx| match idx {
-                    0 => WorkshopStage::Materials,
-                    1 => WorkshopStage::Knowledge,
-                    2 => WorkshopStage::Draft,
-                    _ => WorkshopStage::Import,
-                })
+                obj.get("ui_stage")
+                    .and_then(Value::as_u64)
+                    .map(|idx| match idx {
+                        0 => WorkshopStage::Materials,
+                        1 => WorkshopStage::Knowledge,
+                        2 => WorkshopStage::Draft,
+                        _ => WorkshopStage::Import,
+                    })
             })
             .or_else(|| {
                 obj.get("current_step")

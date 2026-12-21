@@ -1,7 +1,7 @@
 //! AI client configuration, provider presets, legacy migration, dual-model routing,
 //! multimodal content parts, and friendly HTTP error mapping.
 //!
-//! Mirrors `retired-python-gui/src/backend/ai/config.py`.
+//! Mirrors the retired Python editor.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

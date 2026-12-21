@@ -21,17 +21,16 @@ pub use context_bus::{
 };
 pub use goal::{
     apply_goal_subset, build_goal_plan, build_goal_plan_from_focus_actions,
-    build_goal_plan_with_mode, expand_goal_with_llm, parse_goal_expand_reply,
-    run_goal_in_sandbox, run_goal_in_sandbox_async, GoalPlan, GoalSandboxPreview, GoalStep,
-    GoalStepKind, GoalStepOutcome, GOAL_EXPAND_ALLOWED_ACTIONS, GOAL_LLM_MIN_CONFIDENCE,
-    MAX_GOAL_STEPS,
+    build_goal_plan_with_mode, expand_goal_with_llm, parse_goal_expand_reply, run_goal_in_sandbox,
+    run_goal_in_sandbox_async, GoalPlan, GoalSandboxPreview, GoalStep, GoalStepKind,
+    GoalStepOutcome, GOAL_EXPAND_ALLOWED_ACTIONS, GOAL_LLM_MIN_CONFIDENCE, MAX_GOAL_STEPS,
 };
 pub use intent::{
     build_help_summary, classify_intent_llm, compare_sections_detailed, compare_sections_summary,
     compare_sections_summary_args, explain_validation_why, explain_validation_why_structured,
-    parse_llm_intent_reply, route_action_id, route_user_intent, route_user_intent_meta,
-    IntentMeta, RoutedIntent, SectionCompareReport, SectionCompareSnapshot, WhyExplanation,
-    WhyItem, ALLOWED_LLM_ACTION_IDS, LLM_INTENT_MIN_CONFIDENCE, SLASH_COMMANDS,
+    parse_llm_intent_reply, route_action_id, route_user_intent, route_user_intent_meta, IntentMeta,
+    RoutedIntent, SectionCompareReport, SectionCompareSnapshot, WhyExplanation, WhyItem,
+    ALLOWED_LLM_ACTION_IDS, LLM_INTENT_MIN_CONFIDENCE, SLASH_COMMANDS,
 };
 pub use memory::{redact_memory_text, AuthorMemory, MemoryStore, ProjectMemory, SessionMemory};
 pub use patch::{
@@ -55,11 +54,10 @@ pub use skills::{
     convert_item_to_listening, encode_rgba_to_png_data_url, gather_git_diff,
     is_tesseract_available, map_course_lang_to_tesseract, parse_batch_polish_patches,
     parse_outline_text, parse_pos_align_llm_reply, run_git_skill_summary, run_ocr_on_pdf_or_image,
-    run_ocr_skill, run_pos_align_llm, run_pos_skill, run_screenshot_skill,
-    run_term_conflict_skill, run_voice_file_skill, run_voice_skill, select_resource_stubs,
-    suggest_commit_message, OcrResult, OutlineDraftUnit, PosIssueKind, PosSuggestion,
-    ResourceStubEntry, TermConflictProposal, VoiceCaptureResult, VoiceStatus,
-    TRANSCRIPT_MAX_CHARS,
+    run_ocr_skill, run_pos_align_llm, run_pos_skill, run_screenshot_skill, run_term_conflict_skill,
+    run_voice_file_skill, run_voice_skill, select_resource_stubs, suggest_commit_message,
+    OcrResult, OutlineDraftUnit, PosIssueKind, PosSuggestion, ResourceStubEntry,
+    TermConflictProposal, VoiceCaptureResult, VoiceStatus, TRANSCRIPT_MAX_CHARS,
 };
 pub use suggestions::{
     active_suggestion_id_set, compute_proactive_suggestions,
@@ -338,7 +336,8 @@ mod tests {
         let sugs = compute_proactive_suggestions(&store, &bus);
         assert!(sugs
             .iter()
-            .any(|s| s.priority == Priority::P0 && s.action == SuggestionAction::OpenValidationAndFix));
+            .any(|s| s.priority == Priority::P0
+                && s.action == SuggestionAction::OpenValidationAndFix));
 
         // Observer mode suppresses proactive suggestions
         let observer = PolicyEngine::new(PolicyConfig {

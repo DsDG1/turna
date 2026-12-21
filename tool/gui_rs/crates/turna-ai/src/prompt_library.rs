@@ -2,7 +2,7 @@
 //! optional full generation spec fields) and 7-block customizable knowledge extraction prompts
 //! (with built-in Turkish <-> Chinese pack and Python 7-block interop mapping).
 //!
-//! Mirrors `retired-python-gui/src/application/ai_prompt_library.py` & `backend/knowledge_prompt.py`.
+//! Mirrors the retired Python editor & `backend/knowledge_prompt.py`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -27,11 +27,7 @@ pub struct PromptTemplate {
     pub topic: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
-    #[serde(
-        default,
-        alias = "unit_count",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, alias = "unit_count", skip_serializing_if = "Option::is_none")]
     pub units: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lessons_per_unit: Option<usize>,

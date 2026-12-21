@@ -242,151 +242,44 @@ pub fn show_overview_view(
 
     let p = palette(ui.ctx());
     let is_dark = p.bg.r() < 128;
-    pane_header(
-        ui,
-        p.domain_overview,
-        Icon::Map,
-        "课程总览",
-        Some("结构规模、资源覆盖率、质量均值与健康体检"),
-        |ui| {
-            let health_btn = if state.show_health {
-                "收起课程体检"
-            } else {
-                "课程体检"
-            };
-            if accent_subtle_button(ui, Some(Icon::Zap), health_btn, p.domain_overview).clicked() {
-                state.show_health = !state.show_health;
-                if state.show_health && !state.health.scanned {
-                    state.health.refresh(store);
-                }
-            }
-            if secondary_button(ui, Some(Icon::RefreshCw), "刷新校验").clicked() {
-                action = OverviewAction::RunValidation;
-            }
-            if secondary_button(ui, Some(Icon::Copy), "复制 Markdown").clicked() {
-                let md = build_filtered_markdown(
-                    &state.cached_stats,
-                    &state.cached_sections,
-                    store,
-                    &state.search,
-                    state.filter_template.as_deref(),
-                );
-                ui.ctx().copy_text(md);
-                state.export_status = Some("已复制当前筛选结果 Markdown 至剪贴板".to_string());
-            }
-            if secondary_button(ui, Some(Icon::Download), "导出 Markdown").clicked() {
-                let md = build_filtered_markdown(
-                    &state.cached_stats,
-                    &state.cached_sections,
-                    store,
-                    &state.search,
-                    state.filter_template.as_deref(),
-                );
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("course_overview.md")
-                    .add_filter("Markdown", &["md"])
-                    .save_file()
-                {
-                    match std::fs::write(&path, md) {
-                        Ok(()) => {
-                            state.export_status = Some(format!("已导出至 {}", path.display()));
-                        }
-                        Err(e) => {
-                            state.export_status = Some(format!("导出失败: {e}"));
-                        }
-                    }
-                }
-            }
-            if let Some(msg) = &state.export_status {
-                ui.label(RichText::new(msg).small().color(p.text_secondary));
-            }
-        },
-    );
+    show_overview_header(ui, store, state, &mut action);
     ui.add_space(8.0);
 
     if state.show_health {
-        surface_card(ui, |ui| match show_health_panel(ui, store, &mut state.health) {
-            HealthPanelAction::None => {}
-            HealthPanelAction::JumpToNode(target) => {
-                action = OverviewAction::JumpToNode(target);
-            }
-            HealthPanelAction::ExecuteRepairStep { action_id, node } => {
-                action = OverviewAction::ExecuteHealthStep { action_id, node };
+        surface_card(ui, |ui| {
+            match show_health_panel(ui, store, &mut state.health) {
+                HealthPanelAction::None => {}
+                HealthPanelAction::JumpToNode(target) => {
+                    action = OverviewAction::JumpToNode(target);
+                }
+                HealthPanelAction::ExecuteRepairStep { action_id, node } => {
+                    action = OverviewAction::ExecuteHealthStep { action_id, node };
+                }
             }
         });
         ui.add_space(8.0);
     }
 
     // Fluid responsive KPI grid (adapts 7 -> 4 -> 3 -> 2 -> 1 columns steplessly)
+    show_overview_kpi_grid(ui, state, &mut action);
     let stats = &state.cached_stats;
-    responsive_grid_cards(ui, 124.0, 7, 7, |ui, idx| match idx {
-        0 => kpi_tile(ui, "Sections", &stats.section_count.to_string(), p.domain_tree, None),
-        1 => kpi_tile(ui, "Units", &stats.unit_count.to_string(), p.domain_editor, None),
-        2 => kpi_tile(ui, "Lessons", &stats.lesson_count.to_string(), p.domain_workshop, None),
-        3 => kpi_tile(
-            ui,
-            "空课时",
-            &stats.empty_lesson_count.to_string(),
-            if stats.empty_lesson_count > 0 {
-                p.warn
-            } else {
-                p.success
-            },
-            None,
-        ),
-        4 => kpi_tile(ui, "总题 / 页数", &stats.total_items.to_string(), p.domain_copilot, None),
-        5 => {
-            let err_resp = ui
-                .scope(|ui| {
-                    kpi_tile(
-                        ui,
-                        "校验错误 ↗",
-                        &stats.error_count.to_string(),
-                        if stats.error_count > 0 {
-                            p.danger
-                        } else {
-                            p.success
-                        },
-                        None,
-                    );
-                })
-                .response
-                .interact(egui::Sense::click())
-                .on_hover_text("点击打开校验与 Lint 问题面板");
-            if err_resp.clicked() {
-                action = OverviewAction::OpenValidationPane;
-            }
-        }
-        _ => {
-            let warn_resp = ui
-                .scope(|ui| {
-                    kpi_tile(
-                        ui,
-                        "Lint 警告 ↗",
-                        &stats.warning_count.to_string(),
-                        if stats.warning_count > 0 {
-                            p.warn
-                        } else {
-                            p.success
-                        },
-                        None,
-                    );
-                })
-                .response
-                .interact(egui::Sense::click())
-                .on_hover_text("点击打开校验与 Lint 问题面板");
-            if warn_resp.clicked() {
-                action = OverviewAction::OpenValidationPane;
-            }
-        }
-    });
 
     ui.add_space(10.0);
 
     surface_card(ui, |ui| {
-        ui.label(RichText::new("资源覆盖率").size(14.5).strong().color(p.text));
+        ui.label(
+            RichText::new("资源覆盖率")
+                .size(14.5)
+                .strong()
+                .color(p.text),
+        );
         ui.add_space(4.0);
-        coverage_row(ui, "词汇 (vocab)", stats.vocab_referenced, stats.vocab_total);
+        coverage_row(
+            ui,
+            "词汇 (vocab)",
+            stats.vocab_referenced,
+            stats.vocab_total,
+        );
         coverage_row(
             ui,
             "常用表达 (expressions)",
@@ -427,11 +320,7 @@ pub fn show_overview_view(
                 .clicked()
             };
             if clicked {
-                state.filter_template = if active {
-                    None
-                } else {
-                    Some(tpl_str.clone())
-                };
+                state.filter_template = if active { None } else { Some(tpl_str.clone()) };
             }
         }
         let search_w = clamped_width(ui, 230.0, 120.0);
@@ -445,6 +334,176 @@ pub fn show_overview_view(
     ui.add_space(8.0);
 
     state.ensure_filtered_cache();
+    show_overview_sections_scroll(ui, state, &mut action);
+    action
+}
+
+fn show_overview_header(
+    ui: &mut Ui,
+    store: &CourseStore,
+    state: &mut OverviewState,
+    action: &mut OverviewAction,
+) {
+    let p = palette(ui.ctx());
+    pane_header(
+        ui,
+        p.domain_overview,
+        Icon::Map,
+        "课程总览",
+        Some("结构规模、资源覆盖率、质量均值与健康体检"),
+        |ui| {
+            let health_btn = if state.show_health {
+                "收起课程体检"
+            } else {
+                "课程体检"
+            };
+            if accent_subtle_button(ui, Some(Icon::Zap), health_btn, p.domain_overview).clicked() {
+                state.show_health = !state.show_health;
+                if state.show_health && !state.health.scanned {
+                    state.health.refresh(store);
+                }
+            }
+            if secondary_button(ui, Some(Icon::RefreshCw), "刷新校验").clicked() {
+                *action = OverviewAction::RunValidation;
+            }
+            if secondary_button(ui, Some(Icon::Copy), "复制 Markdown").clicked() {
+                let md = build_filtered_markdown(
+                    &state.cached_stats,
+                    &state.cached_sections,
+                    store,
+                    &state.search,
+                    state.filter_template.as_deref(),
+                );
+                ui.ctx().copy_text(md);
+                state.export_status = Some("已复制当前筛选结果 Markdown 至剪贴板".to_string());
+            }
+            if secondary_button(ui, Some(Icon::Download), "导出 Markdown").clicked() {
+                let md = build_filtered_markdown(
+                    &state.cached_stats,
+                    &state.cached_sections,
+                    store,
+                    &state.search,
+                    state.filter_template.as_deref(),
+                );
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("course_overview.md")
+                    .add_filter("Markdown", &["md"])
+                    .save_file()
+                {
+                    match std::fs::write(&path, md) {
+                        Ok(()) => {
+                            state.export_status = Some(format!("已导出至 {}", path.display()));
+                        }
+                        Err(e) => {
+                            state.export_status = Some(format!("导出失败: {e}"));
+                        }
+                    }
+                }
+            }
+            if let Some(msg) = &state.export_status {
+                ui.label(RichText::new(msg).small().color(p.text_secondary));
+            }
+        },
+    );
+}
+
+fn show_overview_kpi_grid(ui: &mut Ui, state: &OverviewState, action: &mut OverviewAction) {
+    let p = palette(ui.ctx());
+    let stats = &state.cached_stats;
+    responsive_grid_cards(ui, 124.0, 7, 7, |ui, idx| match idx {
+        0 => kpi_tile(
+            ui,
+            "Sections",
+            &stats.section_count.to_string(),
+            p.domain_tree,
+            None,
+        ),
+        1 => kpi_tile(
+            ui,
+            "Units",
+            &stats.unit_count.to_string(),
+            p.domain_editor,
+            None,
+        ),
+        2 => kpi_tile(
+            ui,
+            "Lessons",
+            &stats.lesson_count.to_string(),
+            p.domain_workshop,
+            None,
+        ),
+        3 => kpi_tile(
+            ui,
+            "空课时",
+            &stats.empty_lesson_count.to_string(),
+            if stats.empty_lesson_count > 0 {
+                p.warn
+            } else {
+                p.success
+            },
+            None,
+        ),
+        4 => kpi_tile(
+            ui,
+            "总题 / 页数",
+            &stats.total_items.to_string(),
+            p.domain_copilot,
+            None,
+        ),
+        5 => {
+            let err_resp = ui
+                .scope(|ui| {
+                    kpi_tile(
+                        ui,
+                        "校验错误 ↗",
+                        &stats.error_count.to_string(),
+                        if stats.error_count > 0 {
+                            p.danger
+                        } else {
+                            p.success
+                        },
+                        None,
+                    );
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_text("点击打开校验与 Lint 问题面板");
+            if err_resp.clicked() {
+                *action = OverviewAction::OpenValidationPane;
+            }
+        }
+        _ => {
+            let warn_resp = ui
+                .scope(|ui| {
+                    kpi_tile(
+                        ui,
+                        "Lint 警告 ↗",
+                        &stats.warning_count.to_string(),
+                        if stats.warning_count > 0 {
+                            p.warn
+                        } else {
+                            p.success
+                        },
+                        None,
+                    );
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_text("点击打开校验与 Lint 问题面板");
+            if warn_resp.clicked() {
+                *action = OverviewAction::OpenValidationPane;
+            }
+        }
+    });
+}
+
+fn show_overview_sections_scroll(
+    ui: &mut Ui,
+    state: &mut OverviewState,
+    action: &mut OverviewAction,
+) {
+    let p = palette(ui.ctx());
+    let is_dark = p.bg.r() < 128;
     let avail_w_bucket = (ui.available_width() / 16.0).round() as i32;
     if state.last_avail_w_bucket != avail_w_bucket
         || state.section_heights.len() != state.filtered_sections.len()
@@ -539,7 +598,11 @@ pub fn show_overview_view(
                         );
 
                         if !cached_sec.interaction_summary.is_empty() {
-                            ui.label(RichText::new(&cached_sec.interaction_summary).small().weak());
+                            ui.label(
+                                RichText::new(&cached_sec.interaction_summary)
+                                    .small()
+                                    .weak(),
+                            );
                         }
 
                         ui.add_space(4.0);
@@ -555,7 +618,7 @@ pub fn show_overview_view(
                                     )
                                     .clicked()
                                 {
-                                    action = OverviewAction::JumpToNode(SelectedNode::Unit {
+                                    *action = OverviewAction::JumpToNode(SelectedNode::Unit {
                                         section_id: cached_sec.id.clone(),
                                         unit_id: unit.id.clone(),
                                     });
@@ -592,11 +655,12 @@ pub fn show_overview_view(
                                         ));
                                     }
                                     if resp.clicked() {
-                                        action = OverviewAction::JumpToNode(SelectedNode::Lesson {
-                                            section_id: cached_sec.id.clone(),
-                                            unit_id: unit.id.clone(),
-                                            lesson_id: lesson.id.clone(),
-                                        });
+                                        *action =
+                                            OverviewAction::JumpToNode(SelectedNode::Lesson {
+                                                section_id: cached_sec.id.clone(),
+                                                unit_id: unit.id.clone(),
+                                                lesson_id: lesson.id.clone(),
+                                            });
                                     }
                                 }
                             });
@@ -610,7 +674,6 @@ pub fn show_overview_view(
                 }
             }
         });
-    action
 }
 
 fn build_filtered_markdown(

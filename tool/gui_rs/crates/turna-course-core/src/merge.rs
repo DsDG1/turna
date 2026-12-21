@@ -1,6 +1,6 @@
 //! Idempotent section merge planning, validation & application for Workshop / Course Plan / Anki imports.
 //!
-//! Mirrors `retired-python-gui/src/backend/course_section_merge.py` & `import_strategy.py`.
+//! Mirrors the retired Python editor & `import_strategy.py`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -28,7 +28,10 @@ pub enum ImportStrategy {
     ForceReplace,
 }
 
-fn collect_other_unit_lesson_ids(bundle: &CourseBundle, exclude_section_id: &str) -> HashSet<String> {
+fn collect_other_unit_lesson_ids(
+    bundle: &CourseBundle,
+    exclude_section_id: &str,
+) -> HashSet<String> {
     let mut ids = HashSet::new();
     for s in &bundle.sections {
         if s.id == exclude_section_id {
@@ -44,10 +47,7 @@ fn collect_other_unit_lesson_ids(bundle: &CourseBundle, exclude_section_id: &str
     ids
 }
 
-fn rewrite_colliding_lesson_ids(
-    lessons: &mut [Lesson],
-    used_lesson_ids: &mut HashSet<String>,
-) {
+fn rewrite_colliding_lesson_ids(lessons: &mut [Lesson], used_lesson_ids: &mut HashSet<String>) {
     for l in lessons {
         if l.id.trim().is_empty() || used_lesson_ids.contains(&l.id) {
             let orig_name = l.name.clone();
@@ -61,10 +61,7 @@ fn rewrite_colliding_lesson_ids(
     }
 }
 
-fn rewrite_colliding_unit_and_lesson_ids(
-    units: &mut [Unit],
-    used_ids: &mut HashSet<String>,
-) {
+fn rewrite_colliding_unit_and_lesson_ids(units: &mut [Unit], used_ids: &mut HashSet<String>) {
     for u in units {
         if u.id.trim().is_empty() || used_ids.contains(&u.id) {
             u.id = unique_suffixed_id(&u.id, used_ids, "u");
@@ -204,8 +201,7 @@ pub fn merge_section_resources_into_bundle(
         }
     }
 
-    let mut existing_e: HashSet<String> =
-        bundle.expressions.iter().map(|e| e.id.clone()).collect();
+    let mut existing_e: HashSet<String> = bundle.expressions.iter().map(|e| e.id.clone()).collect();
     let mut added_e = 0usize;
     for e in expressions {
         if existing_e.insert(e.id.clone()) {
@@ -214,11 +210,8 @@ pub fn merge_section_resources_into_bundle(
         }
     }
 
-    let mut existing_g: HashSet<String> = bundle
-        .grammar_points
-        .iter()
-        .map(|g| g.id.clone())
-        .collect();
+    let mut existing_g: HashSet<String> =
+        bundle.grammar_points.iter().map(|g| g.id.clone()).collect();
     let mut added_g = 0usize;
     for g in grammar_points {
         if existing_g.insert(g.id.clone()) {
@@ -463,9 +456,19 @@ pub fn build_section_merge_plan(
     let (words, exprs, gps) = extract_section_resources(incoming);
     let ex_w: HashSet<&str> = bundle.vocab.iter().map(|v| v.id.as_str()).collect();
     let ex_e: HashSet<&str> = bundle.expressions.iter().map(|e| e.id.as_str()).collect();
-    let ex_g: HashSet<&str> = bundle.grammar_points.iter().map(|g| g.id.as_str()).collect();
-    let words_to_add = words.iter().filter(|w| !ex_w.contains(w.id.as_str())).count();
-    let expressions_to_add = exprs.iter().filter(|e| !ex_e.contains(e.id.as_str())).count();
+    let ex_g: HashSet<&str> = bundle
+        .grammar_points
+        .iter()
+        .map(|g| g.id.as_str())
+        .collect();
+    let words_to_add = words
+        .iter()
+        .filter(|w| !ex_w.contains(w.id.as_str()))
+        .count();
+    let expressions_to_add = exprs
+        .iter()
+        .filter(|e| !ex_e.contains(e.id.as_str()))
+        .count();
     let grammar_to_add = gps.iter().filter(|g| !ex_g.contains(g.id.as_str())).count();
 
     let existing_sec = bundle.sections.iter().find(|s| s.id == incoming.id);
@@ -1053,7 +1056,8 @@ pub fn plan_bulk_import(
     let mut items = Vec::with_capacity(sections.len());
     for sec in sections {
         let validation_errors = validate_section_for_merge(&sim_store.bundle, sec, false);
-        let (_applied_id, preview) = apply_section_merge_inner(&mut sim_store, sec.clone(), strategy);
+        let (_applied_id, preview) =
+            apply_section_merge_inner(&mut sim_store, sec.clone(), strategy);
         items.push(BulkImportItem {
             incoming_id: sec.id.clone(),
             incoming_name: sec.name.clone(),

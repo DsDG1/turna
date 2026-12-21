@@ -2,7 +2,7 @@
 //! OperationLog (8 MB rotate / 7-day retention / secret & path redaction), and complete
 //! transactional OK/Apply/Cancel 8-tab Settings dialog (`Ctrl+,`).
 //!
-//! Mirrors `retired-python-gui/src/dialogs/settings/*` (8 tabs) & `infrastructure/operations_log.py`.
+//! Mirrors the retired Python editor (8 tabs) & `infrastructure/operations_log.py`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
@@ -22,8 +22,8 @@ use turna_ai::{
 use turna_experience::{redact_memory_text, ContextBus, ExperienceFeatureFlags, ExperienceMode};
 
 use crate::theme::{
-    apply_theme_with_density, apply_ui_scale, palette, ThemeMode, BRAND_TEAL, DANGER_RED,
-    SUCCESS_GREEN, WARN_AMBER,
+    apply_theme_with_density, apply_ui_scale, palette, ThemeMode, TurnaPalette, BRAND_TEAL,
+    DANGER_RED, SUCCESS_GREEN, WARN_AMBER,
 };
 use crate::ui_kit::{
     accent_card, clamped_field_width, clamped_width, flexible_scroll_height, primary_button,
@@ -41,10 +41,7 @@ pub(crate) fn atomic_write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
     let tmp_path = path.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()));
     {
         let mut f = File::create(&tmp_path)?;
@@ -70,9 +67,8 @@ pub(crate) fn atomic_write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()
             }
         }
     }
-    fs::rename(&tmp_path, path).map_err(|e| {
+    fs::rename(&tmp_path, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp_path);
-        e
     })
 }
 
@@ -353,7 +349,12 @@ impl AppSettings {
     }
 
     pub fn to_ai_config(&self) -> turna_ai::AiConfig {
-        let strictness = match self.ai_schema_strictness.trim().to_ascii_lowercase().as_str() {
+        let strictness = match self
+            .ai_schema_strictness
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "on" => turna_ai::SchemaStrictness::On,
             "off" => turna_ai::SchemaStrictness::Off,
             _ => turna_ai::SchemaStrictness::Auto,
@@ -617,10 +618,7 @@ fn rotate_if_oversize(path: &Path) {
     if let Ok(meta) = fs::metadata(path) {
         if meta.len() >= LOG_ROTATE_BYTES {
             let stamp = Local::now().format("%Y%m%d_%H%M%S");
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("log");
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("log");
             let rotated = path.with_file_name(format!("{stem}_{stamp}.jsonl"));
             let _ = fs::rename(path, rotated);
         }
@@ -766,6 +764,956 @@ impl Default for SettingsDialogState {
 
 /// Render transactional 8-tab Settings dialog (OK / Apply / Cancel + Esc).
 /// Returns `true` if settings were committed and should be re-applied to the app.
+fn render_settings_appearance(ui: &mut egui::Ui, draft: &mut AppSettings) {
+    ui.heading("外观、密度与缩放");
+    ui.separator();
+    let mut cur = draft.theme_mode();
+    let prev = cur;
+    for mode in [
+        ThemeMode::Dark,
+        ThemeMode::Light,
+        ThemeMode::HighContrastDark,
+        ThemeMode::HighContrastLight,
+    ] {
+        ui.radio_value(&mut cur, mode, mode.label());
+    }
+    if cur != prev {
+        draft.set_theme_mode(cur);
+    }
+
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label("界面密度:");
+        ui.selectable_value(
+            &mut draft.ui_density,
+            "comfortable".to_string(),
+            "舒适 (comfortable)",
+        );
+        ui.selectable_value(
+            &mut draft.ui_density,
+            "compact".to_string(),
+            "紧凑 (compact)",
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.label("界面缩放:");
+        ui.add(
+            egui::Slider::new(&mut draft.ui_scale, 0.8..=1.5)
+                .step_by(0.05)
+                .suffix("x"),
+        );
+    });
+    ui.checkbox(
+        &mut draft.telemetry_enabled,
+        "开启本地脱敏遥测流（仅本地 8MB 轮转保存，不上传网络）",
+    );
+}
+
+fn render_settings_editor(ui: &mut egui::Ui, draft: &mut AppSettings) {
+    ui.heading("编辑器与历史");
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label("最大撤销步数 (Undo):");
+        ui.add(egui::DragValue::new(&mut draft.max_undo).range(20..=500));
+    });
+    ui.checkbox(
+        &mut draft.auto_save_on_close,
+        "关闭窗口时自动保存未保存修改（保存失败仍拦截关闭）",
+    );
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.strong(format!("最近打开仓库 ({} 条):", draft.recent_dirs.len()));
+        if ui.small_button("清空全部").clicked() {
+            draft.recent_dirs.clear();
+        }
+    });
+    let mut rm_idx = None;
+    for (i, d) in draft.recent_dirs.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.monospace(d);
+            if ui.small_button("移除").clicked() {
+                rm_idx = Some(i);
+            }
+        });
+    }
+    if let Some(i) = rm_idx {
+        draft.recent_dirs.remove(i);
+    }
+}
+
+fn render_settings_ai(
+    ui: &mut egui::Ui,
+    ctx: &Context,
+    state: &mut SettingsDialogState,
+    draft: &mut AppSettings,
+    ai_client: &Arc<AiClient>,
+    rt: &Runtime,
+) {
+    ui.heading("AI 接口与流水线配置");
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("供应商预设:");
+        for preset in PROVIDER_PRESETS {
+            if ui
+                .selectable_label(draft.ai_provider == preset.id, preset.label)
+                .clicked()
+            {
+                draft.apply_provider_preset(preset.id);
+            }
+        }
+        if ui
+            .selectable_label(draft.ai_provider == "custom", "自定义")
+            .clicked()
+        {
+            draft.ai_provider = "custom".to_string();
+        }
+    });
+    ui.add_space(6.0);
+    let ai_fw = clamped_field_width(ui, 340.0, 140.0);
+    egui::Grid::new("settings_ai_grid")
+        .num_columns(2)
+        .spacing([10.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("Base URL:");
+            ui.add(TextEdit::singleline(&mut draft.ai_base_url).desired_width(ai_fw));
+            ui.end_row();
+
+            ui.label("对话模型 (Chat):");
+            ui.add(TextEdit::singleline(&mut draft.ai_model_chat).desired_width(ai_fw.min(260.0)));
+            ui.end_row();
+
+            ui.label("结构化模型 (JSON):");
+            ui.add(TextEdit::singleline(&mut draft.ai_model_json).desired_width(ai_fw.min(260.0)));
+            ui.end_row();
+
+            ui.label("API Key (仅驻内存):");
+            ui.add(
+                TextEdit::singleline(&mut draft.ai_api_key_session)
+                    .password(true)
+                    .hint_text("安全策略：绝不落盘，仅当前会话有效")
+                    .desired_width(ai_fw.min(300.0)),
+            );
+            ui.end_row();
+
+            ui.label("超时 / 温度 / 重试:");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai_timeout_secs)
+                        .range(5..=600)
+                        .suffix("s"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai_temperature)
+                        .speed(0.05)
+                        .range(0.0..=2.0)
+                        .prefix("T="),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai_max_retries)
+                        .range(0..=5)
+                        .prefix("重试 "),
+                );
+            });
+            ui.end_row();
+
+            ui.label("Schema 严格度:");
+            ComboBox::from_id_salt("ai_strictness_combo")
+                .selected_text(&draft.ai_schema_strictness)
+                .show_ui(ui, |ui| {
+                    for (k, lbl) in [
+                        ("auto", "auto（自动探测并降级）"),
+                        ("on", "on（强制 json_schema）"),
+                        ("off", "off（纯文本 JSON 解析）"),
+                    ] {
+                        ui.selectable_value(&mut draft.ai_schema_strictness, k.to_string(), lbl);
+                    }
+                });
+            ui.end_row();
+
+            ui.label("并发分课数 / 默认模式:");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai_max_parallel_lessons)
+                        .range(1..=8)
+                        .prefix("并发 "),
+                );
+                ComboBox::from_id_salt("ai_pipe_mode_combo")
+                    .selected_text(&draft.ai_pipeline_default_mode)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut draft.ai_pipeline_default_mode,
+                            "refine".to_string(),
+                            "refine（7 步精修）",
+                        );
+                        ui.selectable_value(
+                            &mut draft.ai_pipeline_default_mode,
+                            "fast".to_string(),
+                            "fast（快速直出）",
+                        );
+                    });
+            });
+            ui.end_row();
+        });
+    ui.checkbox(&mut draft.ai_reasoning, "启用推理/思考模式 (reasoning)");
+    ui.checkbox(&mut draft.ai_cache_enabled, "启用响应 LRU 校验缓存 (cache)");
+    ui.checkbox(
+        &mut draft.ai_fill_needs_review,
+        "生成后自动补全 [待补]/needs-review 条目（第二趟）",
+    );
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(!state.conn_test_running, egui::Button::new("测试连接"))
+            .clicked()
+        {
+            state.conn_test_running = true;
+            state.conn_test_result = None;
+            let client = ai_client.clone();
+            let cfg = draft.to_ai_config();
+            let (tx, rx) = mpsc::channel();
+            state.conn_test_rx = Some(rx);
+            let wake_ctx = ctx.clone();
+            rt.spawn(async move {
+                let r = client
+                    .test_connection(&cfg)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(r);
+                wake_ctx.request_repaint();
+            });
+        }
+        if state.conn_test_running {
+            ui.spinner();
+        }
+        if let Some((ok, msg)) = &state.conn_test_result {
+            ui.colored_label(if *ok { SUCCESS_GREEN } else { DANGER_RED }, msg);
+        }
+    });
+}
+
+fn render_settings_ai_usage(
+    ui: &mut egui::Ui,
+    state: &mut SettingsDialogState,
+    ai_client: &Arc<AiClient>,
+) {
+    ui.heading("AI 本地用量与双币成本统计");
+    ui.separator();
+    let sum = ai_client.usage.summary();
+    let cache_st = ai_client.cache.stats();
+    egui::Grid::new("usage_compare_grid")
+        .striped(true)
+        .num_columns(3)
+        .spacing([18.0, 6.0])
+        .show(ui, |ui| {
+            ui.strong("指标");
+            ui.strong("今日 (Today)");
+            ui.strong("历史累计 (Total)");
+            ui.end_row();
+
+            ui.label("请求 (成功 / 失败)");
+            ui.label(format!(
+                "{} ({} / {})",
+                sum.today.requests, sum.today.success_count, sum.today.fail_count
+            ));
+            ui.label(format!(
+                "{} ({} / {})",
+                sum.total.requests, sum.total.success_count, sum.total.fail_count
+            ));
+            ui.end_row();
+
+            ui.label("Prompt / Completion Tokens");
+            ui.label(format!(
+                "{} / {}",
+                sum.today.prompt_tokens, sum.today.completion_tokens
+            ));
+            ui.label(format!(
+                "{} / {}",
+                sum.total.prompt_tokens, sum.total.completion_tokens
+            ));
+            ui.end_row();
+
+            ui.label("估算成本 (USD / CNY)");
+            ui.colored_label(
+                BRAND_TEAL,
+                format!(
+                    "${:.4} / ¥{:.3}",
+                    sum.today.estimated_cost_usd, sum.today.estimated_cost_cny
+                ),
+            );
+            ui.colored_label(
+                BRAND_TEAL,
+                format!(
+                    "${:.4} / ¥{:.3}",
+                    sum.total.estimated_cost_usd, sum.total.estimated_cost_cny
+                ),
+            );
+            ui.end_row();
+        });
+    ui.add_space(6.0);
+    ui.weak(format!(
+        "LRU 缓存：命中 {} / 未命中 {}",
+        cache_st.hits, cache_st.misses
+    ));
+    if let Some(p) = ai_client.usage.log_path() {
+        ui.weak(format!("用量日志：{}", p.display()));
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if !state.clear_usage_confirm {
+            if ui.button("清空用量统计...").clicked() {
+                state.clear_usage_confirm = true;
+            }
+        } else {
+            ui.colored_label(WARN_AMBER, "确认清空全部用量记录？");
+            if ui.button("确认清空").clicked() {
+                ai_client.usage.reset();
+                state.clear_usage_confirm = false;
+            }
+            if ui.button("取消").clicked() {
+                state.clear_usage_confirm = false;
+            }
+        }
+        if let Some(dir) = ai_client
+            .usage
+            .log_path()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+        {
+            if ui.button("打开日志目录").clicked() {
+                open_folder_in_os(&dir);
+            }
+        }
+    });
+}
+
+fn render_settings_experience(
+    ui: &mut egui::Ui,
+    state: &mut SettingsDialogState,
+    draft: &mut AppSettings,
+    bus: &mut ContextBus,
+    p_set: TurnaPalette,
+) {
+    ui.heading("Experience OS 模式、17 项能力开关与熔断器");
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("自主模式:");
+        let cur_mode = ExperienceMode::from_str_id(&draft.experience_mode);
+        let cw = clamped_width(ui, 320.0, 140.0);
+        ComboBox::from_id_salt("exp_mode_combo")
+            .selected_text(cur_mode.label())
+            .width(cw)
+            .show_ui(ui, |ui| {
+                for m in ExperienceMode::ALL {
+                    if ui.selectable_label(cur_mode == m, m.label()).clicked() {
+                        if m == ExperienceMode::Immersive && cur_mode != ExperienceMode::Immersive {
+                            state.immersive_confirm_pending = true;
+                        } else {
+                            draft.experience_mode = m.as_str().to_string();
+                            state.immersive_confirm_pending = false;
+                        }
+                    }
+                }
+            });
+    });
+    if state.immersive_confirm_pending {
+        accent_card(ui, p_set.warn, |ui| {
+            ui.colored_label(
+                p_set.warn,
+                "风险提示：Immersive 模式将自动应用非危险可逆补丁（Set C 危险操作仍需确认；可随时按 Ctrl+Shift+D 紧急降级）。",
+            );
+            ui.horizontal_wrapped(|ui| {
+                if primary_button(ui, None, "确认启用 Immersive").clicked() {
+                    draft.experience_mode = "immersive".to_string();
+                    state.immersive_confirm_pending = false;
+                }
+                if secondary_button(ui, None, "取消").clicked() {
+                    state.immersive_confirm_pending = false;
+                }
+            });
+        });
+    }
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label("每日 AI 预算上限 ($ USD，0=不限):");
+        ui.add(
+            egui::DragValue::new(&mut draft.experience_daily_budget_usd)
+                .speed(0.5)
+                .range(0.0..=200.0),
+        );
+    });
+
+    ui.separator();
+    ui.strong("17 项细粒度功能开关:");
+    ui.checkbox(
+        &mut draft.experience_ambient_enabled,
+        "1. 编辑器顶部伴随建议条 (Ambient Banner)",
+    );
+    ui.checkbox(
+        &mut draft.experience_soft_autopilot_on_save,
+        "2. 保存前自动执行 Soft Autopilot 卫生规范化",
+    );
+    ui.checkbox(
+        &mut draft.experience_flags.proactive_suggestions,
+        "3. P0–P3 主动建议引擎",
+    );
+    ui.checkbox(
+        &mut draft.experience_flags.auto_save_brief,
+        "4. 保存后生成 SaveBrief 状态简报",
+    );
+    ui.checkbox(
+        &mut draft.experience_flags.auto_publish_brief,
+        "5. 发布前生成 PublishBrief 就绪简报",
+    );
+    ui.checkbox(
+        &mut draft.experience_flags.allow_llm_intent,
+        "6. 允许 LLM 辅助意图路由（受预算门控）",
+    );
+    ui.checkbox(
+        &mut draft.experience_flags.allow_goal_ai,
+        "7. 允许 Goal 沙箱异步调用 AI 填充空课",
+    );
+    ui.checkbox(
+        &mut draft.experience_flags.allow_ocr_skill,
+        "8. 本地离线 Tesseract OCR 技能",
+    );
+    ui.checkbox(
+        &mut draft.experience_flags.allow_screenshot_skill,
+        "9. 帧缓冲截图多模态只读审校技能",
+    );
+    ui.checkbox(
+        &mut draft.experience_flags.allow_voice_skill,
+        "10. 离线语音命令转写（默认关闭；绝不自动按 Enter）",
+    );
+    ui.checkbox(
+        &mut draft.experience_flags.allow_git_ai_skill,
+        "11. Git 状态与提交信息辅助技能",
+    );
+    ui.checkbox(
+        &mut draft.experience_flags.persist_author_memory,
+        "12. 持久化跨项目作者偏好画像 (AuthorMemory)",
+    );
+    ui.checkbox(
+        &mut draft.experience_flags.persist_project_memory,
+        "13. 持久化课程级项目记忆 (.experience_memory.json)",
+    );
+    ui.checkbox(
+        &mut draft.experience_flags.dangerous_skill_lock,
+        "14. 危险操作锁 (Set C 强制确认)",
+    );
+    ui.checkbox(
+        &mut draft.experience_immersive_full_auto,
+        "15. Immersive 静默白名单全自动应用 (immersive_full_auto)",
+    );
+    ui.checkbox(
+        &mut draft.experience_immersive_opaque,
+        "16. Immersive 后台状态条不透明显示 (immersive_opaque)",
+    );
+    ui.checkbox(
+        &mut draft.experience_preview_fix_suggest,
+        "17. 教师试做答错时显示 AI 修改建议按钮 (preview_fix_suggest)",
+    );
+
+    ui.horizontal(|ui| {
+        ui.label("本地 whisper-cli 路径 (可选):");
+        ui.add(
+            TextEdit::singleline(&mut draft.voice_whisper_cli)
+                .hint_text("留空则使用 Windows 内置离线语音引擎")
+                .desired_width(280.0),
+        );
+    });
+
+    ui.separator();
+    let open_cbs = bus.open_circuits();
+    ui.horizontal(|ui| {
+        ui.strong(format!("技能熔断器状态（异常 {} 个）", open_cbs.len()));
+        if ui.button("手动重置全部熔断器").clicked() {
+            bus.reset_all_circuits();
+        }
+    });
+    for (sid, st, fails) in open_cbs {
+        ui.weak(format!("• {sid}: {} (连续失败 {fails} 次)", st.label()));
+    }
+}
+
+fn render_settings_extraction_prompt(
+    ui: &mut egui::Ui,
+    state: &mut SettingsDialogState,
+    draft: &mut AppSettings,
+) {
+    ui.heading("教材知识点抽取 7 块 Prompt 模板覆写");
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label("语言对键:");
+        ui.add(
+            TextEdit::singleline(&mut state.prompt_pair_key)
+                .hint_text("如 tr->zh")
+                .desired_width(110.0),
+        );
+        if ui.small_button("载入").clicked() || state.prompt_loaded_pair != state.prompt_pair_key
+        {
+            state.prompt_loaded_pair = state.prompt_pair_key.clone();
+            let parts: Vec<&str> = state.prompt_pair_key.split("->").collect();
+            let src = parts.first().copied().unwrap_or("tr").trim();
+            let dst = parts.get(1).copied().unwrap_or("zh").trim();
+            let base = KnowledgePromptTemplates::default_for_pair(src, dst);
+            if let Some(raw) = draft.extraction_prompts.get(state.prompt_pair_key.trim()) {
+                state.prompt_templates = match serde_json::from_str::<serde_json::Value>(raw) {
+                    Ok(val) => KnowledgePromptTemplates::from_json_compat(&val, src, dst),
+                    Err(_) => KnowledgePromptTemplates {
+                        system_role: raw.clone(),
+                        ..base
+                    },
+                };
+            } else {
+                state.prompt_templates = base;
+            }
+        }
+        if ui.small_button("恢复默认").clicked() {
+            draft
+                .extraction_prompts
+                .remove(state.prompt_pair_key.trim());
+            state.prompt_loaded_pair.clear();
+        }
+    });
+    ui.weak(format!(
+        "编辑后自动实时同步至草稿（含 {} 块标准键），点击底部「应用/确定」即生效。",
+        EXTRACTION_PROMPT_BLOCKS.len()
+    ));
+    let mut prompt_changed = false;
+    for (lbl, buf) in [
+        (
+            "1. 系统角色与输出契约 (system_role)",
+            &mut state.prompt_templates.system_role,
+        ),
+        (
+            "2. 词汇抽取规则 (vocab_rules)",
+            &mut state.prompt_templates.vocab_rules,
+        ),
+        (
+            "3. 常用表达抽取规则 (expression_rules)",
+            &mut state.prompt_templates.expression_rules,
+        ),
+        (
+            "4. 语法点抽取规则 (grammar_rules)",
+            &mut state.prompt_templates.grammar_rules,
+        ),
+        (
+            "5. 对话书专项补充 (dialogue_rules)",
+            &mut state.prompt_templates.dialogue_rules,
+        ),
+        (
+            "6. 阅读材料专项补充 (reading_rules)",
+            &mut state.prompt_templates.reading_rules,
+        ),
+        (
+            "7. 教学大纲专项补充 (syllabus_rules)",
+            &mut state.prompt_templates.syllabus_rules,
+        ),
+    ] {
+        ui.label(RichText::new(lbl).small().strong());
+        if ui
+            .add(
+                TextEdit::multiline(buf)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY),
+            )
+            .changed()
+        {
+            prompt_changed = true;
+        }
+    }
+    if prompt_changed {
+        let k = state.prompt_pair_key.trim().to_string();
+        if !k.is_empty() {
+            if let Ok(json_str) = serde_json::to_string_pretty(&state.prompt_templates) {
+                draft.extraction_prompts.insert(k, json_str);
+            }
+        }
+    }
+}
+
+fn render_settings_git_library(
+    ui: &mut egui::Ui,
+    ctx: &Context,
+    state: &mut SettingsDialogState,
+    draft: &mut AppSettings,
+    rt: &Runtime,
+    p_set: TurnaPalette,
+) {
+    ui.heading("Git 资源库、LAN 共享与 OS Keyring 凭据");
+    ui.separator();
+    let git_fw = clamped_field_width(ui, 240.0, 150.0);
+    egui::Grid::new("settings_git_grid")
+        .num_columns(2)
+        .spacing([10.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("Git 可执行路径:");
+            ui.add(TextEdit::singleline(&mut draft.git_bin).desired_width(git_fw));
+            ui.end_row();
+
+            ui.label("默认克隆根目录:");
+            ui.horizontal_wrapped(|ui| {
+                ui.add(TextEdit::singleline(&mut draft.git_clone_root).desired_width(git_fw));
+                if ui.small_button("浏览...").clicked() {
+                    if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                        draft.git_clone_root = d.display().to_string();
+                    }
+                }
+            });
+            ui.end_row();
+
+            ui.label("默认语种代码 / 超时:");
+            ui.horizontal(|ui| {
+                ui.add(TextEdit::singleline(&mut draft.git_default_lang_code).desired_width(60.0));
+                ui.add(
+                    egui::DragValue::new(&mut draft.git_timeout_secs)
+                        .range(15..=600)
+                        .suffix("s"),
+                );
+            });
+            ui.end_row();
+
+            ui.label("Turna Assets 仓库根:");
+            ui.horizontal_wrapped(|ui| {
+                ui.add(TextEdit::singleline(&mut draft.git_assets_repo_root).desired_width(git_fw));
+                if ui.small_button("浏览...").clicked() {
+                    if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                        draft.git_assets_repo_root = d.display().to_string();
+                    }
+                }
+            });
+            ui.end_row();
+
+            ui.label("LAN 绑定地址 / 端口:");
+            ui.horizontal(|ui| {
+                ui.add(TextEdit::singleline(&mut draft.git_lan_bind_address).desired_width(120.0));
+                ui.add(egui::DragValue::new(&mut draft.git_default_lan_port).range(1024..=65535));
+            });
+            ui.end_row();
+
+            ui.label("LAN 默认共享口令:");
+            ui.add(
+                TextEdit::singleline(&mut draft.git_lan_token)
+                    .password(true)
+                    .desired_width(git_fw),
+            );
+            ui.end_row();
+
+            ui.label("SSH 私钥路径:");
+            ui.horizontal_wrapped(|ui| {
+                ui.add(TextEdit::singleline(&mut draft.git_ssh_key_path).desired_width(git_fw));
+                if ui.small_button("选文件...").clicked() {
+                    if let Some(f) = rfd::FileDialog::new().pick_file() {
+                        draft.git_ssh_key_path = f.display().to_string();
+                    }
+                }
+            });
+            ui.end_row();
+        });
+
+    ui.separator();
+    if state.keyring_backend_info.is_none() && !state.keyring_probe_running {
+        state.keyring_probe_running = true;
+        let (tx, rx) = mpsc::channel();
+        state.keyring_probe_rx = Some(rx);
+        let wake_ctx = ctx.clone();
+        rt.spawn_blocking(move || {
+            let info = turna_git::keyring_backend_status();
+            let _ = tx.send(info);
+            wake_ctx.request_repaint();
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("OS Keyring HTTPS Token 管理（安全存储于系统凭据库）");
+        if let Some((avail, desc)) = &state.keyring_backend_info {
+            ui.colored_label(
+                if *avail { p_set.success } else { p_set.warn },
+                format!("· {desc}"),
+            );
+        } else if state.keyring_probe_running {
+            ui.weak("· 检测凭据库中...");
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.add(
+            TextEdit::singleline(&mut state.keyring_origin)
+                .hint_text("https://github.com")
+                .desired_width(clamped_width(ui, 180.0, 120.0)),
+        );
+        ui.add(
+            TextEdit::singleline(&mut state.keyring_token)
+                .password(true)
+                .hint_text("Personal Access Token")
+                .desired_width(clamped_width(ui, 180.0, 120.0)),
+        );
+        if ui
+            .add_enabled(
+                !state.keyring_op_running,
+                egui::Button::new("存入 Keyring").small(),
+            )
+            .clicked()
+        {
+            state.keyring_op_running = true;
+            state.keyring_status = Some("正在写入 OS Keyring...".to_string());
+            let origin = state.keyring_origin.clone();
+            let token = state.keyring_token.clone();
+            let (tx, rx) = mpsc::channel();
+            state.keyring_op_rx = Some(rx);
+            let wake_ctx = ctx.clone();
+            rt.spawn_blocking(move || {
+                let res = match turna_git::store_https_token(&origin, &token) {
+                    Ok(()) => (true, "已安全存入 OS Keyring".to_string()),
+                    Err(e) => (false, format!("存储失败: {e}")),
+                };
+                let _ = tx.send(res);
+                wake_ctx.request_repaint();
+            });
+        }
+        if ui
+            .add_enabled(!state.keyring_op_running, egui::Button::new("删除").small())
+            .clicked()
+        {
+            state.keyring_op_running = true;
+            state.keyring_status = Some("正在从 Keyring 删除...".to_string());
+            let origin = state.keyring_origin.clone();
+            let (tx, rx) = mpsc::channel();
+            state.keyring_op_rx = Some(rx);
+            let wake_ctx = ctx.clone();
+            rt.spawn_blocking(move || {
+                let _ = turna_git::delete_https_token(&origin);
+                let _ = tx.send((false, "已从 Keyring 删除".to_string()));
+                wake_ctx.request_repaint();
+            });
+        }
+    });
+    if let Some(ref st) = state.keyring_status {
+        ui.weak(st);
+    }
+
+    ui.separator();
+    let remotes_path = directories::ProjectDirs::from("com", "turna", "TurnaCourseEditor")
+        .map(|d| d.data_local_dir().join("git_remotes.json"))
+        .unwrap_or_else(|| PathBuf::from(".turna_var/git_remotes.json"));
+    if !state.saved_remotes_loaded {
+        state.saved_remotes_cache = turna_git::load_saved_remotes(&remotes_path);
+        state.saved_remotes_loaded = true;
+    }
+    ui.strong(format!(
+        "已保存的 Git 远程目录 ({} 项)",
+        state.saved_remotes_cache.len()
+    ));
+    ui.horizontal_wrapped(|ui| {
+        ui.add(
+            TextEdit::singleline(&mut state.new_remote_name)
+                .hint_text("名称")
+                .desired_width(110.0),
+        );
+        ui.add(
+            TextEdit::singleline(&mut state.new_remote_url)
+                .hint_text("https://... / http://...")
+                .desired_width(clamped_width(ui, 220.0, 120.0)),
+        );
+        if ui.small_button("+ 添加远程").clicked() && !state.new_remote_url.trim().is_empty() {
+            let name = if state.new_remote_name.trim().is_empty() {
+                format!("remote-{}", state.saved_remotes_cache.len() + 1)
+            } else {
+                state.new_remote_name.trim().to_string()
+            };
+            state.saved_remotes_cache.push(turna_git::SavedRemote {
+                name,
+                url: turna_git::redact_url_secrets(state.new_remote_url.trim()),
+                local_dir: String::new(),
+                language: draft.git_default_lang_code.clone(),
+                last_synced_at: String::new(),
+            });
+            let _ = turna_git::save_saved_remotes(&remotes_path, &state.saved_remotes_cache);
+            state.new_remote_name.clear();
+            state.new_remote_url.clear();
+        }
+    });
+    let mut rm_remote = None;
+    for (ri, r) in state.saved_remotes_cache.iter().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(&r.name);
+            ui.monospace(turna_git::redact_url_secrets(&r.url));
+            if ui.small_button("移除").clicked() {
+                rm_remote = Some(ri);
+            }
+        });
+    }
+    if let Some(ri) = rm_remote {
+        state.saved_remotes_cache.remove(ri);
+        let _ = turna_git::save_saved_remotes(&remotes_path, &state.saved_remotes_cache);
+    }
+}
+
+fn render_settings_operation_log(
+    ui: &mut egui::Ui,
+    state: &mut SettingsDialogState,
+    op_log: &mut OperationLog,
+    scroll_h: f32,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.heading("操作日志与脱敏遥测");
+        ui.weak(format!("共 {} 条 · 8MB 轮转 / 7天保留", op_log.len()));
+        if ui.small_button("刷新").clicked() {
+            op_log.reload();
+        }
+        if ui.small_button("打开目录").clicked() {
+            open_folder_in_os(&op_log.log_dir());
+        }
+        if !state.clear_log_confirm {
+            if ui.small_button("清空...").clicked() {
+                state.clear_log_confirm = true;
+            }
+        } else {
+            if ui.small_button("确认清空").clicked() {
+                op_log.clear();
+                state.clear_log_confirm = false;
+            }
+            if ui.small_button("取消").clicked() {
+                state.clear_log_confirm = false;
+            }
+        }
+    });
+    // Cached summary counts & filtered indices (recomputed only when op_log or filters change)
+    let op_rev = op_log.revision();
+    let cache_stale = match &state.op_log_cache {
+        Some(c) => {
+            c.rev != op_rev
+                || c.prefix != state.log_prefix_filter
+                || c.cat != state.log_filter_cat
+                || c.search != state.log_search
+        }
+        None => true,
+    };
+    if cache_stale {
+        let pf = state.log_prefix_filter.trim().to_lowercase();
+        let fc = state.log_filter_cat.trim().to_lowercase();
+        let sq = state.log_search.trim().to_lowercase();
+        let mut err_count = 0usize;
+        let mut ai_count = 0usize;
+        let mut filtered_indices = Vec::with_capacity(op_log.len());
+        for (idx, e) in op_log.iter().enumerate() {
+            if e.action.contains("失败")
+                || e.action.contains("回滚")
+                || e.action.starts_with("app.error")
+            {
+                err_count += 1;
+            }
+            if e.action.starts_with("ai.") || e.action.to_ascii_lowercase().contains("ai") {
+                ai_count += 1;
+            }
+            let act_lower = if (pf != "all" && !pf.is_empty()) || !fc.is_empty() || !sq.is_empty() {
+                Some(e.action.to_lowercase())
+            } else {
+                None
+            };
+            if pf != "all" && !pf.is_empty() && !act_lower.as_deref().unwrap_or("").starts_with(&pf)
+            {
+                continue;
+            }
+            if !fc.is_empty() && !act_lower.as_deref().unwrap_or("").contains(&fc) {
+                continue;
+            }
+            if !sq.is_empty()
+                && !act_lower.as_deref().unwrap_or("").contains(&sq)
+                && !e.detail.to_lowercase().contains(&sq)
+            {
+                continue;
+            }
+            filtered_indices.push(idx);
+        }
+        state.op_log_cache = Some(OpLogFilterCache {
+            rev: op_rev,
+            prefix: state.log_prefix_filter.clone(),
+            cat: state.log_filter_cat.clone(),
+            search: state.log_search.clone(),
+            err_count,
+            ai_count,
+            filtered_indices,
+        });
+    }
+    let (err_entries, ai_entries, filtered_len) = state
+        .op_log_cache
+        .as_ref()
+        .map(|c| (c.err_count, c.ai_count, c.filtered_indices.len()))
+        .unwrap_or((0, 0, 0));
+    ui.weak(format!(
+        "摘要：总事件 {}（匹配 {}）· AI 相关 {} · 告警/失败 {} · 清空仅清除 operations.jsonl（保留 telemetry.jsonl）",
+        op_log.len(),
+        filtered_len,
+        ai_entries,
+        err_entries
+    ));
+    ui.horizontal_wrapped(|ui| {
+        ui.label("事件前缀:");
+        ComboBox::from_id_salt("log_prefix_combo")
+            .selected_text(&state.log_prefix_filter)
+            .width(96.0)
+            .show_ui(ui, |ui| {
+                for pref in [
+                    "all",
+                    "ui.click",
+                    "ui.input",
+                    "window.",
+                    "ai.",
+                    "app.error",
+                    "app.start",
+                ] {
+                    ui.selectable_value(&mut state.log_prefix_filter, pref.to_string(), pref);
+                }
+            });
+        ui.label("类别:");
+        ui.add(
+            TextEdit::singleline(&mut state.log_filter_cat)
+                .hint_text("如 保存 / 打开 / 校验")
+                .desired_width(110.0),
+        );
+        ui.label("搜索:");
+        ui.add(
+            TextEdit::singleline(&mut state.log_search)
+                .hint_text("关键词...")
+                .desired_width(150.0),
+        );
+    });
+    ui.separator();
+    let row_h = 22.0;
+    let list_h = (scroll_h - 140.0).max(140.0);
+    if let Some(cache) = &state.op_log_cache {
+        ScrollArea::vertical()
+            .id_salt("op_log_rows_scroll")
+            .max_height(list_h)
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, cache.filtered_indices.len(), |ui, range| {
+                for row_i in range {
+                    let Some(&entry_idx) = cache.filtered_indices.get(row_i) else {
+                        continue;
+                    };
+                    let Some(entry) = op_log.get(entry_idx) else {
+                        continue;
+                    };
+                    ui.push_id(entry_idx, |ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), row_h),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.weak(&entry.timestamp);
+                                ui.colored_label(BRAND_TEAL, format!("[{}]", entry.action));
+                                let resp = ui.add(egui::Label::new(&entry.detail).truncate());
+                                if resp.hovered() {
+                                    resp.on_hover_text(format!(
+                                        "{} [{}]\n{}",
+                                        entry.timestamp, entry.action, entry.detail
+                                    ));
+                                }
+                            },
+                        );
+                    });
+                }
+            });
+    }
+}
+
 pub fn show_settings_dialog(
     ctx: &Context,
     state: &mut SettingsDialogState,
@@ -818,7 +1766,7 @@ pub fn show_settings_dialog(
         state.saved_remotes_loaded = false;
     }
 
-    if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Escape)) {
         state.open = false;
         state.draft = None;
         return false;
@@ -851,7 +1799,10 @@ pub fn show_settings_dialog(
             responsive_split_sidebar(ui, 156.0, 560.0, |ui, is_sidebar| {
                 if is_sidebar {
                     for (cat, label) in nav_items {
-                        if ui.selectable_value(&mut state.category, cat, label).clicked() {
+                        if ui
+                            .selectable_value(&mut state.category, cat, label)
+                            .clicked()
+                        {
                             draft.last_settings_page = cat.as_str().to_string();
                             settings.last_settings_page = cat.as_str().to_string();
                         }
@@ -863,988 +1814,28 @@ pub fn show_settings_dialog(
                     .max_height(scroll_h)
                     .show(ui, |ui| match state.category {
                         SettingsCategory::Appearance => {
-                            ui.heading("外观、密度与缩放");
-                            ui.separator();
-                            let mut cur = draft.theme_mode();
-                            let prev = cur;
-                            for mode in [
-                                ThemeMode::Dark,
-                                ThemeMode::Light,
-                                ThemeMode::HighContrastDark,
-                                ThemeMode::HighContrastLight,
-                            ] {
-                                ui.radio_value(&mut cur, mode, mode.label());
-                            }
-                            if cur != prev {
-                                draft.set_theme_mode(cur);
-                            }
-
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.label("界面密度:");
-                                ui.selectable_value(
-                                    &mut draft.ui_density,
-                                    "comfortable".to_string(),
-                                    "舒适 (comfortable)",
-                                );
-                                ui.selectable_value(
-                                    &mut draft.ui_density,
-                                    "compact".to_string(),
-                                    "紧凑 (compact)",
-                                );
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("界面缩放:");
-                                ui.add(
-                                    egui::Slider::new(&mut draft.ui_scale, 0.8..=1.5)
-                                        .step_by(0.05)
-                                        .suffix("x"),
-                                );
-                            });
-                            ui.checkbox(
-                                &mut draft.telemetry_enabled,
-                                "开启本地脱敏遥测流（仅本地 8MB 轮转保存，不上传网络）",
-                            );
+                            render_settings_appearance(ui, &mut draft);
                         }
                         SettingsCategory::Editor => {
-                            ui.heading("编辑器与历史");
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                ui.label("最大撤销步数 (Undo):");
-                                ui.add(egui::DragValue::new(&mut draft.max_undo).range(20..=500));
-                            });
-                            ui.checkbox(
-                                &mut draft.auto_save_on_close,
-                                "关闭窗口时自动保存未保存修改（保存失败仍拦截关闭）",
-                            );
-                            ui.add_space(10.0);
-                            ui.horizontal(|ui| {
-                                ui.strong(format!("最近打开仓库 ({} 条):", draft.recent_dirs.len()));
-                                if ui.small_button("清空全部").clicked() {
-                                    draft.recent_dirs.clear();
-                                }
-                            });
-                            let mut rm_idx = None;
-                            for (i, d) in draft.recent_dirs.iter().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.monospace(d);
-                                    if ui.small_button("移除").clicked() {
-                                        rm_idx = Some(i);
-                                    }
-                                });
-                            }
-                            if let Some(i) = rm_idx {
-                                draft.recent_dirs.remove(i);
-                            }
+                            render_settings_editor(ui, &mut draft);
                         }
                         SettingsCategory::Ai => {
-                            ui.heading("AI 接口与流水线配置");
-                            ui.separator();
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("供应商预设:");
-                                for preset in PROVIDER_PRESETS {
-                                    if ui
-                                        .selectable_label(
-                                            draft.ai_provider == preset.id,
-                                            preset.label,
-                                        )
-                                        .clicked()
-                                    {
-                                        draft.apply_provider_preset(preset.id);
-                                    }
-                                }
-                                if ui
-                                    .selectable_label(draft.ai_provider == "custom", "自定义")
-                                    .clicked()
-                                {
-                                    draft.ai_provider = "custom".to_string();
-                                }
-                            });
-                            ui.add_space(6.0);
-                            let ai_fw = clamped_field_width(ui, 340.0, 140.0);
-                            egui::Grid::new("settings_ai_grid")
-                                .num_columns(2)
-                                .spacing([10.0, 6.0])
-                                .show(ui, |ui| {
-                                    ui.label("Base URL:");
-                                    ui.add(
-                                        TextEdit::singleline(&mut draft.ai_base_url)
-                                            .desired_width(ai_fw),
-                                    );
-                                    ui.end_row();
-
-                                    ui.label("对话模型 (Chat):");
-                                    ui.add(
-                                        TextEdit::singleline(&mut draft.ai_model_chat)
-                                            .desired_width(ai_fw.min(260.0)),
-                                    );
-                                    ui.end_row();
-
-                                    ui.label("结构化模型 (JSON):");
-                                    ui.add(
-                                        TextEdit::singleline(&mut draft.ai_model_json)
-                                            .desired_width(ai_fw.min(260.0)),
-                                    );
-                                    ui.end_row();
-
-                                    ui.label("API Key (仅驻内存):");
-                                    ui.add(
-                                        TextEdit::singleline(&mut draft.ai_api_key_session)
-                                            .password(true)
-                                            .hint_text("安全策略：绝不落盘，仅当前会话有效")
-                                            .desired_width(ai_fw.min(300.0)),
-                                    );
-                                    ui.end_row();
-
-                                    ui.label("超时 / 温度 / 重试:");
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            egui::DragValue::new(&mut draft.ai_timeout_secs)
-                                                .range(5..=600)
-                                                .suffix("s"),
-                                        );
-                                        ui.add(
-                                            egui::DragValue::new(&mut draft.ai_temperature)
-                                                .speed(0.05)
-                                                .range(0.0..=2.0)
-                                                .prefix("T="),
-                                        );
-                                        ui.add(
-                                            egui::DragValue::new(&mut draft.ai_max_retries)
-                                                .range(0..=5)
-                                                .prefix("重试 "),
-                                        );
-                                    });
-                                    ui.end_row();
-
-                                    ui.label("Schema 严格度:");
-                                    ComboBox::from_id_salt("ai_strictness_combo")
-                                        .selected_text(&draft.ai_schema_strictness)
-                                        .show_ui(ui, |ui| {
-                                            for (k, lbl) in [
-                                                ("auto", "auto（自动探测并降级）"),
-                                                ("on", "on（强制 json_schema）"),
-                                                ("off", "off（纯文本 JSON 解析）"),
-                                            ] {
-                                                ui.selectable_value(
-                                                    &mut draft.ai_schema_strictness,
-                                                    k.to_string(),
-                                                    lbl,
-                                                );
-                                            }
-                                        });
-                                    ui.end_row();
-
-                                    ui.label("并发分课数 / 默认模式:");
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            egui::DragValue::new(&mut draft.ai_max_parallel_lessons)
-                                                .range(1..=8)
-                                                .prefix("并发 "),
-                                        );
-                                        ComboBox::from_id_salt("ai_pipe_mode_combo")
-                                            .selected_text(&draft.ai_pipeline_default_mode)
-                                            .show_ui(ui, |ui| {
-                                                ui.selectable_value(
-                                                    &mut draft.ai_pipeline_default_mode,
-                                                    "refine".to_string(),
-                                                    "refine（7 步精修）",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut draft.ai_pipeline_default_mode,
-                                                    "fast".to_string(),
-                                                    "fast（快速直出）",
-                                                );
-                                            });
-                                    });
-                                    ui.end_row();
-                                });
-                            ui.checkbox(&mut draft.ai_reasoning, "启用推理/思考模式 (reasoning)");
-                            ui.checkbox(&mut draft.ai_cache_enabled, "启用响应 LRU 校验缓存 (cache)");
-                            ui.checkbox(
-                                &mut draft.ai_fill_needs_review,
-                                "生成后自动补全 [待补]/needs-review 条目（第二趟）",
-                            );
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add_enabled(!state.conn_test_running, egui::Button::new("测试连接"))
-                                    .clicked()
-                                {
-                                    state.conn_test_running = true;
-                                    state.conn_test_result = None;
-                                    let client = ai_client.clone();
-                                    let cfg = draft.to_ai_config();
-                                    let (tx, rx) = mpsc::channel();
-                                    state.conn_test_rx = Some(rx);
-                                    let wake_ctx = ctx.clone();
-                                    rt.spawn(async move {
-                                        let r = client
-                                            .test_connection(&cfg)
-                                            .await
-                                            .map_err(|e| e.to_string());
-                                        let _ = tx.send(r);
-                                        wake_ctx.request_repaint();
-                                    });
-                                }
-                                if state.conn_test_running {
-                                    ui.spinner();
-                                }
-                                if let Some((ok, msg)) = &state.conn_test_result {
-                                    ui.colored_label(
-                                        if *ok { SUCCESS_GREEN } else { DANGER_RED },
-                                        msg,
-                                    );
-                                }
-                            });
+                            render_settings_ai(ui, ctx, state, &mut draft, ai_client, rt);
                         }
                         SettingsCategory::AiUsage => {
-                            ui.heading("AI 本地用量与双币成本统计");
-                            ui.separator();
-                            let sum = ai_client.usage.summary();
-                            let cache_st = ai_client.cache.stats();
-                            egui::Grid::new("usage_compare_grid")
-                                .striped(true)
-                                .num_columns(3)
-                                .spacing([18.0, 6.0])
-                                .show(ui, |ui| {
-                                    ui.strong("指标");
-                                    ui.strong("今日 (Today)");
-                                    ui.strong("历史累计 (Total)");
-                                    ui.end_row();
-
-                                    ui.label("请求 (成功 / 失败)");
-                                    ui.label(format!(
-                                        "{} ({} / {})",
-                                        sum.today.requests,
-                                        sum.today.success_count,
-                                        sum.today.fail_count
-                                    ));
-                                    ui.label(format!(
-                                        "{} ({} / {})",
-                                        sum.total.requests,
-                                        sum.total.success_count,
-                                        sum.total.fail_count
-                                    ));
-                                    ui.end_row();
-
-                                    ui.label("Prompt / Completion Tokens");
-                                    ui.label(format!(
-                                        "{} / {}",
-                                        sum.today.prompt_tokens, sum.today.completion_tokens
-                                    ));
-                                    ui.label(format!(
-                                        "{} / {}",
-                                        sum.total.prompt_tokens, sum.total.completion_tokens
-                                    ));
-                                    ui.end_row();
-
-                                    ui.label("估算成本 (USD / CNY)");
-                                    ui.colored_label(
-                                        BRAND_TEAL,
-                                        format!(
-                                            "${:.4} / ¥{:.3}",
-                                            sum.today.estimated_cost_usd,
-                                            sum.today.estimated_cost_cny
-                                        ),
-                                    );
-                                    ui.colored_label(
-                                        BRAND_TEAL,
-                                        format!(
-                                            "${:.4} / ¥{:.3}",
-                                            sum.total.estimated_cost_usd,
-                                            sum.total.estimated_cost_cny
-                                        ),
-                                    );
-                                    ui.end_row();
-                                });
-                            ui.add_space(6.0);
-                            ui.weak(format!(
-                                "LRU 缓存：命中 {} / 未命中 {}",
-                                cache_st.hits, cache_st.misses
-                            ));
-                            if let Some(p) = ai_client.usage.log_path() {
-                                ui.weak(format!("用量日志：{}", p.display()));
-                            }
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                if !state.clear_usage_confirm {
-                                    if ui.button("清空用量统计...").clicked() {
-                                        state.clear_usage_confirm = true;
-                                    }
-                                } else {
-                                    ui.colored_label(WARN_AMBER, "确认清空全部用量记录？");
-                                    if ui.button("确认清空").clicked() {
-                                        ai_client.usage.reset();
-                                        state.clear_usage_confirm = false;
-                                    }
-                                    if ui.button("取消").clicked() {
-                                        state.clear_usage_confirm = false;
-                                    }
-                                }
-                                if let Some(dir) =
-                                    ai_client.usage.log_path().and_then(|p| p.parent().map(Path::to_path_buf))
-                                {
-                                    if ui.button("打开日志目录").clicked() {
-                                        open_folder_in_os(&dir);
-                                    }
-                                }
-                            });
+                            render_settings_ai_usage(ui, state, ai_client);
                         }
                         SettingsCategory::Experience => {
-                            ui.heading("Experience OS 模式、17 项能力开关与熔断器");
-                            ui.separator();
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("自主模式:");
-                                let cur_mode = ExperienceMode::from_str_id(&draft.experience_mode);
-                                let cw = clamped_width(ui, 320.0, 140.0);
-                                ComboBox::from_id_salt("exp_mode_combo")
-                                    .selected_text(cur_mode.label())
-                                    .width(cw)
-                                    .show_ui(ui, |ui| {
-                                        for m in ExperienceMode::ALL {
-                                            if ui
-                                                .selectable_label(cur_mode == m, m.label())
-                                                .clicked()
-                                            {
-                                                if m == ExperienceMode::Immersive
-                                                    && cur_mode != ExperienceMode::Immersive
-                                                {
-                                                    state.immersive_confirm_pending = true;
-                                                } else {
-                                                    draft.experience_mode = m.as_str().to_string();
-                                                    state.immersive_confirm_pending = false;
-                                                }
-                                            }
-                                        }
-                                    });
-                            });
-                            if state.immersive_confirm_pending {
-                                accent_card(ui, p_set.warn, |ui| {
-                                    ui.colored_label(
-                                        p_set.warn,
-                                        "风险提示：Immersive 模式将自动应用非危险可逆补丁（Set C 危险操作仍需确认；可随时按 Ctrl+Shift+D 紧急降级）。",
-                                    );
-                                    ui.horizontal_wrapped(|ui| {
-                                        if primary_button(ui, None, "确认启用 Immersive").clicked() {
-                                            draft.experience_mode = "immersive".to_string();
-                                            state.immersive_confirm_pending = false;
-                                        }
-                                        if secondary_button(ui, None, "取消").clicked() {
-                                            state.immersive_confirm_pending = false;
-                                        }
-                                    });
-                                });
-                            }
-
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("每日 AI 预算上限 ($ USD，0=不限):");
-                                ui.add(
-                                    egui::DragValue::new(&mut draft.experience_daily_budget_usd)
-                                        .speed(0.5)
-                                        .range(0.0..=200.0),
-                                );
-                            });
-
-                            ui.separator();
-                            ui.strong("17 项细粒度功能开关:");
-                            ui.checkbox(
-                                &mut draft.experience_ambient_enabled,
-                                "1. 编辑器顶部伴随建议条 (Ambient Banner)",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_soft_autopilot_on_save,
-                                "2. 保存前自动执行 Soft Autopilot 卫生规范化",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_flags.proactive_suggestions,
-                                "3. P0–P3 主动建议引擎",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_flags.auto_save_brief,
-                                "4. 保存后生成 SaveBrief 状态简报",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_flags.auto_publish_brief,
-                                "5. 发布前生成 PublishBrief 就绪简报",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_flags.allow_llm_intent,
-                                "6. 允许 LLM 辅助意图路由（受预算门控）",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_flags.allow_goal_ai,
-                                "7. 允许 Goal 沙箱异步调用 AI 填充空课",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_flags.allow_ocr_skill,
-                                "8. 本地离线 Tesseract OCR 技能",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_flags.allow_screenshot_skill,
-                                "9. 帧缓冲截图多模态只读审校技能",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_flags.allow_voice_skill,
-                                "10. 离线语音命令转写（默认关闭；绝不自动按 Enter）",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_flags.allow_git_ai_skill,
-                                "11. Git 状态与提交信息辅助技能",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_flags.persist_author_memory,
-                                "12. 持久化跨项目作者偏好画像 (AuthorMemory)",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_flags.persist_project_memory,
-                                "13. 持久化课程级项目记忆 (.experience_memory.json)",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_flags.dangerous_skill_lock,
-                                "14. 危险操作锁 (Set C 强制确认)",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_immersive_full_auto,
-                                "15. Immersive 静默白名单全自动应用 (immersive_full_auto)",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_immersive_opaque,
-                                "16. Immersive 后台状态条不透明显示 (immersive_opaque)",
-                            );
-                            ui.checkbox(
-                                &mut draft.experience_preview_fix_suggest,
-                                "17. 教师试做答错时显示 AI 修改建议按钮 (preview_fix_suggest)",
-                            );
-
-                            ui.horizontal(|ui| {
-                                ui.label("本地 whisper-cli 路径 (可选):");
-                                ui.add(
-                                    TextEdit::singleline(&mut draft.voice_whisper_cli)
-                                        .hint_text("留空则使用 Windows 内置离线语音引擎")
-                                        .desired_width(280.0),
-                                );
-                            });
-
-                            ui.separator();
-                            let open_cbs = bus.open_circuits();
-                            ui.horizontal(|ui| {
-                                ui.strong(format!("技能熔断器状态（异常 {} 个）", open_cbs.len()));
-                                if ui.button("手动重置全部熔断器").clicked() {
-                                    bus.reset_all_circuits();
-                                }
-                            });
-                            for (sid, st, fails) in open_cbs {
-                                ui.weak(format!("• {sid}: {} (连续失败 {fails} 次)", st.label()));
-                            }
+                            render_settings_experience(ui, state, &mut draft, bus, p_set);
                         }
                         SettingsCategory::ExtractionPrompt => {
-                            ui.heading("教材知识点抽取 7 块 Prompt 模板覆写");
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                ui.label("语言对键:");
-                                ui.add(
-                                    TextEdit::singleline(&mut state.prompt_pair_key)
-                                        .hint_text("如 tr->zh")
-                                        .desired_width(110.0),
-                                );
-                                if ui.small_button("载入").clicked()
-                                    || state.prompt_loaded_pair != state.prompt_pair_key
-                                {
-                                    state.prompt_loaded_pair = state.prompt_pair_key.clone();
-                                    let parts: Vec<&str> =
-                                        state.prompt_pair_key.split("->").collect();
-                                    let src = parts.first().copied().unwrap_or("tr").trim();
-                                    let dst = parts.get(1).copied().unwrap_or("zh").trim();
-                                    let base = KnowledgePromptTemplates::default_for_pair(src, dst);
-                                    if let Some(raw) =
-                                        draft.extraction_prompts.get(state.prompt_pair_key.trim())
-                                    {
-                                        state.prompt_templates =
-                                            match serde_json::from_str::<serde_json::Value>(raw) {
-                                                Ok(val) => {
-                                                    KnowledgePromptTemplates::from_json_compat(
-                                                        &val, src, dst,
-                                                    )
-                                                }
-                                                Err(_) => KnowledgePromptTemplates {
-                                                    system_role: raw.clone(),
-                                                    ..base
-                                                },
-                                            };
-                                    } else {
-                                        state.prompt_templates = base;
-                                    }
-                                }
-                                if ui.small_button("恢复默认").clicked() {
-                                    draft.extraction_prompts.remove(state.prompt_pair_key.trim());
-                                    state.prompt_loaded_pair.clear();
-                                }
-                            });
-                            ui.weak(format!(
-                                "编辑后自动实时同步至草稿（含 {} 块标准键），点击底部「应用/确定」即生效。",
-                                EXTRACTION_PROMPT_BLOCKS.len()
-                            ));
-                            let mut prompt_changed = false;
-                            for (lbl, buf) in [
-                                ("1. 系统角色与输出契约 (system_role)", &mut state.prompt_templates.system_role),
-                                ("2. 词汇抽取规则 (vocab_rules)", &mut state.prompt_templates.vocab_rules),
-                                ("3. 常用表达抽取规则 (expression_rules)", &mut state.prompt_templates.expression_rules),
-                                ("4. 语法点抽取规则 (grammar_rules)", &mut state.prompt_templates.grammar_rules),
-                                ("5. 对话书专项补充 (dialogue_rules)", &mut state.prompt_templates.dialogue_rules),
-                                ("6. 阅读材料专项补充 (reading_rules)", &mut state.prompt_templates.reading_rules),
-                                ("7. 教学大纲专项补充 (syllabus_rules)", &mut state.prompt_templates.syllabus_rules),
-                            ] {
-                                ui.label(RichText::new(lbl).small().strong());
-                                if ui
-                                    .add(
-                                        TextEdit::multiline(buf)
-                                            .desired_rows(2)
-                                            .desired_width(f32::INFINITY),
-                                    )
-                                    .changed()
-                                {
-                                    prompt_changed = true;
-                                }
-                            }
-                            if prompt_changed {
-                                let k = state.prompt_pair_key.trim().to_string();
-                                if !k.is_empty() {
-                                    if let Ok(json_str) =
-                                        serde_json::to_string_pretty(&state.prompt_templates)
-                                    {
-                                        draft.extraction_prompts.insert(k, json_str);
-                                    }
-                                }
-                            }
+                            render_settings_extraction_prompt(ui, state, &mut draft);
                         }
                         SettingsCategory::GitLibrary => {
-                            ui.heading("Git 资源库、LAN 共享与 OS Keyring 凭据");
-                            ui.separator();
-                            let git_fw = clamped_field_width(ui, 240.0, 150.0);
-                            egui::Grid::new("settings_git_grid")
-                                .num_columns(2)
-                                .spacing([10.0, 6.0])
-                                .show(ui, |ui| {
-                                    ui.label("Git 可执行路径:");
-                                    ui.add(TextEdit::singleline(&mut draft.git_bin).desired_width(git_fw));
-                                    ui.end_row();
-
-                                    ui.label("默认克隆根目录:");
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.add(
-                                            TextEdit::singleline(&mut draft.git_clone_root)
-                                                .desired_width(git_fw),
-                                        );
-                                        if ui.small_button("浏览...").clicked() {
-                                            if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                                                draft.git_clone_root = d.display().to_string();
-                                            }
-                                        }
-                                    });
-                                    ui.end_row();
-
-                                    ui.label("默认语种代码 / 超时:");
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            TextEdit::singleline(&mut draft.git_default_lang_code)
-                                                .desired_width(60.0),
-                                        );
-                                        ui.add(
-                                            egui::DragValue::new(&mut draft.git_timeout_secs)
-                                                .range(15..=600)
-                                                .suffix("s"),
-                                        );
-                                    });
-                                    ui.end_row();
-
-                                    ui.label("Turna Assets 仓库根:");
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.add(
-                                            TextEdit::singleline(&mut draft.git_assets_repo_root)
-                                                .desired_width(git_fw),
-                                        );
-                                        if ui.small_button("浏览...").clicked() {
-                                            if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                                                draft.git_assets_repo_root = d.display().to_string();
-                                            }
-                                        }
-                                    });
-                                    ui.end_row();
-
-                                    ui.label("LAN 绑定地址 / 端口:");
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            TextEdit::singleline(&mut draft.git_lan_bind_address)
-                                                .desired_width(120.0),
-                                        );
-                                        ui.add(
-                                            egui::DragValue::new(&mut draft.git_default_lan_port)
-                                                .range(1024..=65535),
-                                        );
-                                    });
-                                    ui.end_row();
-
-                                    ui.label("LAN 默认共享口令:");
-                                    ui.add(
-                                        TextEdit::singleline(&mut draft.git_lan_token)
-                                            .password(true)
-                                            .desired_width(git_fw),
-                                    );
-                                    ui.end_row();
-
-                                    ui.label("SSH 私钥路径:");
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.add(
-                                            TextEdit::singleline(&mut draft.git_ssh_key_path)
-                                                .desired_width(git_fw),
-                                        );
-                                        if ui.small_button("选文件...").clicked() {
-                                            if let Some(f) = rfd::FileDialog::new().pick_file() {
-                                                draft.git_ssh_key_path = f.display().to_string();
-                                            }
-                                        }
-                                    });
-                                    ui.end_row();
-                                });
-
-                            ui.separator();
-                            if state.keyring_backend_info.is_none() && !state.keyring_probe_running {
-                                state.keyring_probe_running = true;
-                                let (tx, rx) = mpsc::channel();
-                                state.keyring_probe_rx = Some(rx);
-                                let wake_ctx = ctx.clone();
-                                rt.spawn_blocking(move || {
-                                    let info = turna_git::keyring_backend_status();
-                                    let _ = tx.send(info);
-                                    wake_ctx.request_repaint();
-                                });
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                ui.strong("OS Keyring HTTPS Token 管理（安全存储于系统凭据库）");
-                                if let Some((avail, desc)) = &state.keyring_backend_info {
-                                    ui.colored_label(
-                                        if *avail { p_set.success } else { p_set.warn },
-                                        format!("· {desc}"),
-                                    );
-                                } else if state.keyring_probe_running {
-                                    ui.weak("· 检测凭据库中...");
-                                }
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                ui.add(
-                                    TextEdit::singleline(&mut state.keyring_origin)
-                                        .hint_text("https://github.com")
-                                        .desired_width(clamped_width(ui, 180.0, 120.0)),
-                                );
-                                ui.add(
-                                    TextEdit::singleline(&mut state.keyring_token)
-                                        .password(true)
-                                        .hint_text("Personal Access Token")
-                                        .desired_width(clamped_width(ui, 180.0, 120.0)),
-                                );
-                                if ui
-                                    .add_enabled(
-                                        !state.keyring_op_running,
-                                        egui::Button::new("存入 Keyring").small(),
-                                    )
-                                    .clicked()
-                                {
-                                    state.keyring_op_running = true;
-                                    state.keyring_status = Some("正在写入 OS Keyring...".to_string());
-                                    let origin = state.keyring_origin.clone();
-                                    let token = state.keyring_token.clone();
-                                    let (tx, rx) = mpsc::channel();
-                                    state.keyring_op_rx = Some(rx);
-                                    let wake_ctx = ctx.clone();
-                                    rt.spawn_blocking(move || {
-                                        let res = match turna_git::store_https_token(&origin, &token)
-                                        {
-                                            Ok(()) => (true, "已安全存入 OS Keyring".to_string()),
-                                            Err(e) => (false, format!("存储失败: {e}")),
-                                        };
-                                        let _ = tx.send(res);
-                                        wake_ctx.request_repaint();
-                                    });
-                                }
-                                if ui
-                                    .add_enabled(
-                                        !state.keyring_op_running,
-                                        egui::Button::new("删除").small(),
-                                    )
-                                    .clicked()
-                                {
-                                    state.keyring_op_running = true;
-                                    state.keyring_status = Some("正在从 Keyring 删除...".to_string());
-                                    let origin = state.keyring_origin.clone();
-                                    let (tx, rx) = mpsc::channel();
-                                    state.keyring_op_rx = Some(rx);
-                                    let wake_ctx = ctx.clone();
-                                    rt.spawn_blocking(move || {
-                                        let _ = turna_git::delete_https_token(&origin);
-                                        let _ = tx.send((false, "已从 Keyring 删除".to_string()));
-                                        wake_ctx.request_repaint();
-                                    });
-                                }
-                            });
-                            if let Some(ref st) = state.keyring_status {
-                                ui.weak(st);
-                            }
-
-                            ui.separator();
-                            let remotes_path = directories::ProjectDirs::from(
-                                "com",
-                                "turna",
-                                "TurnaCourseEditor",
-                            )
-                            .map(|d| d.data_local_dir().join("git_remotes.json"))
-                            .unwrap_or_else(|| PathBuf::from(".turna_var/git_remotes.json"));
-                            if !state.saved_remotes_loaded {
-                                state.saved_remotes_cache =
-                                    turna_git::load_saved_remotes(&remotes_path);
-                                state.saved_remotes_loaded = true;
-                            }
-                            ui.strong(format!(
-                                "已保存的 Git 远程目录 ({} 项)",
-                                state.saved_remotes_cache.len()
-                            ));
-                            ui.horizontal_wrapped(|ui| {
-                                ui.add(
-                                    TextEdit::singleline(&mut state.new_remote_name)
-                                        .hint_text("名称")
-                                        .desired_width(110.0),
-                                );
-                                ui.add(
-                                    TextEdit::singleline(&mut state.new_remote_url)
-                                        .hint_text("https://... / http://...")
-                                        .desired_width(clamped_width(ui, 220.0, 120.0)),
-                                );
-                                if ui.small_button("+ 添加远程").clicked()
-                                    && !state.new_remote_url.trim().is_empty()
-                                {
-                                    let name = if state.new_remote_name.trim().is_empty() {
-                                        format!("remote-{}", state.saved_remotes_cache.len() + 1)
-                                    } else {
-                                        state.new_remote_name.trim().to_string()
-                                    };
-                                    state.saved_remotes_cache.push(turna_git::SavedRemote {
-                                        name,
-                                        url: turna_git::redact_url_secrets(
-                                            state.new_remote_url.trim(),
-                                        ),
-                                        local_dir: String::new(),
-                                        language: draft.git_default_lang_code.clone(),
-                                        last_synced_at: String::new(),
-                                    });
-                                    let _ = turna_git::save_saved_remotes(
-                                        &remotes_path,
-                                        &state.saved_remotes_cache,
-                                    );
-                                    state.new_remote_name.clear();
-                                    state.new_remote_url.clear();
-                                }
-                            });
-                            let mut rm_remote = None;
-                            for (ri, r) in state.saved_remotes_cache.iter().enumerate() {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.strong(&r.name);
-                                    ui.monospace(turna_git::redact_url_secrets(&r.url));
-                                    if ui.small_button("移除").clicked() {
-                                        rm_remote = Some(ri);
-                                    }
-                                });
-                            }
-                            if let Some(ri) = rm_remote {
-                                state.saved_remotes_cache.remove(ri);
-                                let _ = turna_git::save_saved_remotes(
-                                    &remotes_path,
-                                    &state.saved_remotes_cache,
-                                );
-                            }
+                            render_settings_git_library(ui, ctx, state, &mut draft, rt, p_set);
                         }
                         SettingsCategory::OperationLog => {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.heading("操作日志与脱敏遥测");
-                                ui.weak(format!("共 {} 条 · 8MB 轮转 / 7天保留", op_log.len()));
-                                if ui.small_button("刷新").clicked() {
-                                    op_log.reload();
-                                }
-                                if ui.small_button("打开目录").clicked() {
-                                    open_folder_in_os(&op_log.log_dir());
-                                }
-                                if !state.clear_log_confirm {
-                                    if ui.small_button("清空...").clicked() {
-                                        state.clear_log_confirm = true;
-                                    }
-                                } else {
-                                    if ui.small_button("确认清空").clicked() {
-                                        op_log.clear();
-                                        state.clear_log_confirm = false;
-                                    }
-                                    if ui.small_button("取消").clicked() {
-                                        state.clear_log_confirm = false;
-                                    }
-                                }
-                            });
-                            // Cached summary counts & filtered indices (recomputed only when op_log or filters change)
-                            let op_rev = op_log.revision();
-                            let cache_stale = match &state.op_log_cache {
-                                Some(c) => {
-                                    c.rev != op_rev
-                                        || c.prefix != state.log_prefix_filter
-                                        || c.cat != state.log_filter_cat
-                                        || c.search != state.log_search
-                                }
-                                None => true,
-                            };
-                            if cache_stale {
-                                let pf = state.log_prefix_filter.trim().to_lowercase();
-                                let fc = state.log_filter_cat.trim().to_lowercase();
-                                let sq = state.log_search.trim().to_lowercase();
-                                let mut err_count = 0usize;
-                                let mut ai_count = 0usize;
-                                let mut filtered_indices = Vec::with_capacity(op_log.len());
-                                for (idx, e) in op_log.iter().enumerate() {
-                                    if e.action.contains("失败")
-                                        || e.action.contains("回滚")
-                                        || e.action.starts_with("app.error")
-                                    {
-                                        err_count += 1;
-                                    }
-                                    if e.action.starts_with("ai.")
-                                        || e.action.to_ascii_lowercase().contains("ai")
-                                    {
-                                        ai_count += 1;
-                                    }
-                                    let act_lower = if (pf != "all" && !pf.is_empty())
-                                        || !fc.is_empty()
-                                        || !sq.is_empty()
-                                    {
-                                        Some(e.action.to_lowercase())
-                                    } else {
-                                        None
-                                    };
-                                    if pf != "all"
-                                        && !pf.is_empty()
-                                        && !act_lower.as_deref().unwrap_or("").starts_with(&pf)
-                                    {
-                                        continue;
-                                    }
-                                    if !fc.is_empty()
-                                        && !act_lower.as_deref().unwrap_or("").contains(&fc)
-                                    {
-                                        continue;
-                                    }
-                                    if !sq.is_empty()
-                                        && !act_lower.as_deref().unwrap_or("").contains(&sq)
-                                        && !e.detail.to_lowercase().contains(&sq)
-                                    {
-                                        continue;
-                                    }
-                                    filtered_indices.push(idx);
-                                }
-                                state.op_log_cache = Some(OpLogFilterCache {
-                                    rev: op_rev,
-                                    prefix: state.log_prefix_filter.clone(),
-                                    cat: state.log_filter_cat.clone(),
-                                    search: state.log_search.clone(),
-                                    err_count,
-                                    ai_count,
-                                    filtered_indices,
-                                });
-                            }
-                            let (err_entries, ai_entries, filtered_len) = state
-                                .op_log_cache
-                                .as_ref()
-                                .map(|c| (c.err_count, c.ai_count, c.filtered_indices.len()))
-                                .unwrap_or((0, 0, 0));
-                            ui.weak(format!(
-                                "摘要：总事件 {}（匹配 {}）· AI 相关 {} · 告警/失败 {} · 清空仅清除 operations.jsonl（保留 telemetry.jsonl）",
-                                op_log.len(),
-                                filtered_len,
-                                ai_entries,
-                                err_entries
-                            ));
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("事件前缀:");
-                                ComboBox::from_id_salt("log_prefix_combo")
-                                    .selected_text(&state.log_prefix_filter)
-                                    .width(96.0)
-                                    .show_ui(ui, |ui| {
-                                        for pref in [
-                                            "all",
-                                            "ui.click",
-                                            "ui.input",
-                                            "window.",
-                                            "ai.",
-                                            "app.error",
-                                            "app.start",
-                                        ] {
-                                            ui.selectable_value(
-                                                &mut state.log_prefix_filter,
-                                                pref.to_string(),
-                                                pref,
-                                            );
-                                        }
-                                    });
-                                ui.label("类别:");
-                                ui.add(
-                                    TextEdit::singleline(&mut state.log_filter_cat)
-                                        .hint_text("如 保存 / 打开 / 校验")
-                                        .desired_width(110.0),
-                                );
-                                ui.label("搜索:");
-                                ui.add(
-                                    TextEdit::singleline(&mut state.log_search)
-                                        .hint_text("关键词...")
-                                        .desired_width(150.0),
-                                );
-                            });
-                            ui.separator();
-                            let row_h = 22.0;
-                            let list_h = (scroll_h - 140.0).max(140.0);
-                            if let Some(cache) = &state.op_log_cache {
-                                ScrollArea::vertical()
-                                    .id_salt("op_log_rows_scroll")
-                                    .max_height(list_h)
-                                    .auto_shrink([false, false])
-                                    .show_rows(ui, row_h, cache.filtered_indices.len(), |ui, range| {
-                                        for row_i in range {
-                                            let Some(&entry_idx) = cache.filtered_indices.get(row_i)
-                                            else {
-                                                continue;
-                                            };
-                                            let Some(entry) = op_log.get(entry_idx) else {
-                                                continue;
-                                            };
-                                            ui.push_id(entry_idx, |ui| {
-                                                ui.allocate_ui_with_layout(
-                                                    egui::vec2(ui.available_width(), row_h),
-                                                    egui::Layout::left_to_right(egui::Align::Center),
-                                                    |ui| {
-                                                        ui.weak(&entry.timestamp);
-                                                        ui.colored_label(
-                                                            BRAND_TEAL,
-                                                            format!("[{}]", entry.action),
-                                                        );
-                                                        let resp = ui.add(
-                                                            egui::Label::new(&entry.detail)
-                                                                .truncate(),
-                                                        );
-                                                        if resp.hovered() {
-                                                            resp.on_hover_text(format!(
-                                                                "{} [{}]\n{}",
-                                                                entry.timestamp,
-                                                                entry.action,
-                                                                entry.detail
-                                                            ));
-                                                        }
-                                                    },
-                                                );
-                                            });
-                                        }
-                                    });
-                            }
+                            render_settings_operation_log(ui, state, op_log, scroll_h);
                         }
                     });
             });
@@ -1856,9 +1847,11 @@ pub fn show_settings_dialog(
                 480.0,
                 |ui| {
                     ui.label(
-                        RichText::new("更改仅在点击「确定」或「应用」后生效；API Key 绝不写入磁盘。")
-                            .small()
-                            .color(p_set.text_muted),
+                        RichText::new(
+                            "更改仅在点击「确定」或「应用」后生效；API Key 绝不写入磁盘。",
+                        )
+                        .small()
+                        .color(p_set.text_muted),
                     );
                 },
                 |ui| {
@@ -1935,13 +1928,19 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.contains(".tmp-"))
             .collect();
-        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "temp files left behind: {leftovers:?}"
+        );
 
         let corrupt = tmp.path().join("corrupt.toml");
         fs::write(&corrupt, "ai_temperature = [not a float").unwrap();
         let loaded = AppSettings::load_from_path(&corrupt);
         assert!(loaded.ai_api_key_session.is_empty());
-        assert!(!corrupt.exists(), "corrupt settings file should be moved aside");
+        assert!(
+            !corrupt.exists(),
+            "corrupt settings file should be moved aside"
+        );
         let backups: Vec<String> = fs::read_dir(tmp.path())
             .unwrap()
             .filter_map(|e| e.ok())
@@ -2035,7 +2034,8 @@ mod tests {
                     ) {
                         if let Ok(text) = fs::read_to_string(&p) {
                             let forbidden = concat!("../../", "../../gui");
-                            if text.contains(forbidden) {
+                            let legacy_name = concat!("retired-", "python-gui");
+                            if text.contains(forbidden) || text.contains(legacy_name) {
                                 hits.push(p.display().to_string());
                             }
                         }
@@ -2047,7 +2047,7 @@ mod tests {
         walk(gui_rs_root, &mut hits);
         assert!(
             hits.is_empty(),
-            "tool/gui_rs must be 100% independent of retired-python-gui/, found references in: {hits:?}"
+            "tool/gui_rs must be 100% independent of the retired Python editor, found references in: {hits:?}"
         );
     }
 }

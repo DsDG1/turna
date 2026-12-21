@@ -10,6 +10,7 @@ on:
       - '.github/workflows/gui_rs_ci.yml'
       - 'assets/courses/nouveau-turkish/**'
       - 'tool/course_cli.py'
+      - 'tool/course_pedagogy.py'
   pull_request:
     branches:
       - master
@@ -19,6 +20,7 @@ on:
       - '.github/workflows/gui_rs_ci.yml'
       - 'assets/courses/nouveau-turkish/**'
       - 'tool/course_cli.py'
+      - 'tool/course_pedagogy.py'
   workflow_dispatch:
 
 permissions:
@@ -122,6 +124,33 @@ jobs:
           name: test-timing-rust-${{ matrix.os }}
           path: test-timing-rust.json
           retention-days: 14
+
+  perf-gate:
+    name: Headless Perf Gate (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: tool/gui_rs
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tool/gui_rs
+          key: perf
+          cache-on-failure: true
+
+      - name: Run headless frame budget gate
+        run: cargo test --locked --release -p turna-gui perf_gate -- --ignored --nocapture
 
   release-smoke:
     name: Release Build (windows-latest)

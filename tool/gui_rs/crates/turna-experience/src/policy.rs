@@ -1,6 +1,6 @@
 //! Experience OS Policy Engine & Trust Boundary.
 //!
-//! Mirrors `retired-python-gui/src/backend/experience/policy.py`, `presence_mode.py`, and `presence_drive.py`:
+//! Mirrors the retired Python editor, `presence_mode.py`, and `presence_drive.py`:
 //! - 4-tier autonomy ladder (`Observer` / `Copilot` / `Active` / `Immersive`, presence_level 0..3)
 //! - Active-mode bundle semantics (`effective_flags`) without mutating saved checkboxes
 //! - Daily AI USD budget circuit breaker
@@ -137,7 +137,7 @@ impl Default for ExperienceFeatureFlags {
 /// Resolved runtime feature flags after applying presence-level bundle semantics
 /// (without mutating the user's saved `ExperienceFeatureFlags` checkboxes).
 ///
-/// Mirrors `retired-python-gui/src/backend/experience/policy.py:235-246`:
+/// Mirrors the retired Python editor:
 /// - `Observer` (`presence_level == 0`): zeros proactive/autonomous capabilities.
 /// - `Active` / `Immersive` (`presence_level >= 2`): implicitly ORs on
 ///   `soft_autopilot_on_save`, `ambient_live`, `defer_resurface`, and `campaign_auto`.
@@ -240,7 +240,7 @@ pub const SET_C_DANGEROUS_CONFIRM: &[&str] = &[
 ];
 
 /// Closed allowlist of low-risk, Undo-backed skills permitted for Immersive silent drive
-/// (mirrors `retired-python-gui/src/application/presence_drive.py:SILENT_DRIVE_ALLOWLIST`).
+/// (mirrors the retired Python editor).
 pub const SILENT_DRIVE_ALLOWLIST: &[&str] = &[
     "soft.preview_hygiene",
     "autopilot.soft",
@@ -377,7 +377,8 @@ impl PolicyEngine {
         // 5. Set C dangerous actions
         let is_dangerous = SET_C_DANGEROUS_CONFIRM.contains(&action_id);
         if is_dangerous {
-            if self.config.flags.dangerous_skill_lock && self.config.mode == ExperienceMode::Observer
+            if self.config.flags.dangerous_skill_lock
+                && self.config.mode == ExperienceMode::Observer
             {
                 let msg = format!("观察者模式 + 危险锁启用，禁止自动触发 {action_id}");
                 self.record_audit(action_id, "deny", &msg);
@@ -452,7 +453,7 @@ impl PolicyEngine {
     }
 
     /// Emergency demote (`Ctrl+Shift+D`): immediately drops to `Copilot` (matching
-    /// `retired-python-gui/src/application/presence_mode.py:39-79`), locks dangerous skills,
+    /// the retired Python editor), locks dangerous skills,
     /// revokes all auto-apply tokens, and writes an audit record.
     pub fn emergency_demote(&mut self) -> String {
         let prev = self.config.mode;

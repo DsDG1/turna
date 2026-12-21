@@ -18,9 +18,7 @@ use egui_dock::{DockState, NodeIndex, Style, SurfaceIndex, TabStyle};
 use serde::{Deserialize, Serialize};
 
 use crate::icons::Icon;
-use crate::theme::{
-    current_theme_compact, current_theme_mode, soft_tint, ThemeMode, TurnaPalette,
-};
+use crate::theme::{current_theme_compact, current_theme_mode, soft_tint, ThemeMode, TurnaPalette};
 
 /// All first-class dockable / stackable / floatable panes in Turna Studio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -94,12 +92,24 @@ impl Pane {
 
     pub fn rail_tooltip(self) -> &'static str {
         match self {
-            Pane::CourseTree => "课程树 (Ctrl+B) — 章节 / 单元 / 课时三级大纲与批量编排\n右键可浮窗或关闭",
-            Pane::Editor => "编辑器 (Ctrl+1) — 节点属性、视觉蓝图、17 种互动题型与 JSON 源码\n右键可浮窗或关闭",
-            Pane::Teacher => "教师试做 (Ctrl+5) — 沉浸式课堂试做、内联出题与词库核对\n右键可浮窗或关闭",
-            Pane::Workshop => "AI 工坊 (Ctrl+2) — 教材切章抽取、知识池与多阶段 AI 创作流水线\n右键可浮窗或关闭",
-            Pane::Overview => "课程总览 (Ctrl+3) — 课程结构指标、资源覆盖率、质量均值与健康体检\n右键可浮窗或关闭",
-            Pane::Resources => "资源库 (Ctrl+4) — 词汇、常用表达、语法点与 Git 协同资源库\n右键可浮窗或关闭",
+            Pane::CourseTree => {
+                "课程树 (Ctrl+B) — 章节 / 单元 / 课时三级大纲与批量编排\n右键可浮窗或关闭"
+            }
+            Pane::Editor => {
+                "编辑器 (Ctrl+1) — 节点属性、视觉蓝图、17 种互动题型与 JSON 源码\n右键可浮窗或关闭"
+            }
+            Pane::Teacher => {
+                "教师试做 (Ctrl+5) — 沉浸式课堂试做、内联出题与词库核对\n右键可浮窗或关闭"
+            }
+            Pane::Workshop => {
+                "AI 工坊 (Ctrl+2) — 教材切章抽取、知识池与多阶段 AI 创作流水线\n右键可浮窗或关闭"
+            }
+            Pane::Overview => {
+                "课程总览 (Ctrl+3) — 课程结构指标、资源覆盖率、质量均值与健康体检\n右键可浮窗或关闭"
+            }
+            Pane::Resources => {
+                "资源库 (Ctrl+4) — 词汇、常用表达、语法点与 Git 协同资源库\n右键可浮窗或关闭"
+            }
             Pane::Copilot => "智能助手 Copilot (Ctrl+J)",
             Pane::Validation => "校验与 Lint 问题 (Ctrl+Shift+M)",
         }
@@ -133,7 +143,7 @@ impl Pane {
     }
 
     pub fn id(self) -> Id {
-        Id::new(("turna_pane", self))
+        Id::unique(("turna_pane", self))
     }
 
     pub fn requires_loaded_course(self) -> bool {
@@ -344,7 +354,7 @@ struct WorkspaceSaveJob {
 }
 
 enum WorkspaceWriteCmd {
-    Save(WorkspaceSaveJob),
+    Save(Box<WorkspaceSaveJob>),
     Flush(mpsc::Sender<()>),
 }
 
@@ -448,11 +458,7 @@ impl WorkspaceState {
 
     /// Synchronously serialize and persist workspace layout (used on shutdown and in deterministic tests).
     pub fn save_sync(&self) {
-        let Some(path) = self
-            .layout_path_override
-            .clone()
-            .or_else(Self::layout_path)
-        else {
+        let Some(path) = self.layout_path_override.clone().or_else(Self::layout_path) else {
             return;
         };
         let payload = PersistedWorkspace {
@@ -478,10 +484,10 @@ impl WorkspaceState {
             active_preset: self.active_preset,
             dock_state: self.dock_state.clone(),
         };
-        let _ = workspace_writer().send(WorkspaceWriteCmd::Save(WorkspaceSaveJob {
+        let _ = workspace_writer().send(WorkspaceWriteCmd::Save(Box::new(WorkspaceSaveJob {
             path,
             payload,
-        }));
+        })));
     }
 
     /// Wait briefly for queued background layout writes to finish before a synchronous final save.
@@ -514,9 +520,9 @@ impl WorkspaceState {
 
     /// Return the semantic ContextBus surface id corresponding to the currently focused pane.
     pub fn focused_surface_name(&self) -> &'static str {
-        if let Some((surf, node)) = self.dock_state.focused_leaf() {
-            if let egui_dock::Node::Leaf { tabs, active, .. } = &self.dock_state[surf][node] {
-                if let Some(pane) = tabs.get(active.0) {
+        if let Some(path) = self.dock_state.focused_leaf() {
+            if let Ok(leaf) = self.dock_state.leaf(path) {
+                if let Some(pane) = leaf.tabs.get(leaf.active.0) {
                     return match pane {
                         Pane::CourseTree => "tree",
                         Pane::Editor => "editor",
@@ -536,10 +542,10 @@ impl WorkspaceState {
     /// Focuses `pane` if already present anywhere (docked or floating), otherwise opens it
     /// in a sensible default location.
     pub fn focus_or_open(&mut self, pane: Pane) {
-        if let Some((surface, node, tab)) = self.dock_state.find_tab(&pane) {
-            self.dock_state.set_active_tab((surface, node, tab));
+        if let Some(path) = self.dock_state.find_tab(&pane) {
+            let _ = self.dock_state.set_active_tab(path);
             self.dock_state
-                .set_focused_node_and_surface((surface, node));
+                .set_focused_node_and_surface(path.node_path());
             return;
         }
 
@@ -587,16 +593,16 @@ impl WorkspaceState {
             }
         }
 
-        if let Some((surface, node, tab)) = self.dock_state.find_tab(&pane) {
-            self.dock_state.set_active_tab((surface, node, tab));
+        if let Some(path) = self.dock_state.find_tab(&pane) {
+            let _ = self.dock_state.set_active_tab(path);
             self.dock_state
-                .set_focused_node_and_surface((surface, node));
+                .set_focused_node_and_surface(path.node_path());
         }
     }
 
     pub fn toggle_pane(&mut self, pane: Pane) {
         if let Some(loc) = self.dock_state.find_tab(&pane) {
-            self.dock_state.remove_tab(loc);
+            let _ = self.dock_state.remove_tab(loc);
         } else {
             self.focus_or_open(pane);
         }
@@ -605,14 +611,14 @@ impl WorkspaceState {
     /// Opens `pane` as an independent draggable floating window.
     /// If it is already docked elsewhere, moves it out into a floating window.
     pub fn open_floating(&mut self, pane: Pane) {
-        if let Some((surface, node, tab)) = self.dock_state.find_tab(&pane) {
-            if surface != SurfaceIndex::main() {
-                self.dock_state.set_active_tab((surface, node, tab));
+        if let Some(path) = self.dock_state.find_tab(&pane) {
+            if path.surface != SurfaceIndex::main() {
+                let _ = self.dock_state.set_active_tab(path);
                 self.dock_state
-                    .set_focused_node_and_surface((surface, node));
+                    .set_focused_node_and_surface(path.node_path());
                 return;
             }
-            self.dock_state.remove_tab((surface, node, tab));
+            let _ = self.dock_state.remove_tab(path);
         }
 
         let offset = (self.float_cascade % 6) as f32 * 28.0;
@@ -627,12 +633,13 @@ impl WorkspaceState {
     /// Adds `pane` directly into a specific `(surface, node)` leaf (used by tab-bar `+` popup).
     pub fn add_pane_to_leaf(&mut self, surface: SurfaceIndex, node: NodeIndex, pane: Pane) {
         if let Some(loc) = self.dock_state.find_tab(&pane) {
-            self.dock_state.remove_tab(loc);
+            let _ = self.dock_state.remove_tab(loc);
         }
-        self.dock_state.set_focused_node_and_surface((surface, node));
+        self.dock_state
+            .set_focused_node_and_surface(egui_dock::NodePath::new(surface, node));
         self.dock_state.push_to_focused_leaf(pane);
         if let Some(loc) = self.dock_state.find_tab(&pane) {
-            self.dock_state.set_active_tab(loc);
+            let _ = self.dock_state.set_active_tab(loc);
         }
     }
 
@@ -657,14 +664,14 @@ impl WorkspaceState {
                 let rect = ws.rect();
                 let new_w = rect.width().min(max_w).max(220.0_f32.min(max_w));
                 let new_h = rect.height().min(max_h).max(180.0_f32.min(max_h));
-                let new_x = rect
-                    .min
-                    .x
-                    .clamp(viewport.left() + 8.0, (viewport.right() - new_w - 8.0).max(viewport.left() + 8.0));
-                let new_y = rect
-                    .min
-                    .y
-                    .clamp(viewport.top() + 8.0, (viewport.bottom() - new_h - 8.0).max(viewport.top() + 8.0));
+                let new_x = rect.min.x.clamp(
+                    viewport.left() + 8.0,
+                    (viewport.right() - new_w - 8.0).max(viewport.left() + 8.0),
+                );
+                let new_y = rect.min.y.clamp(
+                    viewport.top() + 8.0,
+                    (viewport.bottom() - new_h - 8.0).max(viewport.top() + 8.0),
+                );
                 if (new_w - rect.width()).abs() > 1.0 || (new_h - rect.height()).abs() > 1.0 {
                     ws.set_size(vec2(new_w, new_h));
                 }
@@ -678,7 +685,7 @@ impl WorkspaceState {
 
 fn compute_dock_style(ctx: &Context, mode: ThemeMode, narrow: bool) -> Style {
     let p = TurnaPalette::for_mode(mode);
-    let mut style = Style::from_egui(ctx.style().as_ref());
+    let mut style = Style::from_egui(ctx.global_style().as_ref());
 
     style.dock_area_padding = Some(Margin::same(if narrow { 4 } else { 6 }));
     style.main_surface_border_stroke = Stroke::NONE;
@@ -742,12 +749,8 @@ fn compute_dock_style(ctx: &Context, mode: ThemeMode, narrow: bool) -> Style {
 
     // Drop target overlay highlight
     style.overlay.selection_color = p.accent;
-    style.overlay.hovered_leaf_highlight.color = Color32::from_rgba_unmultiplied(
-        p.accent.r(),
-        p.accent.g(),
-        p.accent.b(),
-        32,
-    );
+    style.overlay.hovered_leaf_highlight.color =
+        Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 32);
     style.overlay.hovered_leaf_highlight.stroke = Stroke::new(1.2_f32, p.accent_text);
 
     style
@@ -782,7 +785,7 @@ pub struct CachedDockStyles {
 impl CachedDockStyles {
     pub fn get_style_and_tab_overrides(&mut self, ctx: &Context) -> (Style, &[TabStyle; 8]) {
         let mode = current_theme_mode(ctx);
-        let narrow = ctx.screen_rect().width() < 860.0;
+        let narrow = ctx.content_rect().width() < 860.0;
         let compact = current_theme_compact(ctx);
         let key = (mode, narrow, compact);
         if self.key != Some(key) || self.dock_style.is_none() || self.tab_overrides.is_none() {
@@ -808,7 +811,7 @@ pub fn build_dock_style(ctx: &Context) -> Style {
         static CACHE: RefCell<Option<DockStyleCacheEntry>> = const { RefCell::new(None) };
     }
     let mode = current_theme_mode(ctx);
-    let narrow = ctx.screen_rect().width() < 860.0;
+    let narrow = ctx.content_rect().width() < 860.0;
     let compact = current_theme_compact(ctx);
     let key = (mode, narrow, compact);
     CACHE.with(|cell| {
@@ -865,8 +868,8 @@ mod tests {
 
         let fl = WorkspacePreset::FloatingStudio.build_dock_state();
         assert!(fl.find_tab(&Pane::Editor).is_some());
-        let (tree_surf, _, _) = fl.find_tab(&Pane::CourseTree).expect("floating tree");
-        assert_ne!(tree_surf, SurfaceIndex::main());
+        let tree_path = fl.find_tab(&Pane::CourseTree).expect("floating tree");
+        assert_ne!(tree_path.surface, SurfaceIndex::main());
     }
 
     #[test]
@@ -884,19 +887,19 @@ mod tests {
 
         // Open as floating window
         ws.open_floating(Pane::Validation);
-        let (surf, _, _) = ws
+        let val_path = ws
             .dock_state
             .find_tab(&Pane::Validation)
             .expect("floating validation");
-        assert_ne!(surf, SurfaceIndex::main());
+        assert_ne!(val_path.surface, SurfaceIndex::main());
 
         // Move already-docked pane into floating window
         ws.open_floating(Pane::Teacher);
-        let (teacher_surf, _, _) = ws
+        let teacher_path = ws
             .dock_state
             .find_tab(&Pane::Teacher)
             .expect("floating teacher");
-        assert_ne!(teacher_surf, SurfaceIndex::main());
+        assert_ne!(teacher_path.surface, SurfaceIndex::main());
     }
 
     #[test]
@@ -912,10 +915,10 @@ mod tests {
         let restored: PersistedWorkspace = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(restored.active_preset, WorkspacePreset::Authoring);
         assert!(restored.dock_state.find_tab(&Pane::Editor).is_some());
-        let (val_surf, _, _) = restored
+        let restored_val = restored
             .dock_state
             .find_tab(&Pane::Validation)
             .expect("restored floating validation");
-        assert_ne!(val_surf, SurfaceIndex::main());
+        assert_ne!(restored_val.surface, SurfaceIndex::main());
     }
 }

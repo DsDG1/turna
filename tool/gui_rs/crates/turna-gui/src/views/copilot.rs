@@ -2,7 +2,7 @@
 //! (Enter/Esc gate + expandable per-field diff + cancel), Status-bar JobTray flyout,
 //! Goal Sandbox Merge modal (ConflictGuard + async AI), and Screenshot/OCR/Voice modals.
 //!
-//! Mirrors `retired-python-gui/src/widgets/{experience_dock.py, ambient_banner.py, preview_host.py, goal_merge_dialog.py, job_tray.py}`.
+//! Mirrors the retired Python editor.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -257,8 +257,10 @@ impl CopilotState {
     ) -> Arc<AtomicBool> {
         self.bus.register_job_full(job_id, label, target_node, true);
         let flag = Arc::new(AtomicBool::new(false));
-        self.job_cancels.insert(job_id.to_string(), Arc::clone(&flag));
-        self.job_epochs.insert(job_id.to_string(), self.course_epoch);
+        self.job_cancels
+            .insert(job_id.to_string(), Arc::clone(&flag));
+        self.job_epochs
+            .insert(job_id.to_string(), self.course_epoch);
         flag
     }
 
@@ -271,9 +273,11 @@ impl CopilotState {
         label: &str,
         target_node: Option<String>,
     ) {
-        self.bus.register_job_full(job_id, label, target_node, false);
+        self.bus
+            .register_job_full(job_id, label, target_node, false);
         self.job_cancels.remove(job_id);
-        self.job_epochs.insert(job_id.to_string(), self.course_epoch);
+        self.job_epochs
+            .insert(job_id.to_string(), self.course_epoch);
     }
 
     /// Switch the active course epoch and drop UI state / cancel jobs bound to the old course.
@@ -358,7 +362,10 @@ impl CopilotState {
                     }
                     self.last_feedback = Some(format!("🎙 {}", res.message));
                 }
-                CopilotBgEvent::OcrDone { job_id, result: res } => {
+                CopilotBgEvent::OcrDone {
+                    job_id,
+                    result: res,
+                } => {
                     self.job_cancels.remove(&job_id);
                     if res.ok {
                         self.bus.finish_job(&job_id, "OCR 完成");
@@ -376,7 +383,10 @@ impl CopilotState {
                         self.last_feedback = Some(format!("⚠ OCR 失败：{err}"));
                     }
                 }
-                CopilotBgEvent::ScreenshotReviewDone { job_id, result: res } => {
+                CopilotBgEvent::ScreenshotReviewDone {
+                    job_id,
+                    result: res,
+                } => {
                     self.preview_busy = false;
                     self.job_cancels.remove(&job_id);
                     match res {
@@ -399,7 +409,10 @@ impl CopilotState {
                     self.bus.finish_job(&job_id, &preview.summary);
                     self.goal_sandbox = Some(preview);
                 }
-                CopilotBgEvent::GoalExpanded { job_id, result: res } => {
+                CopilotBgEvent::GoalExpanded {
+                    job_id,
+                    result: res,
+                } => {
                     self.goal_running = false;
                     self.job_cancels.remove(&job_id);
                     match res {
@@ -417,7 +430,11 @@ impl CopilotState {
                         }
                     }
                 }
-                CopilotBgEvent::LlmIntentDone { job_id, raw, result } => {
+                CopilotBgEvent::LlmIntentDone {
+                    job_id,
+                    raw,
+                    result,
+                } => {
                     self.preview_busy = false;
                     self.job_cancels.remove(&job_id);
                     match result {
@@ -451,7 +468,8 @@ impl CopilotState {
                     // Immersive silent drive allowlist check (single-use AutoApplyToken)
                     if self.policy.can_silent_drive(&skill_id) {
                         if let PolicyDecision::AutoApply(tok) =
-                            self.policy.evaluate(&skill_id, false, true, today_spend_usd)
+                            self.policy
+                                .evaluate(&skill_id, false, true, today_spend_usd)
                         {
                             if self.policy.consume_token(&tok) {
                                 let snap = TransactionSnapshot::capture(&store.bundle, &title);
@@ -479,7 +497,9 @@ impl CopilotState {
                     self.pending_patch = Some((title.clone(), skill_id, patch, snap));
                     self.pending_preview = None;
                     self.preview_diff_expanded = true;
-                    self.last_feedback = Some(format!("👁 补丁就绪：{title} — {summary}（按 Enter 应用 / Esc 取消）"));
+                    self.last_feedback = Some(format!(
+                        "👁 补丁就绪：{title} — {summary}（按 Enter 应用 / Esc 取消）"
+                    ));
                 }
                 CopilotBgEvent::SkillTextReport {
                     job_id,
@@ -525,7 +545,14 @@ impl CopilotState {
             } else {
                 Some(whisper_cli.as_str())
             };
-            let res = run_voice_skill(cli, if lang.trim().is_empty() { "zh" } else { lang.trim() });
+            let res = run_voice_skill(
+                cli,
+                if lang.trim().is_empty() {
+                    "zh"
+                } else {
+                    lang.trim()
+                },
+            );
             let _ = tx.send(CopilotBgEvent::VoiceDone {
                 job_id,
                 result: res,
@@ -548,7 +575,10 @@ impl CopilotState {
         let ctx = self.repaint_ctx.clone();
         std::thread::spawn(move || {
             let res = run_ocr_on_pdf_or_image(&path, &course_lang);
-            let _ = tx.send(CopilotBgEvent::OcrDone { job_id, result: res });
+            let _ = tx.send(CopilotBgEvent::OcrDone {
+                job_id,
+                result: res,
+            });
             if let Some(c) = ctx {
                 c.request_repaint();
             }
@@ -608,7 +638,10 @@ impl CopilotState {
         let ctx = self.repaint_ctx.clone();
         rt.spawn(async move {
             let res = expand_goal_with_llm(&ai_client, &ai_cfg, &goal_text, &store_snap).await;
-            let _ = tx.send(CopilotBgEvent::GoalExpanded { job_id, result: res });
+            let _ = tx.send(CopilotBgEvent::GoalExpanded {
+                job_id,
+                result: res,
+            });
             if let Some(c) = ctx {
                 c.request_repaint();
             }
@@ -638,8 +671,8 @@ impl CopilotState {
         let tx = self.bg_tx.clone();
         let ctx = self.repaint_ctx.clone();
         rt.spawn(async move {
-            let res = run_screenshot_skill(&ai_client, &ai_cfg, width, height, &rgba, &question)
-                .await;
+            let res =
+                run_screenshot_skill(&ai_client, &ai_cfg, width, height, &rgba, &question).await;
             let _ = tx.send(CopilotBgEvent::ScreenshotReviewDone {
                 job_id,
                 result: res,
@@ -657,7 +690,10 @@ impl CopilotState {
         self.pending_preview = Some(Suggestion {
             id: "preview-soft-autopilot".to_string(),
             priority: Priority::P2,
-            title: format!("Soft Autopilot 卫生规范化（{} 处变更）", summary.total_changes()),
+            title: format!(
+                "Soft Autopilot 卫生规范化（{} 处变更）",
+                summary.total_changes()
+            ),
             why: summary.human_summary(),
             preview_summary: summary.human_summary(),
             action: SuggestionAction::RunSoftAutopilot,
@@ -772,15 +808,15 @@ pub fn show_ambient_banner(ui: &mut Ui, store: &CourseStore, state: &mut Copilot
                     ui.menu_button("静音 ▾", |ui| {
                         if ui.button("静音 4 小时").clicked() {
                             pending_act = Some(AmbientAction::MuteHours(4));
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui.button("今日静音").clicked() {
                             pending_act = Some(AmbientAction::MuteEndOfDay);
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui.button("永久静音").clicked() {
                             pending_act = Some(AmbientAction::MuteForever);
-                            ui.close_menu();
+                            ui.close();
                         }
                     });
                     if icon_only_button(ui, Icon::X, 13.5, false)
@@ -884,7 +920,11 @@ pub fn show_copilot_dock(
                     state.bus.unmute();
                     state.refresh(store);
                 }
-            } else if ui.small_button("🔇").on_hover_text("静音建议 4 小时").clicked() {
+            } else if ui
+                .small_button("🔇")
+                .on_hover_text("静音建议 4 小时")
+                .clicked()
+            {
                 state.bus.mute_for_hours(4);
                 state.refresh(store);
             }
@@ -892,95 +932,7 @@ pub fn show_copilot_dock(
     );
     ui.add_space(6.0);
 
-    inset_panel(ui, |ui| {
-        // Metrics + focus / pin bar + peripheral quick triggers
-        ui.horizontal_wrapped(|ui| {
-            ui.weak(format!(
-                "接受 {} · 暂缓 {} · 指令 {}",
-                state.bus.metrics.suggestions_accepted,
-                state.bus.metrics.suggestions_deferred,
-                state.bus.metrics.commands_executed
-            ));
-            if let Some(ref pin) = state.bus.pinned_node {
-                ui.colored_label(p.domain_copilot, format!("📌 {pin}"));
-            }
-        });
-        ui.add_space(4.0);
-
-        // Command / natural-language intent input box + Voice/Screenshot/OCR triggers
-        let mut submit_clicked = false;
-        let resp = ui.add(
-            TextEdit::singleline(&mut state.intent_input)
-                .hint_text("输入 /help /why /fix /goal /ocr 或自然语言...")
-                .desired_width(f32::INFINITY),
-        );
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            if primary_button(ui, Some(Icon::Zap), "执行").clicked() {
-                submit_clicked = true;
-            }
-            if icon_only_button(ui, Icon::Image, 14.5, false)
-                .on_hover_text("截取主界面交由多模态 AI 只读审校 (/screenshot)")
-                .clicked()
-            {
-                output = CopilotOutput::Routed(RoutedIntent::RunScreenshotSkill(String::new()));
-            }
-            if icon_only_button(ui, Icon::Mic, 14.5, false)
-                .on_hover_text(format!(
-                    "离线语音转写填入命令框（{}，绝不自动按 Enter）",
-                    state.voice_status.label()
-                ))
-                .clicked()
-            {
-                output = CopilotOutput::Routed(RoutedIntent::RunVoiceSkill);
-            }
-        });
-        let submit = (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) || submit_clicked;
-        if submit && !state.intent_input.trim().is_empty() {
-            let text = std::mem::take(&mut state.intent_input);
-            let meta = route_user_intent_meta(&text, store);
-            state.memory.session.push_intent(&text);
-            if text.trim_start().starts_with('/') {
-                let base = text.split_whitespace().next().unwrap_or(&text);
-                state
-                    .memory
-                    .record_slash(base, state.policy.config.flags.persist_author_memory);
-            }
-            state.bus.emit("intent", text);
-            state.bus.metrics.commands_executed += 1;
-            output = CopilotOutput::Routed(meta.intent);
-        }
-
-        // Slash command autocomplete chips when typing `/`
-        if state.intent_input.trim_start().starts_with('/') {
-            let prefix = state.intent_input.trim().to_lowercase();
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for (cmd, desc) in SLASH_COMMANDS
-                    .iter()
-                    .filter(|(c, _)| c.to_lowercase().starts_with(&prefix) || prefix == "/")
-                    .take(10)
-                {
-                    if ui.small_button(*cmd).on_hover_text(*desc).clicked() {
-                        let base = cmd.split_whitespace().next().unwrap_or(cmd);
-                        let meta = route_user_intent_meta(base, store);
-                        state.intent_input.clear();
-                        state
-                            .memory
-                            .record_slash(base, state.policy.config.flags.persist_author_memory);
-                        state.bus.emit("slash", base);
-                        state.bus.metrics.commands_executed += 1;
-                        output = CopilotOutput::Routed(meta.intent);
-                    }
-                }
-            });
-        }
-
-        if let Some(ref fb) = state.last_feedback {
-            ui.add_space(4.0);
-            ui.colored_label(p.accent_text, fb);
-        }
-    });
+    show_copilot_command_panel(ui, store, state, &mut output);
 
     ui.add_space(8.0);
     let sug_len = state.suggestions.len();
@@ -1015,6 +967,116 @@ pub fn show_copilot_dock(
     );
     ui.add_space(4.0);
 
+    show_copilot_suggestions(ui, store, state);
+
+    // Recent session timeline (with clickable replay), AuthorMemory summary & policy audit
+    ui.add_space(8.0);
+    show_copilot_timeline_panel(ui, store, state, &mut output);
+
+    output
+}
+
+fn show_copilot_command_panel(
+    ui: &mut Ui,
+    store: &CourseStore,
+    state: &mut CopilotState,
+    output: &mut CopilotOutput,
+) {
+    let p = palette(ui.ctx());
+    inset_panel(ui, |ui| {
+        // Metrics + focus / pin bar + peripheral quick triggers
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(format!(
+                "接受 {} · 暂缓 {} · 指令 {}",
+                state.bus.metrics.suggestions_accepted,
+                state.bus.metrics.suggestions_deferred,
+                state.bus.metrics.commands_executed
+            ));
+            if let Some(ref pin) = state.bus.pinned_node {
+                ui.colored_label(p.domain_copilot, format!("📌 {pin}"));
+            }
+        });
+        ui.add_space(4.0);
+
+        // Command / natural-language intent input box + Voice/Screenshot/OCR triggers
+        let mut submit_clicked = false;
+        let resp = ui.add(
+            TextEdit::singleline(&mut state.intent_input)
+                .hint_text("输入 /help /why /fix /goal /ocr 或自然语言...")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if primary_button(ui, Some(Icon::Zap), "执行").clicked() {
+                submit_clicked = true;
+            }
+            if icon_only_button(ui, Icon::Image, 14.5, false)
+                .on_hover_text("截取主界面交由多模态 AI 只读审校 (/screenshot)")
+                .clicked()
+            {
+                *output = CopilotOutput::Routed(RoutedIntent::RunScreenshotSkill(String::new()));
+            }
+            if icon_only_button(ui, Icon::Mic, 14.5, false)
+                .on_hover_text(format!(
+                    "离线语音转写填入命令框（{}，绝不自动按 Enter）",
+                    state.voice_status.label()
+                ))
+                .clicked()
+            {
+                *output = CopilotOutput::Routed(RoutedIntent::RunVoiceSkill);
+            }
+        });
+        let submit =
+            (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) || submit_clicked;
+        if submit && !state.intent_input.trim().is_empty() {
+            let text = std::mem::take(&mut state.intent_input);
+            let meta = route_user_intent_meta(&text, store);
+            state.memory.session.push_intent(&text);
+            if text.trim_start().starts_with('/') {
+                let base = text.split_whitespace().next().unwrap_or(&text);
+                state
+                    .memory
+                    .record_slash(base, state.policy.config.flags.persist_author_memory);
+            }
+            state.bus.emit("intent", text);
+            state.bus.metrics.commands_executed += 1;
+            *output = CopilotOutput::Routed(meta.intent);
+        }
+
+        // Slash command autocomplete chips when typing `/`
+        if state.intent_input.trim_start().starts_with('/') {
+            let prefix = state.intent_input.trim().to_lowercase();
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for (cmd, desc) in SLASH_COMMANDS
+                    .iter()
+                    .filter(|(c, _)| c.to_lowercase().starts_with(&prefix) || prefix == "/")
+                    .take(10)
+                {
+                    if ui.small_button(*cmd).on_hover_text(*desc).clicked() {
+                        let base = cmd.split_whitespace().next().unwrap_or(cmd);
+                        let meta = route_user_intent_meta(base, store);
+                        state.intent_input.clear();
+                        state
+                            .memory
+                            .record_slash(base, state.policy.config.flags.persist_author_memory);
+                        state.bus.emit("slash", base);
+                        state.bus.metrics.commands_executed += 1;
+                        *output = CopilotOutput::Routed(meta.intent);
+                    }
+                }
+            });
+        }
+
+        if let Some(ref fb) = state.last_feedback {
+            ui.add_space(4.0);
+            ui.colored_label(p.accent_text, fb);
+        }
+    });
+}
+
+fn show_copilot_suggestions(ui: &mut Ui, store: &CourseStore, state: &mut CopilotState) {
+    let p = palette(ui.ctx());
     let mut defer_id: Option<String> = None;
     let mut preview_sug: Option<Suggestion> = None;
 
@@ -1036,7 +1098,9 @@ pub fn show_copilot_dock(
         .max_height(sug_max_h)
         .show_viewport(ui, |ui, viewport| {
             if is_observer {
-                ui.weak("当前为 Observer 模式（零主动打扰），可输入 `/mode copilot` 恢复主动建议。");
+                ui.weak(
+                    "当前为 Observer 模式（零主动打扰），可输入 `/mode copilot` 恢复主动建议。",
+                );
             } else if is_muted {
                 ui.weak("主动建议已静音，点击右上角静音按钮恢复。");
             } else if suggestions.is_empty() {
@@ -1085,7 +1149,8 @@ pub fn show_copilot_dock(
                             ui.label(RichText::new(&s.why).small().color(p.text_secondary));
                             ui.add_space(2.0);
                             ui.horizontal_wrapped(|ui| {
-                                if secondary_button(ui, Some(Icon::Eye), "预览待应用").clicked() {
+                                if secondary_button(ui, Some(Icon::Eye), "预览待应用").clicked()
+                                {
                                     *selected_idx = i;
                                     preview_sug = Some(s.clone());
                                 }
@@ -1111,9 +1176,15 @@ pub fn show_copilot_dock(
     if let Some(sug) = preview_sug {
         state.stage_suggestion_preview(sug, store);
     }
+}
 
-    // Recent session timeline (with clickable replay), AuthorMemory summary & policy audit
-    ui.add_space(8.0);
+fn show_copilot_timeline_panel(
+    ui: &mut Ui,
+    store: &CourseStore,
+    state: &mut CopilotState,
+    output: &mut CopilotOutput,
+) {
+    let p = palette(ui.ctx());
     inset_panel(ui, |ui| {
         egui::CollapsingHeader::new("🕒 会话时间线（可重放）、作者画像与策略审计")
             .id_salt("copilot_timeline")
@@ -1160,7 +1231,7 @@ pub fn show_copilot_dock(
                     } else {
                         if ui.small_button("确认清除").clicked() {
                             state.clear_author_confirm = false;
-                            output = CopilotOutput::Routed(RoutedIntent::ClearAuthorProfile);
+                            *output = CopilotOutput::Routed(RoutedIntent::ClearAuthorProfile);
                         }
                         if ui.small_button("取消").clicked() {
                             state.clear_author_confirm = false;
@@ -1187,7 +1258,7 @@ pub fn show_copilot_dock(
                                     format!("/{}", ev.action_id)
                                 };
                                 let meta = route_user_intent_meta(&cmd, store);
-                                output = CopilotOutput::Routed(meta.intent);
+                                *output = CopilotOutput::Routed(meta.intent);
                             }
                         });
                     }
@@ -1201,8 +1272,6 @@ pub fn show_copilot_dock(
                 }
             });
     });
-
-    output
 }
 
 /// Render the floating PreviewHost confirmation strip above the status bar with Enter/Esc gate
@@ -1217,7 +1286,7 @@ pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> Preview
                 throttled_busy_indicator(ui, p.warn);
                 ui.colored_label(p.warn, "PreviewHost：技能执行中...");
                 if secondary_button(ui, Some(Icon::X), "取消 (Esc)").clicked()
-                    || (!ui.ctx().wants_keyboard_input()
+                    || (!ui.ctx().egui_wants_keyboard_input()
                         && ui.input(|i| i.key_pressed(Key::Escape)))
                 {
                     cancel_clicked = true;
@@ -1239,7 +1308,7 @@ pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> Preview
     if state.pending_patch.is_some() {
         let mut apply_now = false;
         let mut dismiss = false;
-        if !ui.ctx().wants_keyboard_input() {
+        if !ui.ctx().egui_wants_keyboard_input() {
             if ui.input(|i| i.key_pressed(Key::Enter)) {
                 apply_now = true;
                 dismiss = true;
@@ -1275,7 +1344,8 @@ pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> Preview
                         if secondary_button(ui, Some(Icon::X), "取消 (Esc)").clicked() {
                             dismiss = true;
                         }
-                        if primary_button(ui, Some(Icon::Check), "确认应用补丁 (Enter)").clicked() {
+                        if primary_button(ui, Some(Icon::Check), "确认应用补丁 (Enter)").clicked()
+                        {
                             apply_now = true;
                             dismiss = true;
                         }
@@ -1324,7 +1394,7 @@ pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> Preview
     let mut confirm_now = false;
     let mut dismiss = false;
 
-    if !ui.ctx().wants_keyboard_input() {
+    if !ui.ctx().egui_wants_keyboard_input() {
         if ui.input(|i| i.key_pressed(Key::Enter)) {
             confirm_now = true;
             dismiss = true;
@@ -1342,7 +1412,11 @@ pub fn show_preview_host_strip(ui: &mut Ui, state: &mut CopilotState) -> Preview
                 |ui| {
                     soft_badge(ui, "PreviewHost", p.accent);
                     ui.strong(&sug.title);
-                    ui.label(RichText::new(&sug.preview_summary).small().color(p.text_secondary));
+                    ui.label(
+                        RichText::new(&sug.preview_summary)
+                            .small()
+                            .color(p.text_secondary),
+                    );
                     if !state.pending_soft_diffs.is_empty() {
                         let lbl = if state.preview_diff_expanded {
                             format!("▾ 收起 Diff ({})", state.pending_soft_diffs.len())
@@ -1498,7 +1572,10 @@ pub fn show_job_tray_window(ctx: &egui::Context, state: &mut CopilotState) -> Op
                                         ui,
                                         320.0,
                                         |ui| {
-                                            ui.colored_label(col, RichText::new(&job.label).strong());
+                                            ui.colored_label(
+                                                col,
+                                                RichText::new(&job.label).strong(),
+                                            );
                                             if let Some(eta) = job.eta_hint() {
                                                 ui.weak(eta);
                                             }
@@ -1566,7 +1643,9 @@ pub fn show_goal_sandbox_dialog(
             let mut trigger_expand_goal: Option<String> = None;
             if let Some(ref mut plan) = state.goal_plan {
                 ui.strong(format!("目标：{}", plan.goal_text));
-                ui.weak(format!("最多同时勾选 {MAX_GOAL_STEPS} 步；支持冲突指纹防并发覆盖。"));
+                ui.weak(format!(
+                    "最多同时勾选 {MAX_GOAL_STEPS} 步；支持冲突指纹防并发覆盖。"
+                ));
                 ui.separator();
                 let selected_cnt = plan.steps.iter().filter(|s| s.selected).count();
                 ScrollArea::vertical()
@@ -1643,11 +1722,7 @@ pub fn show_goal_sandbox_dialog(
                     state.goal_error = None;
                     state.goal_running = true;
                     let job_id = state.next_job_id("skill.goal");
-                    state.register_non_cancellable_job(
-                        &job_id,
-                        "Goal 异步沙箱预演",
-                        None,
-                    );
+                    state.register_non_cancellable_job(&job_id, "Goal 异步沙箱预演", None);
                     let store_clone = store.snapshot_without_history();
                     let client = Arc::clone(ai_client);
                     let cfg = ai_cfg.clone();
@@ -1743,8 +1818,9 @@ pub fn show_goal_sandbox_dialog(
                     });
                     let res = guard_res.and_then(|()| {
                         if !preview.step_outcomes.is_empty() {
-                            apply_goal_subset(store, preview, &selected_ids)
-                                .map(|n| format!("已合并 Goal 沙箱 {n} 个步骤：{}", preview.summary))
+                            apply_goal_subset(store, preview, &selected_ids).map(|n| {
+                                format!("已合并 Goal 沙箱 {n} 个步骤：{}", preview.summary)
+                            })
                         } else {
                             preview.verify_no_conflict(&store.bundle).map(|()| {
                                 store.push_undo();
@@ -1845,7 +1921,8 @@ pub fn show_experience_review_modals(
                         .hint_text("- 第一单元：问候\n  - 你好与再见\n  - 询问姓名"),
                 );
                 ui.horizontal(|ui| {
-                    if primary_button(ui, Some(Icon::Check), "生成课壳 (支持 Undo)").clicked() {
+                    if primary_button(ui, Some(Icon::Check), "生成课壳 (支持 Undo)").clicked()
+                    {
                         let target_sec = current_section_id
                             .map(str::to_string)
                             .or_else(|| store.bundle.sections.first().map(|s| s.id.clone()));
@@ -1867,7 +1944,8 @@ pub fn show_experience_review_modals(
                                 }
                             }
                         } else {
-                            state.last_feedback = Some("当前课程暂无章节，无法应用大纲".to_string());
+                            state.last_feedback =
+                                Some("当前课程暂无章节，无法应用大纲".to_string());
                         }
                     }
                     if ui.button("取消").clicked() {
@@ -1931,15 +2009,16 @@ mod tests {
         let mut widths = Vec::new();
         for _ in 0..15 {
             let mut panel_w = 0.0_f32;
-            let _ = ctx.run(raw_input.clone(), |ctx| {
-                let resp = egui::SidePanel::right("copilot_dock_test")
-                    .default_width(300.0)
-                    .min_width(240.0)
-                    .show(ctx, |ui| {
+            let mut out = ctx.run_ui(raw_input.clone(), |ui| {
+                let resp = egui::Panel::right("copilot_dock_test")
+                    .default_size(300.0)
+                    .min_size(240.0)
+                    .show(ui, |ui| {
                         let _ = show_copilot_dock(ui, &store, &mut state);
                     });
                 panel_w = resp.response.rect.width();
             });
+            out.textures_delta.clear();
             widths.push(panel_w);
         }
 

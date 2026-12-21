@@ -1,6 +1,6 @@
 //! Native Rust MiniMax TTS (`t2a_v2`) audio generator.
 //!
-//! Mirrors `tool/generate_audio.py` & `retired-python-gui/src/backend/generate_audio_client.py`.
+//! Mirrors `tool/generate_audio.py` & the retired Python editor.
 //! API Key is read ONLY from session memory or `MINIMAX_API_KEY` env var — never written to disk.
 
 use std::collections::BTreeSet;
@@ -155,9 +155,7 @@ impl Default for TtsRequestConfig {
 impl TtsRequestConfig {
     pub fn effective_normalization_mode(&self) -> Option<&str> {
         let mode = self.text_normalization_mode.trim();
-        if mode.is_empty()
-            || mode.eq_ignore_ascii_case("off")
-            || mode.eq_ignore_ascii_case("none")
+        if mode.is_empty() || mode.eq_ignore_ascii_case("off") || mode.eq_ignore_ascii_case("none")
         {
             None
         } else if mode.eq_ignore_ascii_case("basic") {
@@ -362,12 +360,12 @@ pub fn collect_listening_tts_targets_with_root(
                     }
                 }
                 for item in iter_lesson_interactions(l) {
-                    let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+                    let rt = item
+                        .get("runtimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     if matches!(rt, "listenAndPick" | "typeTheWord" | "listenOnly") {
-                        let audio = item
-                            .get("audioAsset")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
+                        let audio = item.get("audioAsset").and_then(Value::as_str).unwrap_or("");
                         let text = item
                             .get("transcript")
                             .or_else(|| item.get("targetText"))
@@ -444,9 +442,7 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     }
     let tmp = path.with_file_name(format!(
         ".{}.{}.tmp",
-        path.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("audio"),
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("audio"),
         &uuid::Uuid::new_v4().simple().to_string()[..8]
     ));
     let write_res = (|| -> Result<(), std::io::Error> {
@@ -572,7 +568,7 @@ pub fn decode_hex(hex: &str) -> Result<Vec<u8>, TtsError> {
     }
     let mut out = Vec::with_capacity(s.len() / 2);
     let raw = s.as_bytes();
-    for pair in raw.chunks_exact(2) {
+    for pair in raw.as_chunks::<2>().0 {
         let hi = hex_nibble(pair[0])?;
         let lo = hex_nibble(pair[1])?;
         out.push((hi << 4) | lo);

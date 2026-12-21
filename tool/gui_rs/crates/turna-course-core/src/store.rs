@@ -1,6 +1,6 @@
 //! Stateful course working copy with Undo/Redo, node CRUD, and atomic save.
 //!
-//! Mirrors `retired-python-gui/src/backend/course_adapter.py`, `error_mapper.py`, and `application/commands/`.
+//! Mirrors the retired Python editor, `error_mapper.py`, and `application/commands/`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -71,8 +71,7 @@ fn update_saved_snapshot_incrementally(
     let changed_indices: HashSet<usize> = plan.changed_sections.iter().map(|(i, _)| *i).collect();
     if sections_order_matches {
         for idx in changed_indices {
-            if let (Some(dst), Some(src)) =
-                (saved.sections.get_mut(idx), current.sections.get(idx))
+            if let (Some(dst), Some(src)) = (saved.sections.get_mut(idx), current.sections.get(idx))
             {
                 *dst = src.clone();
             }
@@ -1168,7 +1167,11 @@ impl CourseStore {
 
     /// Deep-clone a section with a fresh section ID, unit IDs, and lesson IDs.
     pub fn clone_section(&mut self, section_id: &str) -> Option<String> {
-        let sec_idx = self.bundle.sections.iter().position(|s| s.id == section_id)?;
+        let sec_idx = self
+            .bundle
+            .sections
+            .iter()
+            .position(|s| s.id == section_id)?;
         let prev_rev = self.revision;
         let new_id = CourseBundle::next_short_id("sec");
         let (cloned, shell) = {
@@ -1227,7 +1230,11 @@ impl CourseStore {
     }
 
     pub fn add_unit(&mut self, section_id: &str, name: impl Into<String>) -> Option<String> {
-        let sec_idx = self.bundle.sections.iter().position(|s| s.id == section_id)?;
+        let sec_idx = self
+            .bundle
+            .sections
+            .iter()
+            .position(|s| s.id == section_id)?;
         let prev_rev = self.revision;
         let id = CourseBundle::next_short_id("u");
         let idx = self.bundle.sections[sec_idx].units.len();
@@ -1252,7 +1259,11 @@ impl CourseStore {
 
     /// Deep-clone a unit with fresh unit and lesson structural IDs and cleared prerequisites.
     pub fn clone_unit(&mut self, section_id: &str, unit_id: &str) -> Option<String> {
-        let sec_idx = self.bundle.sections.iter().position(|s| s.id == section_id)?;
+        let sec_idx = self
+            .bundle
+            .sections
+            .iter()
+            .position(|s| s.id == section_id)?;
         let u_idx = self.bundle.sections[sec_idx]
             .units
             .iter()
@@ -1341,7 +1352,11 @@ impl CourseStore {
         name: impl Into<String>,
         template: TemplateType,
     ) -> Option<String> {
-        let sec_idx = self.bundle.sections.iter().position(|s| s.id == section_id)?;
+        let sec_idx = self
+            .bundle
+            .sections
+            .iter()
+            .position(|s| s.id == section_id)?;
         let u_idx = self.bundle.sections[sec_idx]
             .units
             .iter()
@@ -1381,7 +1396,11 @@ impl CourseStore {
         unit_id: &str,
         lesson_id: &str,
     ) -> Option<String> {
-        let sec_idx = self.bundle.sections.iter().position(|s| s.id == section_id)?;
+        let sec_idx = self
+            .bundle
+            .sections
+            .iter()
+            .position(|s| s.id == section_id)?;
         let u_idx = self.bundle.sections[sec_idx]
             .units
             .iter()
@@ -1474,8 +1493,7 @@ impl CourseStore {
             return false;
         };
         let target = pos as isize + delta;
-        if target < 0
-            || target as usize >= self.bundle.sections[sec_idx].units[u_idx].lessons.len()
+        if target < 0 || target as usize >= self.bundle.sections[sec_idx].units[u_idx].lessons.len()
         {
             return false;
         }
@@ -1501,9 +1519,16 @@ impl CourseStore {
     }
 
     /// Replace a section body while strictly enforcing ID immutability.
-    pub fn replace_section_preserving_id(&mut self, section_id: &str, mut updated: Section) -> Result<bool, String> {
+    pub fn replace_section_preserving_id(
+        &mut self,
+        section_id: &str,
+        mut updated: Section,
+    ) -> Result<bool, String> {
         if !updated.id.is_empty() && updated.id != section_id {
-            return Err(format!("禁止修改已有章节 ID（{} → {}）", section_id, updated.id));
+            return Err(format!(
+                "禁止修改已有章节 ID（{} → {}）",
+                section_id, updated.id
+            ));
         }
         updated.id = section_id.to_string();
         let Some(pos) = self.bundle.sections.iter().position(|s| s.id == section_id) else {
@@ -1533,7 +1558,10 @@ impl CourseStore {
         mut updated: Unit,
     ) -> Result<bool, String> {
         if !updated.id.is_empty() && updated.id != unit_id {
-            return Err(format!("禁止修改已有单元 ID（{} → {}）", unit_id, updated.id));
+            return Err(format!(
+                "禁止修改已有单元 ID（{} → {}）",
+                unit_id, updated.id
+            ));
         }
         updated.id = unit_id.to_string();
         let Some(unit) = self
@@ -1562,7 +1590,10 @@ impl CourseStore {
         mut updated: Lesson,
     ) -> Result<bool, String> {
         if !updated.id.is_empty() && updated.id != lesson_id {
-            return Err(format!("禁止修改已有课时 ID（{} → {}）", lesson_id, updated.id));
+            return Err(format!(
+                "禁止修改已有课时 ID（{} → {}）",
+                lesson_id, updated.id
+            ));
         }
         updated.id = lesson_id.to_string();
         let Some(lesson) = self
@@ -2027,7 +2058,11 @@ impl CourseStore {
         template: TemplateType,
         content: serde_json::Value,
     ) -> Option<String> {
-        let sec_idx = self.bundle.sections.iter().position(|s| s.id == section_id)?;
+        let sec_idx = self
+            .bundle
+            .sections
+            .iter()
+            .position(|s| s.id == section_id)?;
         let u_idx = self.bundle.sections[sec_idx]
             .units
             .iter()
@@ -2111,13 +2146,17 @@ impl CourseStore {
             }
             self.push_undo();
             let lesson = self.bundle.sections[fs].units[fu].lessons.remove(fl);
-            self.bundle.sections[fs].units[fu].lessons.insert(idx, lesson);
+            self.bundle.sections[fs].units[fu]
+                .lessons
+                .insert(idx, lesson);
             return true;
         }
         self.push_undo();
         let lesson = self.bundle.sections[fs].units[fu].lessons.remove(fl);
         let target_lessons = &mut self.bundle.sections[ts].units[tu].lessons;
-        let idx = target_index.map(|i| i.min(target_lessons.len())).unwrap_or(target_lessons.len());
+        let idx = target_index
+            .map(|i| i.min(target_lessons.len()))
+            .unwrap_or(target_lessons.len());
         target_lessons.insert(idx, lesson);
         true
     }
@@ -2147,20 +2186,14 @@ impl CourseStore {
         if targets.is_empty() {
             return 0;
         }
-        let Some((dest_s, dest_u)) = self
-            .bundle
-            .sections
-            .iter()
-            .enumerate()
-            .find_map(|(si, s)| {
-                (s.id == to_sec).then(|| {
-                    s.units
-                        .iter()
-                        .position(|u| u.id == to_unit)
-                        .map(|ui| (si, ui))
-                })?
-            })
-        else {
+        let Some((dest_s, dest_u)) = self.bundle.sections.iter().enumerate().find_map(|(si, s)| {
+            (s.id == to_sec).then(|| {
+                s.units
+                    .iter()
+                    .position(|u| u.id == to_unit)
+                    .map(|ui| (si, ui))
+            })?
+        }) else {
             return 0;
         };
         let mut grouped: HashMap<(&str, &str), Vec<(usize, &str)>> = HashMap::new();
@@ -2249,7 +2282,9 @@ impl CourseStore {
         self.push_undo();
         let unit = self.bundle.sections[fs].units.remove(fu);
         let target_units = &mut self.bundle.sections[ts].units;
-        let idx = target_index.map(|i| i.min(target_units.len())).unwrap_or(target_units.len());
+        let idx = target_index
+            .map(|i| i.min(target_units.len()))
+            .unwrap_or(target_units.len());
         target_units.insert(idx, unit);
         true
     }
@@ -2505,7 +2540,7 @@ impl CourseStore {
 }
 
 /// Convert engineering validation/lint messages into teacher-friendly Chinese sentences.
-/// Mirrors `retired-python-gui/src/backend/error_mapper.py:humanize_problem`.
+/// Mirrors the retired Python editor.
 pub fn humanize_problem(problem: &Problem) -> String {
     let low = problem.message.to_lowercase();
     if low.contains("duplicate lesson id") {
@@ -2517,7 +2552,10 @@ pub fn humanize_problem(problem: &Problem) -> String {
     if low.contains("missing expressionid") {
         return "这道题引用了不存在的表达，请重新选择。".to_string();
     }
-    if low.contains("dangling") || low.contains("missing wordid") || low.contains("references missing") {
+    if low.contains("dangling")
+        || low.contains("missing wordid")
+        || low.contains("references missing")
+    {
         return "这道题引用了不存在的词或资源，请从资源库重新选择。".to_string();
     }
     if low.contains("listening") && low.contains("audioasset") {

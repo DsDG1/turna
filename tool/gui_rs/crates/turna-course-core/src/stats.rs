@@ -1,6 +1,6 @@
 //! Pure-Rust overview statistics and hierarchical Markdown export.
 //!
-//! Mirrors `retired-python-gui/src/backend/overview_stats.py`.
+//! Mirrors the retired Python editor.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -30,7 +30,11 @@ fn lesson_is_empty_given_count(lesson: &Lesson, item_count: usize, tpl: Template
     }
     match tpl {
         TemplateType::Reading => {
-            if let Some(rp) = lesson.content.get("readingPassage").and_then(Value::as_object) {
+            if let Some(rp) = lesson
+                .content
+                .get("readingPassage")
+                .and_then(Value::as_object)
+            {
                 let has_paras = rp
                     .get("paragraphs")
                     .and_then(Value::as_array)

@@ -1,7 +1,7 @@
 //! Finalization delivery check, lossless media/audio manifest R/W, built-in course
 //! registration (`assets/courses/manifest.json` + `pubspec.yaml`), and `.turnapack` v1/v2 export.
 //!
-//! Mirrors `retired-python-gui/src/backend/course_delivery.py` & `manifest_service.py`.
+//! Mirrors the retired Python editor & `manifest_service.py`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -12,10 +12,10 @@ use chrono::Local;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
 use turna_course_core::{
-    find_workspace_or_repo_root, is_internal_media_uri, language_sound_dir,
-    project_section_shells, resolve_course_asset_path, write_json_atomic, CourseAssetResolver,
-    CourseBundle, ExpressionEntry, GrammarPoint, Lesson, Section, Unit, VocabEntry,
-    ALLOWED_AUDIO_EXTENSIONS, ALLOWED_IMAGE_EXTENSIONS,
+    find_workspace_or_repo_root, is_internal_media_uri, language_sound_dir, project_section_shells,
+    resolve_course_asset_path, write_json_atomic, CourseAssetResolver, CourseBundle,
+    ExpressionEntry, GrammarPoint, Lesson, Section, Unit, VocabEntry, ALLOWED_AUDIO_EXTENSIONS,
+    ALLOWED_IMAGE_EXTENSIONS,
 };
 
 const IMAGE_STR_KEYS: &[&str] = &["imageAsset"];
@@ -512,16 +512,10 @@ pub fn compute_content_diff(baseline: &CourseBundle, current: &CourseBundle) -> 
         }
     }
 
-    let base_v: HashMap<&str, &VocabEntry> = baseline
-        .vocab
-        .iter()
-        .map(|w| (w.id.as_str(), w))
-        .collect();
-    let cur_v: HashMap<&str, &VocabEntry> = current
-        .vocab
-        .iter()
-        .map(|w| (w.id.as_str(), w))
-        .collect();
+    let base_v: HashMap<&str, &VocabEntry> =
+        baseline.vocab.iter().map(|w| (w.id.as_str(), w)).collect();
+    let cur_v: HashMap<&str, &VocabEntry> =
+        current.vocab.iter().map(|w| (w.id.as_str(), w)).collect();
     (
         diff.vocab_added,
         diff.vocab_removed,
@@ -1106,7 +1100,11 @@ pub fn resolve_language_profile(
     if !is_valid_language_code(&code) {
         return Err(format!("语言代码必须匹配 ^[a-z]{{2,3}}$（当前：{code:?}）"));
     }
-    let m = |k: &str| manifest_entry.and_then(|e| e.get(k)).and_then(Value::as_str);
+    let m = |k: &str| {
+        manifest_entry
+            .and_then(|e| e.get(k))
+            .and_then(Value::as_str)
+    };
     let idx = |k: &str| index.get(k).and_then(Value::as_str);
 
     let display_name = first_nonempty(&[
@@ -1116,7 +1114,8 @@ pub fn resolve_language_profile(
         Some(code.as_str()),
     ]);
     let default_tts = default_tts_locale(&code);
-    let tts_locale = first_nonempty(&[idx("ttsLocale"), m("ttsLocale"), Some(default_tts.as_str())]);
+    let tts_locale =
+        first_nonempty(&[idx("ttsLocale"), m("ttsLocale"), Some(default_tts.as_str())]);
     let native_label = first_nonempty(&[
         idx("nativeLabel"),
         m("nativeLabel"),
@@ -1127,7 +1126,9 @@ pub fn resolve_language_profile(
     let license_obj = index.get("license").and_then(Value::as_object);
     let license_name = first_nonempty(&[
         license_name_override,
-        license_obj.and_then(|l| l.get("name")).and_then(Value::as_str),
+        license_obj
+            .and_then(|l| l.get("name"))
+            .and_then(Value::as_str),
         Some(DEFAULT_LICENSE_NAME),
     ]);
     let license_attribution = license_obj
@@ -1188,7 +1189,9 @@ pub fn apply_language_profile(index: &mut Map<String, Value>, profile: &Language
 pub fn repo_course_dir_name(course_dir: &Path, repo_root: &Path) -> Option<String> {
     let courses = repo_root.join("assets").join("courses");
     let courses_canon = courses.canonicalize().unwrap_or(courses);
-    let course_canon = course_dir.canonicalize().unwrap_or_else(|_| course_dir.to_path_buf());
+    let course_canon = course_dir
+        .canonicalize()
+        .unwrap_or_else(|_| course_dir.to_path_buf());
     let rel = course_canon.strip_prefix(&courses_canon).ok()?;
     let mut comps = rel.components();
     let first = comps.next()?;
@@ -1204,7 +1207,10 @@ pub fn repo_course_dir_name(course_dir: &Path, repo_root: &Path) -> Option<Strin
 
 /// Reserved built-in language codes (`tr`, `fr`, `anki` + `assets/courses/manifest.json` codes).
 pub fn builtin_codes(repo_root: Option<&Path>) -> Result<BTreeSet<String>, String> {
-    let mut codes: BTreeSet<String> = ALWAYS_RESERVED_CODES.iter().map(|s| (*s).to_string()).collect();
+    let mut codes: BTreeSet<String> = ALWAYS_RESERVED_CODES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     let Some(root) = repo_root else {
         return Ok(codes);
     };
@@ -1212,10 +1218,9 @@ pub fn builtin_codes(repo_root: Option<&Path>) -> Result<BTreeSet<String>, Strin
     if !manifest.is_file() {
         return Ok(codes);
     }
-    let raw = fs::read_to_string(&manifest)
-        .map_err(|e| format!("无法读取 manifest.json：{e}"))?;
-    let val: Value = serde_json::from_str(&raw)
-        .map_err(|e| format!("无法解析 manifest.json：{e}"))?;
+    let raw = fs::read_to_string(&manifest).map_err(|e| format!("无法读取 manifest.json：{e}"))?;
+    let val: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("无法解析 manifest.json：{e}"))?;
     if let Some(arr) = val.get("languages").and_then(Value::as_array) {
         for item in arr {
             if let Some(code) = item.get("code").and_then(Value::as_str) {
@@ -1230,20 +1235,20 @@ pub fn builtin_codes(repo_root: Option<&Path>) -> Result<BTreeSet<String>, Strin
 }
 
 fn find_manifest_entry(repo_root: &Path, code: &str) -> Option<Map<String, Value>> {
-    let manifest = repo_root.join("assets").join("courses").join("manifest.json");
+    let manifest = repo_root
+        .join("assets")
+        .join("courses")
+        .join("manifest.json");
     let raw = fs::read_to_string(&manifest).ok()?;
     let val: Value = serde_json::from_str(&raw).ok()?;
-    val.get("languages")?
-        .as_array()?
-        .iter()
-        .find_map(|item| {
-            let obj = item.as_object()?;
-            if obj.get("code").and_then(Value::as_str) == Some(code) {
-                Some(obj.clone())
-            } else {
-                None
-            }
-        })
+    val.get("languages")?.as_array()?.iter().find_map(|item| {
+        let obj = item.as_object()?;
+        if obj.get("code").and_then(Value::as_str) == Some(code) {
+            Some(obj.clone())
+        } else {
+            None
+        }
+    })
 }
 
 /// Upsert a language descriptor row in `manifest.json`'s canonical `"languages"` array.
@@ -1436,10 +1441,10 @@ pub fn deliver_builtin_course(
         .ok_or_else(|| "这门课不在仓库的 assets/courses/<目录>/ 里，不能登记为内置课，请改用「导出 .turnapack」".to_string())?;
 
     let index_path = course_dir.join("index.json");
-    let raw_index = fs::read_to_string(&index_path)
-        .map_err(|e| format!("无法读取 index.json：{e}"))?;
-    let mut index_val: Value = serde_json::from_str(&raw_index)
-        .map_err(|e| format!("无法解析 index.json：{e}"))?;
+    let raw_index =
+        fs::read_to_string(&index_path).map_err(|e| format!("无法读取 index.json：{e}"))?;
+    let mut index_val: Value =
+        serde_json::from_str(&raw_index).map_err(|e| format!("无法解析 index.json：{e}"))?;
     let index_obj = index_val
         .as_object_mut()
         .ok_or_else(|| "index.json 必须是对象".to_string())?;
@@ -1459,12 +1464,8 @@ pub fn deliver_builtin_course(
         .to_string();
     let existing_entry = find_manifest_entry(&repo_root, &code);
     let display_override = (!display_name.trim().is_empty()).then_some(display_name.trim());
-    let profile = resolve_language_profile(
-        index_obj,
-        existing_entry.as_ref(),
-        display_override,
-        None,
-    )?;
+    let profile =
+        resolve_language_profile(index_obj, existing_entry.as_ref(), display_override, None)?;
 
     let before_index = index_obj.clone();
     apply_language_profile(index_obj, &profile);
@@ -1473,7 +1474,10 @@ pub fn deliver_builtin_course(
             .map_err(|e| format!("更新 index.json 失败：{e}"))?;
     }
 
-    let manifest_path = repo_root.join("assets").join("courses").join("manifest.json");
+    let manifest_path = repo_root
+        .join("assets")
+        .join("courses")
+        .join("manifest.json");
     let mut doc: Value = if manifest_path.is_file() {
         let raw = fs::read_to_string(&manifest_path)
             .map_err(|e| format!("无法读取 manifest.json：{e}"))?;
@@ -1489,16 +1493,14 @@ pub fn deliver_builtin_course(
     }
 
     let pubspec_path = repo_root.join("pubspec.yaml");
-    let original_pubspec = fs::read_to_string(&pubspec_path)
-        .map_err(|e| format!("无法读取 pubspec.yaml：{e}"))?;
+    let original_pubspec =
+        fs::read_to_string(&pubspec_path).map_err(|e| format!("无法读取 pubspec.yaml：{e}"))?;
     let updated_pubspec = insert_course_asset_lines(&original_pubspec, &dir_name)?;
     if updated_pubspec != original_pubspec {
         ensure_media_dir(course_dir)?;
         let tmp = pubspec_path.with_extension("yaml.tmp");
-        fs::write(&tmp, &updated_pubspec)
-            .map_err(|e| format!("写入 pubspec.yaml 失败：{e}"))?;
-        fs::rename(&tmp, &pubspec_path)
-            .map_err(|e| format!("替换 pubspec.yaml 失败：{e}"))?;
+        fs::write(&tmp, &updated_pubspec).map_err(|e| format!("写入 pubspec.yaml 失败：{e}"))?;
+        fs::rename(&tmp, &pubspec_path).map_err(|e| format!("替换 pubspec.yaml 失败：{e}"))?;
     }
 
     Ok(format!(
@@ -1844,11 +1846,8 @@ fn load_documents_from_bundle(bundle: &CourseBundle) -> Result<Map<String, Value
             .map_err(|e| format!("序列化 grammar_points.json 失败：{e}"))?,
     );
 
-    let sections_by_id: HashMap<&str, &Section> = bundle
-        .sections
-        .iter()
-        .map(|s| (s.id.as_str(), s))
-        .collect();
+    let sections_by_id: HashMap<&str, &Section> =
+        bundle.sections.iter().map(|s| (s.id.as_str(), s)).collect();
     for shell in &index.sections {
         let norm = shell.file.replace('\\', "/");
         if norm.is_empty() || norm.starts_with('/') || norm.split('/').any(|p| p == "..") {
@@ -2072,8 +2071,8 @@ pub fn deliver_turnapack_with_options(
                 deflated_opts
             };
             zip.start_file(arc, file_opts).map_err(|e| e.to_string())?;
-            let mut reader = fs::File::open(src)
-                .map_err(|e| format!("读取媒体 {arc} 失败：{e}"))?;
+            let mut reader =
+                fs::File::open(src).map_err(|e| format!("读取媒体 {arc} 失败：{e}"))?;
             std::io::copy(&mut reader, &mut zip)
                 .map_err(|e| format!("写入媒体 {arc} 失败：{e}"))?;
         }

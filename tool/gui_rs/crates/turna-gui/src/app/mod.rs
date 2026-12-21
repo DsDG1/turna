@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 
-use egui::{Context, Key, Modifiers, RichText, ScrollArea, ViewportCommand};
+use egui::{Context, Key, Modifiers, RichText, ScrollArea, Ui, ViewportCommand};
 use egui_dock::{DockArea, NodeIndex, SurfaceIndex, TabViewer};
 use tokio::runtime::Runtime;
 use turna_ai::AiClient;
@@ -33,28 +33,20 @@ use turna_experience::{
 
 use crate::dialogs::ai_tools::{show_ai_tools_dialogs, AiToolsExternalAction, AiToolsState};
 use crate::dialogs::audio::{show_audio_dialog, AudioDialogState};
-use crate::dialogs::command_palette::{
-    show_command_palette, CommandPaletteState, PaletteAction,
-};
+use crate::dialogs::command_palette::{show_command_palette, CommandPaletteState, PaletteAction};
 use crate::dialogs::course_plan::{
     show_course_plan_window, CoursePlanAction, CoursePlanWindowState,
 };
-use crate::dialogs::delivery::{
-    show_delivery_dialog, DeliveryDialogAction, DeliveryDialogState,
-};
+use crate::dialogs::delivery::{show_delivery_dialog, DeliveryDialogAction, DeliveryDialogState};
 use crate::dialogs::manifest::{show_manifest_dialog, ManifestDialogState};
-use crate::dialogs::new_lesson::{
-    show_new_lesson_dialog, NewLessonDialogState, NewLessonOutcome,
-};
+use crate::dialogs::new_lesson::{show_new_lesson_dialog, NewLessonDialogState, NewLessonOutcome};
 use crate::dialogs::preview::{show_preview_dialog, PreviewDialogAction, PreviewDialogState};
 use crate::dialogs::{
     show_new_course_dialog, show_unsaved_dialog, NewCourseDialogState, PendingDirtyAction,
     UnsavedDecision,
 };
 use crate::icons::Icon;
-use crate::settings::{
-    show_settings_dialog, AppSettings, OperationLog, SettingsDialogState,
-};
+use crate::settings::{show_settings_dialog, AppSettings, OperationLog, SettingsDialogState};
 use crate::theme::{
     apply_theme_with_density, cefr_color, palette, ThemeMode, DANGER_RED, WARN_AMBER,
 };
@@ -117,7 +109,6 @@ enum AppBgEvent {
     },
 }
 
-
 pub(super) enum DeferredAppAction {
     JumpToEditor(SelectedNode),
     ToggleTeacherPane,
@@ -156,7 +147,6 @@ pub(super) enum DeferredAppAction {
     RequestOpenCourseDir(PathBuf),
     ReloadOpenCourseFromDisk,
 }
-
 
 #[derive(Clone)]
 enum PendingAiFix {
@@ -211,7 +201,6 @@ pub struct TurnaEditorApp {
     recovery: crate::recovery::RecoveryManager,
     perf_hud: crate::perf_hud::PerfHud,
 }
-
 
 impl TurnaEditorApp {
     pub fn new(initial_dir: Option<PathBuf>, settings: AppSettings) -> Self {
@@ -368,11 +357,8 @@ impl TurnaEditorApp {
     fn flush_experience_telemetry(&mut self) {
         if self.settings.telemetry_enabled {
             let payload = self.copilot_state.bus.metrics.to_telemetry_json();
-            self.op_log.record_with_telemetry(
-                "experience_telemetry",
-                payload.to_string(),
-                true,
-            );
+            self.op_log
+                .record_with_telemetry("experience_telemetry", payload.to_string(), true);
         }
     }
 
@@ -392,7 +378,6 @@ impl TurnaEditorApp {
         }
     }
 
-
     fn is_ai_configured(&self) -> bool {
         let cfg = &self.cached_ai_cfg;
         !cfg.api_key.trim().is_empty()
@@ -406,7 +391,11 @@ impl TurnaEditorApp {
         let s = msg.into();
         self.toasts.push(
             s.clone(),
-            if is_err { ToastKind::Error } else { ToastKind::Success },
+            if is_err {
+                ToastKind::Error
+            } else {
+                ToastKind::Success
+            },
         );
         self.status_message = s;
         self.status_is_error = is_err;
@@ -645,12 +634,9 @@ impl TurnaEditorApp {
                         .finish_job("app.validate", format!("{err_cnt} 错误 / {warn_cnt} 警告"));
                     self.workspace.focus_or_open(Pane::Validation);
                     self.status_is_error = err_cnt > 0;
-                    self.status_message =
-                        format!("校验完成：{err_cnt} 个错误，{warn_cnt} 条警告");
-                    self.op_log.record(
-                        "校验",
-                        format!("{err_cnt} errors / {warn_cnt} warnings"),
-                    );
+                    self.status_message = format!("校验完成：{err_cnt} 个错误，{warn_cnt} 条警告");
+                    self.op_log
+                        .record("校验", format!("{err_cnt} errors / {warn_cnt} warnings"));
                     self.consume_pending_ai_fix();
                 }
                 AppBgEvent::RecoveryAutosaved {
@@ -851,8 +837,7 @@ impl TurnaEditorApp {
         let wake_ctx = self.last_ctx.clone();
 
         self.set_status("正在后台保存并校验课程...", false);
-        self
-            .copilot_state
+        self.copilot_state
             .register_non_cancellable_job("app.save", "后台保存与校验课程", None);
 
         self.rt.spawn_blocking(move || {
@@ -920,10 +905,7 @@ impl TurnaEditorApp {
                 parse_apkg(&path)
                     .map(|col| {
                         let card_count = col.cards.len();
-                        let stem = path
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("anki");
+                        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("anki");
                         let sections = convert_apkg_to_sections(&col, stem, 20);
                         (sections, card_count)
                     })
@@ -943,8 +925,10 @@ impl TurnaEditorApp {
         self.workspace.focus_or_open(Pane::Validation);
         self.status_is_error = !errs.is_empty();
         self.status_message = format!("校验完成：{} 个错误，{} 条警告", errs.len(), warns.len());
-        self.op_log
-            .record("校验", format!("{} errors / {} warnings", errs.len(), warns.len()));
+        self.op_log.record(
+            "校验",
+            format!("{} errors / {} warnings", errs.len(), warns.len()),
+        );
     }
 
     fn do_validate_async(&mut self) {
@@ -962,8 +946,7 @@ impl TurnaEditorApp {
         let wake_ctx = self.last_ctx.clone();
 
         self.set_status("正在后台校验课程...", false);
-        self
-            .copilot_state
+        self.copilot_state
             .register_non_cancellable_job("app.validate", "后台校验课程", None);
 
         self.rt.spawn_blocking(move || {
@@ -1010,10 +993,9 @@ impl TurnaEditorApp {
                 .cloned()
                 .collect();
             if probs.is_empty() {
-                self.dialogs.ai_tools.open_node_edit(
-                    node,
-                    "检查并修复当前节点潜在的校验或内容规范问题",
-                );
+                self.dialogs
+                    .ai_tools
+                    .open_node_edit(node, "检查并修复当前节点潜在的校验或内容规范问题");
             } else {
                 self.dialogs.ai_tools.start_fix_problems(
                     &self.store,
@@ -1036,28 +1018,30 @@ impl TurnaEditorApp {
             PendingAiFix::Node(node) => self.start_ai_fix_for_node(node),
         }
     }
-
 }
 
 impl eframe::App for TurnaEditorApp {
-    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         if self.perf_hud.enabled {
+            let ctx = ui.ctx().clone();
             let t0 = std::time::Instant::now();
-            self.render_frame(ctx);
+            self.render_frame(ui);
             let update_ms = t0.elapsed().as_secs_f32() * 1000.0;
             let eframe_cpu_ms = frame.info().cpu_usage.map(|s| s * 1000.0);
             let (tex_count, tex_bytes) = {
                 let mgr = ctx.tex_manager();
                 let guard = mgr.read();
-                guard.allocated().fold((0usize, 0usize), |(c, b), (_, meta)| {
-                    (c + 1, b + meta.bytes_used())
-                })
+                guard
+                    .allocated()
+                    .fold((0usize, 0usize), |(c, b), (_, meta)| {
+                        (c + 1, b + meta.bytes_used())
+                    })
             };
             self.perf_hud
                 .record_frame(update_ms, eframe_cpu_ms, tex_count, tex_bytes);
-            self.perf_hud.show_overlay(ctx);
+            self.perf_hud.show_overlay(&ctx);
         } else {
-            self.render_frame(ctx);
+            self.render_frame(ui);
         }
     }
 
@@ -1078,9 +1062,9 @@ impl eframe::App for TurnaEditorApp {
     }
 }
 
-
 impl TurnaEditorApp {
-    pub(crate) fn render_frame(&mut self, ctx: &Context) {
+    pub(crate) fn render_frame(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
         if self.last_ctx.is_none() {
             self.last_ctx = Some(ctx.clone());
         }
@@ -1105,7 +1089,10 @@ impl TurnaEditorApp {
         });
 
         // Intercept window close if dirty (honoring `auto_save_on_close`!)
-        if ctx.input(|i| i.viewport().close_requested()) && self.store.is_dirty() && !self.allow_close {
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.store.is_dirty()
+            && !self.allow_close
+        {
             if self.settings.auto_save_on_close && self.do_save() {
                 self.allow_close = true;
             } else {
@@ -1114,7 +1101,7 @@ impl TurnaEditorApp {
             }
         }
 
-        self.handle_shortcuts(ctx);
+        self.handle_shortcuts(&ctx);
         self.poll_app_bg_events();
         self.maybe_trigger_recovery_autosave();
         let today_spend_usd = self.today_spend_usd();
@@ -1123,30 +1110,39 @@ impl TurnaEditorApp {
         if let Some(routed_from_llm) = self.copilot_state.pending_llm_routed_intent.take() {
             self.handle_routed_intent(routed_from_llm);
         }
-        self.update_window_title(ctx);
+        self.update_window_title(&ctx);
         if self.gallery_mode {
-            self.render_ui_kit_gallery(ctx);
+            self.render_ui_kit_gallery(ui);
             return;
         }
 
         // Capture completed viewport screenshot for Experience OS `screenshot_skill`
         if self.copilot_state.pending_screenshot_question.is_some() {
+            let slot_id = egui::Id::unique("turna_screenshot_slot");
+            type ScreenshotSlot = Arc<std::sync::Mutex<Option<Arc<egui::ColorImage>>>>;
             if !self.copilot_state.screenshot_cmd_sent {
                 self.copilot_state.screenshot_cmd_sent = true;
-                ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+                let slot: ScreenshotSlot = Arc::new(std::sync::Mutex::new(None));
+                let slot_for_cb = Arc::clone(&slot);
+                let ctx_for_cb = ctx.clone();
+                ctx.request_screenshot(move |image| {
+                    if let Ok(mut guard) = slot_for_cb.lock() {
+                        *guard = Some(image);
+                    }
+                    ctx_for_cb.request_repaint();
+                });
+                ctx.data_mut(|d| d.insert_temp(slot_id, slot));
             }
-            let captured = ctx.input(|i| {
-                i.events.iter().find_map(|ev| match ev {
-                    egui::Event::Screenshot { image, .. } => Some(Arc::clone(image)),
-                    _ => None,
-                })
+            let captured = ctx.data_mut(|d| {
+                d.get_temp::<ScreenshotSlot>(slot_id)
+                    .and_then(|slot| slot.lock().ok().and_then(|mut guard| guard.take()))
             });
             if let Some(img) = captured {
                 self.copilot_state.screenshot_cmd_sent = false;
                 if let Some(question) = self.copilot_state.pending_screenshot_question.take() {
-                    let [w, h] = img.size;
+                    let [w, h] = img.resolution();
                     let mut rgba = Vec::with_capacity(w * h * 4);
-                    for px in &img.pixels {
+                    for px in img.pixels() {
                         rgba.extend_from_slice(&px.to_array());
                     }
                     let ai_cfg = self.cached_ai_cfg.clone();
@@ -1180,559 +1176,23 @@ impl TurnaEditorApp {
             }
         };
 
-        let vp_w = ctx.screen_rect().width();
-        let vp_h = ctx.screen_rect().height();
+        let vp_w = ctx.content_rect().width();
+        let vp_h = ctx.content_rect().height();
         let top_compact = vp_w < 920.0;
         let top_very_narrow = vp_w < 680.0;
         let open_mask = self.workspace.open_panes_mask();
         let show_welcome = !self.store.is_loaded() && (open_mask & Pane::Workshop.bit()) == 0;
 
-        self.render_top_bar(ctx, vp_w, top_compact, top_very_narrow);
-        self.render_status_bar(
-            ctx,
-            err_count,
-            warn_count,
-            vp_w,
-            top_very_narrow,
-            open_mask,
-        );
-        self.render_domain_rail(ctx, err_count, vp_w, vp_h, open_mask, show_welcome);
-        self.render_central_workspace(ctx, err_count, warn_count, vp_w, vp_h, show_welcome);
-        self.render_dialogs(ctx, today_spend_usd);
+        self.render_top_bar(ui, vp_w, top_compact, top_very_narrow);
+        self.render_status_bar(ui, err_count, warn_count, vp_w, top_very_narrow, open_mask);
+        self.render_domain_rail(ui, err_count, vp_w, vp_h, open_mask, show_welcome);
+        self.render_central_workspace(ui, err_count, warn_count, vp_w, vp_h, show_welcome);
+        self.render_dialogs(&ctx, today_spend_usd);
     }
 }
 
 #[cfg(test)]
-mod headless_ui_tests {
-    use super::*;
-    use crate::settings::SettingsCategory;
-    use crate::views::editor::LessonTab;
-
-    fn make_headless_ctx() -> Context {
-        let ctx = Context::default();
-        egui_extras::install_image_loaders(&ctx);
-        apply_theme_with_density(&ctx, ThemeMode::Dark, false);
-        ctx
-    }
-
-    fn step_frames(ctx: &Context, app: &mut TurnaEditorApp, frames: usize) {
-        for _ in 0..frames {
-            let raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1440.0, 900.0),
-                )),
-                ..Default::default()
-            };
-            let out = ctx.run(raw, |ctx| {
-                app.render_frame(ctx);
-            });
-            assert!(
-                !out.shapes.is_empty(),
-                "headless frame must produce non-empty paint shapes"
-            );
-        }
-    }
-
-    fn scaffold_temp_course(root: &Path) -> PathBuf {
-        let course_dir = root.join("sample-course");
-        let cfg = NewCourseConfig {
-            display_name: "Sample Turkish".to_string(),
-            language: "tr".to_string(),
-            source_language: "zh-CN".to_string(),
-            ..Default::default()
-        };
-        init_new_course(&course_dir, &cfg).expect("init_new_course");
-        course_dir
-    }
-
-    #[test]
-    fn headless_empty_shell_and_ui_kit_gallery_all_themes() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let data_root = tmp.path().join("appdata");
-        let mut app = TurnaEditorApp::new_for_test(None, data_root, AppSettings::default());
-        let ctx = make_headless_ctx();
-
-        // Empty shell (no course loaded)
-        step_frames(&ctx, &mut app, 2);
-        assert!(!app.store.is_loaded());
-
-        // UI Kit Gallery across all 4 tabs and all 4 themes
-        app.enable_gallery_mode();
-        for theme in [
-            ThemeMode::Dark,
-            ThemeMode::Light,
-            ThemeMode::HighContrastDark,
-            ThemeMode::HighContrastLight,
-        ] {
-            apply_theme_with_density(&ctx, theme, false);
-            for tab in 0..=3u8 {
-                app.gallery_tab = tab;
-                step_frames(&ctx, &mut app, 1);
-                assert_eq!(app.last_window_title, "Turna UI Kit Gallery");
-            }
-        }
-    }
-
-    #[test]
-    fn headless_all_presets_panes_editor_modes_and_resource_tabs() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let course_dir = scaffold_temp_course(tmp.path());
-        let data_root = tmp.path().join("appdata");
-        let mut app =
-            TurnaEditorApp::new_for_test(Some(course_dir), data_root, AppSettings::default());
-        assert!(app.store.is_loaded());
-        let ctx = make_headless_ctx();
-
-        // Cycle all 4 workspace presets
-        for preset in WorkspacePreset::ALL {
-            app.workspace.apply_preset(preset);
-            step_frames(&ctx, &mut app, 2);
-        }
-
-        // Select Section / Unit / Lesson and render Editor across Blueprint / Form / Json
-        let sec = app.store.bundle.sections.first().expect("section");
-        let sid = sec.id.clone();
-        let unit = sec.units.first().expect("unit");
-        let uid = unit.id.clone();
-        let lid = unit.lessons.first().expect("lesson").id.clone();
-
-        for node in [
-            SelectedNode::Section(sid.clone()),
-            SelectedNode::Unit {
-                section_id: sid.clone(),
-                unit_id: uid.clone(),
-            },
-            SelectedNode::Lesson {
-                section_id: sid,
-                unit_id: uid,
-                lesson_id: lid,
-            },
-        ] {
-            app.selected = node;
-            app.workspace.focus_or_open(Pane::Editor);
-            for tab in [LessonTab::Blueprint, LessonTab::Form, LessonTab::Json] {
-                app.editor_state.lesson_tab = tab;
-                step_frames(&ctx, &mut app, 1);
-            }
-        }
-
-        // Focus every first-class Pane
-        for pane in Pane::ALL {
-            app.workspace.focus_or_open(pane);
-            step_frames(&ctx, &mut app, 2);
-        }
-
-        // Cycle all 4 Resource tabs (including GitLibrary)
-        app.workspace.focus_or_open(Pane::Resources);
-        for tab in [
-            ResourceTab::Vocab,
-            ResourceTab::Expressions,
-            ResourceTab::Grammar,
-            ResourceTab::GitLibrary,
-        ] {
-            app.resources_state.tab = tab;
-            step_frames(&ctx, &mut app, 2);
-        }
-    }
-
-    #[test]
-    fn headless_all_major_dialogs_render_cleanly() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let course_dir = scaffold_temp_course(tmp.path());
-        let data_root = tmp.path().join("appdata");
-        let mut app =
-            TurnaEditorApp::new_for_test(Some(course_dir), data_root, AppSettings::default());
-        let ctx = make_headless_ctx();
-        step_frames(&ctx, &mut app, 1);
-
-        // Settings dialog across all 8 tabs
-        app.dialogs.settings_dialog.open = true;
-        for cat in [
-            SettingsCategory::Appearance,
-            SettingsCategory::Editor,
-            SettingsCategory::Ai,
-            SettingsCategory::AiUsage,
-            SettingsCategory::Experience,
-            SettingsCategory::ExtractionPrompt,
-            SettingsCategory::GitLibrary,
-            SettingsCategory::OperationLog,
-        ] {
-            app.dialogs.settings_dialog.category = cat;
-            step_frames(&ctx, &mut app, 1);
-        }
-        app.dialogs.settings_dialog.open = false;
-
-        // Command palette
-        app.dialogs.palette_state.trigger_open();
-        step_frames(&ctx, &mut app, 2);
-        app.dialogs.palette_state.open = false;
-
-        // New course dialog
-        app.dialogs.new_course_dialog.open = true;
-        step_frames(&ctx, &mut app, 2);
-        app.dialogs.new_course_dialog.open = false;
-
-        // New lesson wizard dialog
-        if let Some(sec) = app.store.bundle.sections.first() {
-            if let Some(unit) = sec.units.first() {
-                app.dialogs.new_lesson_dialog.section_id = sec.id.clone();
-                app.dialogs.new_lesson_dialog.unit_id = unit.id.clone();
-                app.dialogs.new_lesson_dialog.open = true;
-                step_frames(&ctx, &mut app, 2);
-                app.dialogs.new_lesson_dialog.open = false;
-            }
-        }
-
-        // Course plan window
-        app.dialogs.course_plan_state.open = true;
-        step_frames(&ctx, &mut app, 2);
-        app.dialogs.course_plan_state.open = false;
-
-        // Delivery dialog + Manifest dialog
-        app.open_delivery_dialog();
-        step_frames(&ctx, &mut app, 2);
-        app.dialogs.delivery_dialog.open = false;
-
-        app.dialogs.manifest_dialog.open_and_load(&app.store);
-        step_frames(&ctx, &mut app, 2);
-        app.dialogs.manifest_dialog.open = false;
-
-        // Audio TTS & Web Preview dialogs
-        app.dialogs.audio_dialog.scan(&app.store, &app.settings);
-        app.dialogs.audio_dialog.open = true;
-        step_frames(&ctx, &mut app, 2);
-        app.dialogs.audio_dialog.open = false;
-
-        app.dialogs.preview_dialog.open = true;
-        step_frames(&ctx, &mut app, 2);
-        app.dialogs.preview_dialog.open = false;
-
-        // AI tools modals (Node Edit, Batch Fix, Quality Campaign, Error Analyzer)
-        let target = app.selected.clone();
-        app.dialogs.ai_tools.open_node_edit(target, "润色教学示例");
-        step_frames(&ctx, &mut app, 1);
-        app.dialogs.ai_tools.node_edit_open = false;
-
-        app.dialogs.ai_tools.batch_fix_open = true;
-        step_frames(&ctx, &mut app, 1);
-        app.dialogs.ai_tools.batch_fix_open = false;
-
-        app.dialogs.ai_tools.campaign_open = true;
-        step_frames(&ctx, &mut app, 1);
-        app.dialogs.ai_tools.campaign_open = false;
-
-        app.dialogs.ai_tools.error_analyzer_open = true;
-        step_frames(&ctx, &mut app, 1);
-        app.dialogs.ai_tools.error_analyzer_open = false;
-
-        // Unsaved changes guard modal
-        app.dialogs.pending_dirty_action = Some(PendingDirtyAction::CloseApp);
-        step_frames(&ctx, &mut app, 1);
-        app.dialogs.pending_dirty_action = None;
-        step_frames(&ctx, &mut app, 1);
-    }
-
-    #[test]
-    fn headless_edit_save_undo_redo_validate_and_experience_intents() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let course_dir = scaffold_temp_course(tmp.path());
-        let data_root = tmp.path().join("appdata");
-        let mut app = TurnaEditorApp::new_for_test(
-            Some(course_dir),
-            data_root.clone(),
-            AppSettings::default(),
-        );
-        let ctx = make_headless_ctx();
-
-        // Edit via store with Undo tracking
-        let original_name = app.store.bundle.sections[0].name.clone();
-        app.store.push_undo();
-        app.store.bundle.sections[0].name = "Updated Section Title".to_string();
-        assert!(app.store.is_dirty());
-        step_frames(&ctx, &mut app, 1);
-        assert!(
-            app.last_window_title.contains('*'),
-            "dirty window title should include `*`: {}",
-            app.last_window_title
-        );
-
-        // Save cleanly & verify persistence isolation into data_root
-        assert!(app.do_save(), "do_save should succeed: {}", app.status_message);
-        assert!(!app.store.is_dirty());
-        assert!(app.last_saved_hhmm.is_some());
-        app.settings.save();
-        app.workspace.save();
-        assert!(data_root.join("settings.toml").is_file());
-        assert!(data_root.join("workspace_layout.json").is_file());
-        step_frames(&ctx, &mut app, 1);
-
-        // Undo / Redo & Validate
-        assert!(app.store.undo());
-        assert_eq!(app.store.bundle.sections[0].name, original_name);
-        assert!(app.store.redo());
-        assert_eq!(app.store.bundle.sections[0].name, "Updated Section Title");
-        app.do_validate();
-        step_frames(&ctx, &mut app, 1);
-
-        // Deterministic Experience OS slash commands
-        for cmd in [
-            "/help",
-            "/outline",
-            "/save.brief",
-            "/publish.brief",
-            "/autopilot.preview",
-        ] {
-            let meta = route_user_intent_meta(cmd, &app.store);
-            app.handle_routed_intent(meta.intent);
-            step_frames(&ctx, &mut app, 1);
-        }
-    }
-
-    #[test]
-    fn headless_real_nouveau_turkish_course_smoke() {
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("assets")
-            .join("courses")
-            .join("nouveau-turkish");
-        if !repo_root.join("index.json").is_file() {
-            return;
-        }
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let data_root = tmp.path().join("appdata");
-        let mut app =
-            TurnaEditorApp::new_for_test(Some(repo_root), data_root, AppSettings::default());
-        assert!(app.store.is_loaded());
-        let ctx = make_headless_ctx();
-
-        // Select first Section / Unit / Lesson (strictly read-only: NEVER call do_save)
-        if let Some(sec) = app.store.bundle.sections.first() {
-            let sid = sec.id.clone();
-            let uid = sec.units.first().map(|u| u.id.clone());
-            let lid = sec
-                .units
-                .first()
-                .and_then(|u| u.lessons.first())
-                .map(|l| l.id.clone());
-            if let (Some(u), Some(l)) = (uid, lid) {
-                app.selected = SelectedNode::Lesson {
-                    section_id: sid,
-                    unit_id: u,
-                    lesson_id: l,
-                };
-            } else {
-                app.selected = SelectedNode::Section(sid);
-            }
-        }
-
-        // Render Editor, Overview (+ Health audit), Resources, Teacher, Copilot
-        app.workspace.focus_or_open(Pane::Editor);
-        step_frames(&ctx, &mut app, 2);
-
-        app.workspace.focus_or_open(Pane::Overview);
-        app.overview_state.show_health = true;
-        app.overview_state.health.refresh(&app.store);
-        step_frames(&ctx, &mut app, 2);
-
-        for pane in [Pane::Resources, Pane::Teacher, Pane::Copilot] {
-            app.workspace.focus_or_open(pane);
-            step_frames(&ctx, &mut app, 2);
-        }
-        assert!(!app.store.is_dirty());
-    }
-
-    #[test]
-    fn headless_stepless_window_resize_all_views_and_dialogs() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let course_dir = scaffold_temp_course(tmp.path());
-        let data_root = tmp.path().join("appdata");
-        let ctx = make_headless_ctx();
-
-        let step_at_size = |ctx: &Context, app: &mut TurnaEditorApp, w: f32, h: f32| {
-            let raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(w, h),
-                )),
-                ..Default::default()
-            };
-            let out = ctx.run(raw, |ctx| {
-                app.render_frame(ctx);
-            });
-            assert!(
-                !out.shapes.is_empty(),
-                "frame at {w}x{h} must produce non-empty paint shapes"
-            );
-        };
-
-        // 1. Welcome screen across stepless widths/heights
-        let mut empty_app = TurnaEditorApp::new_for_test(None, data_root.join("empty"), AppSettings::default());
-        for (w, h) in [
-            (480.0, 360.0),
-            (620.0, 460.0),
-            (840.0, 580.0),
-            (1180.0, 760.0),
-            (1920.0, 1080.0),
-        ] {
-            step_at_size(&ctx, &mut empty_app, w, h);
-        }
-
-        // 2. Loaded workspace across narrow -> ultra-wide + all panes + dialogs
-        let mut app = TurnaEditorApp::new_for_test(
-            Some(course_dir),
-            data_root.join("loaded"),
-            AppSettings::default(),
-        );
-        for mode in [ThemeMode::Dark, ThemeMode::Light] {
-            apply_theme_with_density(&ctx, mode, false);
-            for (w, h) in [(480.0, 360.0), (680.0, 480.0), (960.0, 640.0), (1440.0, 900.0)] {
-                for pane in [
-                    Pane::CourseTree,
-                    Pane::Editor,
-                    Pane::Overview,
-                    Pane::Teacher,
-                    Pane::Resources,
-                    Pane::Workshop,
-                    Pane::Copilot,
-                    Pane::Validation,
-                ] {
-                    app.workspace.focus_or_open(pane);
-                    step_at_size(&ctx, &mut app, w, h);
-                }
-            }
-        }
-
-        // 3. Responsive Settings & Command Palette on very narrow viewport (480x360)
-        app.dialogs.settings_dialog.open = true;
-        step_at_size(&ctx, &mut app, 480.0, 360.0);
-        step_at_size(&ctx, &mut app, 900.0, 620.0);
-        app.dialogs.settings_dialog.open = false;
-
-        app.dialogs.palette_state.trigger_open();
-        step_at_size(&ctx, &mut app, 480.0, 360.0);
-        app.dialogs.palette_state.open = false;
-    }
-
-    #[test]
-    fn headless_async_save_validate_and_concurrent_edit_reconciliation() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let course_dir = scaffold_temp_course(tmp.path());
-        let ctx = make_headless_ctx();
-        let mut app = TurnaEditorApp::new_for_test(
-            Some(course_dir.clone()),
-            tmp.path().join("appdata"),
-            AppSettings::default(),
-        );
-        step_frames(&ctx, &mut app, 1);
-
-        let sid = app.store.bundle.sections[0].id.clone();
-        let uid = app.store.bundle.sections[0].units[0].id.clone();
-        let lid = app.store.bundle.sections[0].units[0].lessons[0].id.clone();
-        app.store
-            .rename_lesson(&sid, &uid, &lid, "Async Saved Lesson".to_string());
-        assert!(app.store.is_dirty());
-
-        // 1. Trigger background save and render frames until completion
-        app.do_save_async();
-        assert!(app.save_in_flight);
-        for _ in 0..200 {
-            step_frames(&ctx, &mut app, 1);
-            if !app.save_in_flight {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert!(!app.save_in_flight, "async save did not complete in time");
-        assert!(!app.store.is_dirty(), "store should be clean after async save");
-
-        // Verify disk contents match
-        let mut reloaded = CourseStore::new();
-        reloaded.load(&course_dir).expect("reload after async save");
-        assert_eq!(
-            reloaded.bundle.sections[0].units[0].lessons[0].name,
-            "Async Saved Lesson"
-        );
-
-        // 2. Concurrent edit during async save must NOT be clobbered
-        app.store
-            .rename_lesson(&sid, &uid, &lid, "Saved Version A".to_string());
-        app.do_save_async();
-        app.store
-            .rename_lesson(&sid, &uid, &lid, "Typed While Saving B".to_string());
-        for _ in 0..200 {
-            step_frames(&ctx, &mut app, 1);
-            if !app.save_in_flight {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert!(!app.save_in_flight);
-        assert_eq!(
-            app.store.bundle.sections[0].units[0].lessons[0].name,
-            "Typed While Saving B"
-        );
-        assert!(
-            app.store.is_dirty(),
-            "concurrent post-save edit must stay dirty"
-        );
-
-        // 3. Background validation completes and opens Validation pane
-        app.do_validate_async();
-        assert!(app.validate_in_flight);
-        for _ in 0..200 {
-            step_frames(&ctx, &mut app, 1);
-            if !app.validate_in_flight {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert!(!app.validate_in_flight);
-        assert!(app.workspace.is_open(Pane::Validation));
-    }
-
-    #[test]
-    fn headless_stale_background_events_are_dropped() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let course_dir = scaffold_temp_course(tmp.path());
-        let mut app = TurnaEditorApp::new_for_test(
-            Some(course_dir),
-            tmp.path().join("appdata"),
-            AppSettings::default(),
-        );
-        let before_len = app.store.bundle.sections.len();
-
-        // Anki result tagged with another course epoch must not append into the open course.
-        let extra_section = app.store.bundle.sections[0].clone();
-        app.app_bg_tx
-            .send(AppBgEvent::AnkiImportDone {
-                epoch: app.open_course_seq.wrapping_add(1),
-                result: Ok((vec![extra_section], 1)),
-            })
-            .expect("send stale anki event");
-        app.poll_app_bg_events();
-        assert_eq!(app.store.bundle.sections.len(), before_len);
-
-        // Validation result computed against an older store revision must be ignored.
-        app.app_bg_tx
-            .send(AppBgEvent::ValidateDone {
-                seq: app.validate_seq,
-                open_course_seq: app.open_course_seq,
-                base_revision: app.store.revision().wrapping_add(1),
-                problems: Vec::new(),
-            })
-            .expect("send stale validate event");
-        app.poll_app_bg_events();
-        assert!(
-            app.status_message.contains("过期校验结果"),
-            "stale validate should report ignored result, got: {}",
-            app.status_message
-        );
-    }
-}
+mod headless_ui_tests;
 
 #[cfg(test)]
 #[path = "../perf_bench.rs"]

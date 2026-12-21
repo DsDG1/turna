@@ -2,7 +2,7 @@
 
 > 分支：`Notwish`  
 > 目标：将 `tool/gui/`（PySide6，约 336 文件 / 9.7 万行 Python）按里程碑渐进式重写为纯 Rust 桌面课程编辑器，最终脱离 Python/PyInstaller 依赖。  
-> 技术选型：`egui / eframe`（纯 Rust 原生 GUI）+ 旁路 Cargo Workspace（`tool/gui_rs/`），迁移期间保留 `tool/gui/` 作为行为对照与回归基线。
+> 技术选型：`egui / eframe`（纯 Rust 原生 GUI）+ 旁路 Cargo Workspace（`tool/gui_rs/`）。迁移期间曾保留 `tool/gui/` 作为行为对照与回归基线，Python 编辑器已在退场提交中移除。
 
 ---
 
@@ -15,38 +15,42 @@
 
 ---
 
-## 2. Cargo Workspace 架构
+## 2. Cargo Workspace 架构（最终态）
+
+> 生产编辑器零 Python 运行时依赖；差异对照桥 `cli_validator.rs` 仅在 `#[cfg(test)]` 下编译；独立网页预览服务保留在 `tool/course_preview_service/`。
 
 ```text
 tool/gui_rs/
-├── Cargo.toml                  # Workspace 根配置
+├── Cargo.toml                  # Workspace 根配置（Cargo.lock 入库锁定）
 ├── MIGRATION_PLAN.md           # 本迁移规划
+├── docs/adr/                   # 架构决策记录（0001-accesskit-disabled）
+├── optimization/               # 体检报告、优化方案与演示
 └── crates/
-    ├── turna-course-core/      # 无 GUI 依赖的领域与 IO 核心库（对应 src/backend + src/application）
+    ├── turna-course-core/      # 无 GUI 依赖的领域与 IO 核心库
     │   └── src/
     │       ├── lib.rs
     │       ├── schema.rs       # TemplateType / InteractionType / 字段规范 / 配色常量
     │       ├── model.rs        # CourseBundle / Index / Section / Unit / Lesson / Resource（保未知字段）
     │       ├── io.rs           # 加载、project_section_shells、快照、同卷暂存、备份、原子回滚保存
-    │       ├── validator.rs    # course_cli validate/lint 子进程桥接（M5 替换为原生校验）
-    │       ├── stats.rs        # OverviewStats（对应 backend/overview_stats.py）
-    │       ├── health.rs       # 课程体检扫描（M2，对应 backend/course_health.py）
-    │       └── commands.rs     # Undo/Redo 历史栈与节点 CRUD/排序/克隆操作
-    └── turna-gui/              # eframe / egui 桌面前端（对应 src/app.py + widgets + dialogs + teacher）
+    │       ├── store.rs        # CourseStore：Undo/Redo、节点 CRUD/排序/克隆、资源 CRUD 与脏状态
+    │       ├── validator.rs    # CourseValidator trait 与 ValidationResult / Problem
+    │       ├── native_validator.rs # 原生 validate/lint 引擎（单一校验源）
+    │       ├── cli_validator.rs# 仅 #[cfg(test)] 的 course_cli.py 差分对照桥
+    │       ├── diff.rs / merge.rs / health.rs / grading.rs / pedagogy.rs
+    │       └── presets.rs / scaffold.rs / stats.rs / exchange.rs / anki_import.rs / media_service.rs
+    ├── turna-ai/               # 流式客户端、LRU 缓存、精修流水线、教材切章、用量计费
+    ├── turna-media/            # 定稿检查、MiniMax TTS、网页预览与本地审校服务、SSH 发布
+    ├── turna-git/              # Git 协作同步、LAN Smart HTTP 服务、团队留言板
+    ├── turna-experience/       # ContextBus、主动建议引擎、IntentRouter、SoftAutopilot
+    └── turna-gui/              # eframe / egui 桌面前端
         └── src/
-            ├── main.rs         # eframe 启动入口、中文字体加载、Turna 主题
-            ├── theme.rs        # Turna 品牌色板（Dark/Light，对应 theme_tokens.py）
-            ├── app.rs          # 单壳多视图（Activity Bar + 编辑/总览/资源/校验面板 + 状态栏）
-            └── views/
-                ├── tree.rs     # 三级课程树（搜索过滤、模板徽标、增删改排序、克隆）
-                ├── editor.rs   # 节点属性编辑器 + 17 种题型表单编辑器 + JSON 视图
-                ├── overview.rs # 全局总览统计、覆盖率、课型分布、空课高亮、导出 Markdown
-                └── resources.rs# vocab / expressions / grammar_points 表格、跨表搜索、引用检测、CSV 交换
+            ├── main.rs         # 启动入口、--gallery / --perf-hud、panic 日志钩子
+            ├── theme.rs / ui_kit.rs / icons.rs / i18n.rs / settings.rs / workspace.rs
+            ├── recovery.rs / perf_hud.rs / perf_bench.rs / media_player.rs
+            ├── app/            # mod（状态与生命周期）、chrome、dock、dialogs、intents/、headless_ui_tests
+            ├── views/          # tree/、editor、blueprint、overview、resources、teacher、workshop、health、copilot、git_library
+            └── dialogs/        # command_palette、course_plan、delivery、audio、manifest、preview、new_lesson、ai_tools、diff_view
 ```
-
-后续里程碑再按需拆分独立 crate（避免初期过度碎片化）：
-- `turna-ai`（M3）：OpenAI 兼容流式客户端、双模型路由、LRU 响应缓存、精修流水线状态机、教材切章与知识点提取。
-- `turna-git`（M4）：Git 资源库协作、LAN Smart HTTP 服务、团队留言板。
 
 ---
 

@@ -2,7 +2,7 @@
 //! post-preview subset merge (`apply_goal_subset`), real AI listening gap repair,
 //! explicit `prefer_ai` mode, and LLM goal expansion (`expand_goal_with_llm`).
 //!
-//! Mirrors `retired-python-gui/src/backend/experience/{planner.py, sandbox.py, goal_llm.py}` and `goal_controller.py`.
+//! Mirrors the retired Python editor and `goal_controller.py`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -126,7 +126,13 @@ impl GoalSandboxPreview {
         self.step_outcomes
             .iter()
             .zip(self.selected_steps.iter())
-            .filter_map(|(o, &sel)| if sel && o.applied { Some(o.step_id.clone()) } else { None })
+            .filter_map(|(o, &sel)| {
+                if sel && o.applied {
+                    Some(o.step_id.clone())
+                } else {
+                    None
+                }
+            })
             .collect()
     }
 }
@@ -146,10 +152,8 @@ pub fn build_goal_plan_with_mode(
 ) -> GoalPlan {
     let trimmed = goal_text.trim();
     let lower = trimmed.to_lowercase();
-    let want_ai = prefer_ai
-        || lower.contains("ai")
-        || lower.contains("智能")
-        || lower.contains("高质量");
+    let want_ai =
+        prefer_ai || lower.contains("ai") || lower.contains("智能") || lower.contains("高质量");
     let want_pos = lower.contains("词性") || lower.contains("pos") || lower.contains("资源");
     let want_listening =
         lower.contains("听力") || lower.contains("音频") || lower.contains("listening");
@@ -267,9 +271,7 @@ pub fn build_goal_plan_with_mode(
                         lesson_id: f.lesson_id.clone(),
                         preset_id: "intro-3step".to_string(),
                     },
-                    selected: !explicit_narrow
-                        || lower.contains("空课")
-                        || lower.contains("补齐"),
+                    selected: !explicit_narrow || lower.contains("空课") || lower.contains("补齐"),
                     depends_on: outline_step_id.iter().cloned().collect(),
                 });
             }
@@ -450,7 +452,9 @@ pub async fn expand_goal_with_llm(
         .map_err(|e| e.to_string())?;
 
     if let Some(actions) = parse_goal_expand_reply(&reply) {
-        Ok(build_goal_plan_from_focus_actions(goal_text, store, &actions))
+        Ok(build_goal_plan_from_focus_actions(
+            goal_text, store, &actions,
+        ))
     } else {
         Ok(build_goal_plan_with_mode(goal_text, store, true))
     }
@@ -465,7 +469,12 @@ pub fn run_goal_in_sandbox(store: &CourseStore, plan: &GoalPlan) -> GoalSandboxP
     let mut step_badges = Vec::new();
     let mut step_outcomes = Vec::new();
 
-    for step in plan.steps.iter().filter(|s| s.selected).take(MAX_GOAL_STEPS) {
+    for step in plan
+        .steps
+        .iter()
+        .filter(|s| s.selected)
+        .take(MAX_GOAL_STEPS)
+    {
         let (changed, patches) = apply_deterministic_step_with_patches(&mut candidate, &step.kind);
         if changed {
             applied_steps += 1;
@@ -520,7 +529,12 @@ pub async fn run_goal_in_sandbox_async(
         _ => None,
     };
 
-    for step in plan.steps.iter().filter(|s| s.selected).take(MAX_GOAL_STEPS) {
+    for step in plan
+        .steps
+        .iter()
+        .filter(|s| s.selected)
+        .take(MAX_GOAL_STEPS)
+    {
         match &step.kind {
             GoalStepKind::FillEmptyLessonWithAi {
                 section_id,
@@ -998,8 +1012,11 @@ fn diff_bundle_to_patches(before: &CourseBundle, after: &CourseBundle) -> Vec<Co
         }
     }
 
-    let before_expr: HashMap<&str, &turna_course_core::ExpressionEntry> =
-        before.expressions.iter().map(|e| (e.id.as_str(), e)).collect();
+    let before_expr: HashMap<&str, &turna_course_core::ExpressionEntry> = before
+        .expressions
+        .iter()
+        .map(|e| (e.id.as_str(), e))
+        .collect();
     for ae in &after.expressions {
         if let Some(&be) = before_expr.get(ae.id.as_str()) {
             if be.term != ae.term {

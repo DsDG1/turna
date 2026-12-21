@@ -1,6 +1,6 @@
 //! Course JSON IO, shell projection, crash-durable atomic staging, backup, and CSV exchange.
 //!
-//! Mirrors `retired-python-gui/src/backend/course_io.py` and `tool/course_cli.py` CSV exchange.
+//! Mirrors the retired Python editor and `tool/course_cli.py` CSV exchange.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -13,9 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::model::{
-    CourseBundle, CourseIndex, ExpressionEntry, GrammarPoint, Section, VocabEntry,
-};
+use crate::model::{CourseBundle, CourseIndex, ExpressionEntry, GrammarPoint, Section, VocabEntry};
 
 #[derive(Debug, Error)]
 pub enum CourseError {
@@ -429,15 +427,7 @@ pub fn clone_bundle_parallel(bundle: &CourseBundle) -> CourseBundle {
 
     let (
         sections,
-        (
-            index,
-            vocab,
-            expressions,
-            grammar_points,
-            vocab_extra,
-            expressions_extra,
-            grammar_extra,
-        ),
+        (index, vocab, expressions, grammar_points, vocab_extra, expressions_extra, grammar_extra),
     ) = std::thread::scope(|scope| {
         let meta_handle = scope.spawn(|| {
             (
@@ -532,7 +522,8 @@ fn write_files_to_dir_impl(
         source,
     })?;
 
-    let index_ref: Cow<'_, CourseIndex> = if shells_match_sections(&bundle.index, &bundle.sections) {
+    let index_ref: Cow<'_, CourseIndex> = if shells_match_sections(&bundle.index, &bundle.sections)
+    {
         Cow::Borrowed(&bundle.index)
     } else {
         let mut index_copy = bundle.index.clone();
@@ -545,7 +536,12 @@ fn write_files_to_dir_impl(
         .map(|s| (s.id.as_str(), s.file.as_str()))
         .collect();
 
-    write_json_impl(&target_dir.join("index.json"), index_ref.as_ref(), atomic_sync, false)?;
+    write_json_impl(
+        &target_dir.join("index.json"),
+        index_ref.as_ref(),
+        atomic_sync,
+        false,
+    )?;
 
     for section in &bundle.sections {
         let rel = file_by_id
@@ -574,9 +570,24 @@ fn write_files_to_dir_impl(
         grammar_points: &bundle.grammar_points,
         extra: &bundle.grammar_extra,
     };
-    write_json_impl(&target_dir.join("vocab.json"), &vocab_ref, atomic_sync, false)?;
-    write_json_impl(&target_dir.join("expressions.json"), &expr_ref, atomic_sync, false)?;
-    write_json_impl(&target_dir.join("grammar_points.json"), &gp_ref, atomic_sync, false)?;
+    write_json_impl(
+        &target_dir.join("vocab.json"),
+        &vocab_ref,
+        atomic_sync,
+        false,
+    )?;
+    write_json_impl(
+        &target_dir.join("expressions.json"),
+        &expr_ref,
+        atomic_sync,
+        false,
+    )?;
+    write_json_impl(
+        &target_dir.join("grammar_points.json"),
+        &gp_ref,
+        atomic_sync,
+        false,
+    )?;
 
     Ok(())
 }
@@ -603,9 +614,8 @@ impl CourseDirtyPlan {
     }
 
     pub fn backup_rel_paths(&self) -> Vec<PathBuf> {
-        let mut out = Vec::with_capacity(
-            4 + self.changed_sections.len() + self.removed_files.len(),
-        );
+        let mut out =
+            Vec::with_capacity(4 + self.changed_sections.len() + self.removed_files.len());
         if self.index_changed {
             out.push(PathBuf::from("index.json"));
         }
@@ -762,7 +772,12 @@ fn run_dirty_write_job(
                 expressions: &bundle.expressions,
                 extra: &bundle.expressions_extra,
             };
-            write_json_impl(&target_dir.join("expressions.json"), &expr_ref, false, false)
+            write_json_impl(
+                &target_dir.join("expressions.json"),
+                &expr_ref,
+                false,
+                false,
+            )
         }
         DirtyWriteJob::Grammar => {
             let gp_ref = GrammarPointsFileRef {
@@ -770,7 +785,12 @@ fn run_dirty_write_job(
                 grammar_points: &bundle.grammar_points,
                 extra: &bundle.grammar_extra,
             };
-            write_json_impl(&target_dir.join("grammar_points.json"), &gp_ref, false, false)
+            write_json_impl(
+                &target_dir.join("grammar_points.json"),
+                &gp_ref,
+                false,
+                false,
+            )
         }
     }
 }
@@ -1076,7 +1096,10 @@ pub fn replace_changed_course_files(
 }
 
 /// Best-effort repair if swapping into `course_dir` fails mid-flight (mirrors `course_io.py:_repair_course_dir_after_failure`).
-pub fn repair_course_dir_from_snapshot(snapshot: &CourseBundle, course_dir: &Path) -> Result<(), CourseError> {
+pub fn repair_course_dir_from_snapshot(
+    snapshot: &CourseBundle,
+    course_dir: &Path,
+) -> Result<(), CourseError> {
     let repair_tmp = tempfile::Builder::new()
         .prefix(".turna-repair-")
         .tempdir_in(course_dir)
@@ -1238,7 +1261,9 @@ pub fn import_vocab_csv(path: &Path) -> Result<Vec<VocabEntry>, CourseError> {
     let i_level = col(&["level"]);
 
     if i_term.is_none() && i_id.is_none() {
-        return Err(CourseError::Csv("CSV 缺少必需列 `id` 或 `term`".to_string()));
+        return Err(CourseError::Csv(
+            "CSV 缺少必需列 `id` 或 `term`".to_string(),
+        ));
     }
 
     let mut entries = Vec::new();
@@ -1257,7 +1282,10 @@ pub fn import_vocab_csv(path: &Path) -> Result<Vec<VocabEntry>, CourseError> {
             continue;
         }
         if id.is_empty() && term.is_empty() {
-            return Err(CourseError::Csv(format!("第 {} 行词汇 term 不能为空", row_idx + 2)));
+            return Err(CourseError::Csv(format!(
+                "第 {} 行词汇 term 不能为空",
+                row_idx + 2
+            )));
         }
         let pron = get(i_pron);
         let audio = get(i_audio);

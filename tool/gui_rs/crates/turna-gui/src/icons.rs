@@ -1,7 +1,7 @@
 //! Embedded Lucide SVG icon kit (zero external runtime files, theme-tinted via white base SVG).
 //!
 //! All 53 canonical Lucide SVGs are self-contained inside `crates/turna-gui/assets/icons/`
-//! so `tool/gui_rs` builds with zero compile-time dependency on `retired-python-gui/`.
+//! so `tool/gui_rs` builds with zero compile-time dependency on the retired Python editor.
 
 use std::sync::OnceLock;
 
@@ -71,30 +71,60 @@ pub enum Icon {
 impl Icon {
     fn raw_svg(self) -> (&'static str, &'static str) {
         match self {
-            Icon::AlertCircle => ("alert_circle", include_str!("../assets/icons/alert-circle.svg")),
-            Icon::AlertTriangle => ("alert_triangle", include_str!("../assets/icons/alert-triangle.svg")),
+            Icon::AlertCircle => (
+                "alert_circle",
+                include_str!("../assets/icons/alert-circle.svg"),
+            ),
+            Icon::AlertTriangle => (
+                "alert_triangle",
+                include_str!("../assets/icons/alert-triangle.svg"),
+            ),
             Icon::Archive => ("archive", include_str!("../assets/icons/archive.svg")),
             Icon::BookOpen => ("book_open", include_str!("../assets/icons/book-open.svg")),
             Icon::Bot => ("bot", include_str!("../assets/icons/bot.svg")),
             Icon::Check => ("check", include_str!("../assets/icons/check.svg")),
-            Icon::CheckCircle => ("check_circle", include_str!("../assets/icons/check-circle.svg")),
-            Icon::ChevronDown => ("chevron_down", include_str!("../assets/icons/chevron-down.svg")),
-            Icon::ChevronRight => ("chevron_right", include_str!("../assets/icons/chevron-right.svg")),
+            Icon::CheckCircle => (
+                "check_circle",
+                include_str!("../assets/icons/check-circle.svg"),
+            ),
+            Icon::ChevronDown => (
+                "chevron_down",
+                include_str!("../assets/icons/chevron-down.svg"),
+            ),
+            Icon::ChevronRight => (
+                "chevron_right",
+                include_str!("../assets/icons/chevron-right.svg"),
+            ),
             Icon::ChevronUp => ("chevron_up", include_str!("../assets/icons/chevron-up.svg")),
-            Icon::ChevronsDownUp => ("chevrons_down_up", include_str!("../assets/icons/chevrons-down-up.svg")),
-            Icon::ChevronsUpDown => ("chevrons_up_down", include_str!("../assets/icons/chevrons-up-down.svg")),
+            Icon::ChevronsDownUp => (
+                "chevrons_down_up",
+                include_str!("../assets/icons/chevrons-down-up.svg"),
+            ),
+            Icon::ChevronsUpDown => (
+                "chevrons_up_down",
+                include_str!("../assets/icons/chevrons-up-down.svg"),
+            ),
             Icon::Clock => ("clock", include_str!("../assets/icons/clock.svg")),
             Icon::Code => ("code", include_str!("../assets/icons/code.svg")),
             Icon::Copy => ("copy", include_str!("../assets/icons/copy.svg")),
             Icon::Download => ("download", include_str!("../assets/icons/download.svg")),
-            Icon::ExternalLink => ("external_link", include_str!("../assets/icons/external-link.svg")),
+            Icon::ExternalLink => (
+                "external_link",
+                include_str!("../assets/icons/external-link.svg"),
+            ),
             Icon::Eye => ("eye", include_str!("../assets/icons/eye.svg")),
             Icon::FileText => ("file_text", include_str!("../assets/icons/file-text.svg")),
             Icon::Filter => ("filter", include_str!("../assets/icons/filter.svg")),
             Icon::Folder => ("folder", include_str!("../assets/icons/folder.svg")),
-            Icon::FolderOpen => ("folder_open", include_str!("../assets/icons/folder-open.svg")),
+            Icon::FolderOpen => (
+                "folder_open",
+                include_str!("../assets/icons/folder-open.svg"),
+            ),
             Icon::GitBranch => ("git_branch", include_str!("../assets/icons/git-branch.svg")),
-            Icon::GraduationCap => ("graduation_cap", include_str!("../assets/icons/graduation-cap.svg")),
+            Icon::GraduationCap => (
+                "graduation_cap",
+                include_str!("../assets/icons/graduation-cap.svg"),
+            ),
             Icon::Image => ("image", include_str!("../assets/icons/image.svg")),
             Icon::Info => ("info", include_str!("../assets/icons/info.svg")),
             Icon::Layers => ("layers", include_str!("../assets/icons/layers.svg")),
@@ -105,10 +135,16 @@ impl Icon {
             Icon::Maximize2 => ("maximize_2", include_str!("../assets/icons/maximize-2.svg")),
             Icon::Menu => ("menu", include_str!("../assets/icons/menu.svg")),
             Icon::Mic => ("mic", include_str!("../assets/icons/mic.svg")),
-            Icon::MoreHorizontal => ("more_horizontal", include_str!("../assets/icons/more-horizontal.svg")),
+            Icon::MoreHorizontal => (
+                "more_horizontal",
+                include_str!("../assets/icons/more-horizontal.svg"),
+            ),
             Icon::Package => ("package", include_str!("../assets/icons/package.svg")),
             Icon::PanelLeft => ("panel_left", include_str!("../assets/icons/panel-left.svg")),
-            Icon::PanelRight => ("panel_right", include_str!("../assets/icons/panel-right.svg")),
+            Icon::PanelRight => (
+                "panel_right",
+                include_str!("../assets/icons/panel-right.svg"),
+            ),
             Icon::Pause => ("pause", include_str!("../assets/icons/pause.svg")),
             Icon::Pencil => ("pencil", include_str!("../assets/icons/pencil.svg")),
             Icon::Play => ("play", include_str!("../assets/icons/play.svg")),

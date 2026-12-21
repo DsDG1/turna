@@ -60,7 +60,9 @@ pub(super) fn show_tree_toolbar(
             }
             if ui
                 .selectable_label(state.multi_select_mode, "多选")
-                .on_hover_text("开启多选或按住 Ctrl/Shift 点击课时进行批量移动 / 克隆 / 删 / 套预设")
+                .on_hover_text(
+                    "开启多选或按住 Ctrl/Shift 点击课时进行批量移动 / 克隆 / 删 / 套预设",
+                )
                 .clicked()
             {
                 state.multi_select_mode = !state.multi_select_mode;
@@ -192,11 +194,8 @@ pub(super) fn show_tree_toolbar(
         } else if do_batch_tpl {
             let targets: Vec<(String, String, String)> =
                 state.multi_selected.iter().cloned().collect();
-            let changed_n = apply_batch_template_with_granular_undo(
-                store,
-                &targets,
-                state.batch_template,
-            );
+            let changed_n =
+                apply_batch_template_with_granular_undo(store, &targets, state.batch_template);
             state.multi_selected.clear();
             *ext_action = TreeExternalAction::Toast(
                 format!(

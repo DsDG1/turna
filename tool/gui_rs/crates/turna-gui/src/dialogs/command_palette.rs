@@ -114,32 +114,162 @@ impl CommandPaletteState {
             }
         };
         let mut items = vec![
-            mk("窗口", "打开 / 聚焦编辑器窗口".to_string(), "Ctrl+1".to_string(), PaletteAction::SwitchEditor),
-            mk("窗口", "打开 / 聚焦 AI 课程工坊窗口 (四阶段画布)".to_string(), "Ctrl+2".to_string(), PaletteAction::SwitchWorkshop),
-            mk("动作", "打开整门课程规划窗口".to_string(), "纲领导入与逐节生成".to_string(), PaletteAction::OpenCoursePlan),
-            mk("发布", "定稿与媒体硬门检查".to_string(), "同 ID Diff + 媒体清单硬门 + Markdown 报告".to_string(), PaletteAction::OpenDeliveryCheck),
-            mk("媒体", "生成听力音频 (MiniMax TTS)".to_string(), "t2a_v2 批量合成 MP3".to_string(), PaletteAction::OpenAudioGenerator),
-            mk("发布", "网页预览与 SSH 发布".to_string(), "生成静态题目审校页".to_string(), PaletteAction::OpenWebPreview),
-            mk("Copilot", "打开 / 收起右侧 Copilot 建议面板".to_string(), "Ctrl+J".to_string(), PaletteAction::ToggleCopilot),
-            mk("Copilot", "运行 Soft Autopilot 安全规范化".to_string(), "补齐缺失 ID / 修剪空白 / 引用去重".to_string(), PaletteAction::RunSoftAutopilot),
-            mk("窗口", "打开 / 聚焦课程总览与体检窗口".to_string(), "Ctrl+3".to_string(), PaletteAction::SwitchOverview),
-            mk("窗口", "打开 / 聚焦语言资源库窗口".to_string(), "Ctrl+4".to_string(), PaletteAction::SwitchResources),
-            mk("窗口", "打开 / 聚焦教师试做窗口".to_string(), "Ctrl+5".to_string(), PaletteAction::SwitchTeacher),
-            mk("窗口", "打开 / 关闭校验问题窗口".to_string(), "Ctrl+Shift+M".to_string(), PaletteAction::ToggleValidationPane),
-            mk("布局", "切换布局：精编模式（树 + 编辑 + 试做/助手）".to_string(), "工作区预设".to_string(), PaletteAction::ApplyWorkspacePreset(WorkspacePreset::Authoring)),
-            mk("布局", "切换布局：AI 生产模式（树 + 工坊/编辑 + 助手）".to_string(), "工作区预设".to_string(), PaletteAction::ApplyWorkspacePreset(WorkspacePreset::AiWorkshop)),
-            mk("布局", "切换布局：质检发布模式（树 + 总览 + 校验 + 试做）".to_string(), "工作区预设".to_string(), PaletteAction::ApplyWorkspacePreset(WorkspacePreset::QualityReview)),
-            mk("布局", "切换布局：多窗浮层模式（自由浮动窗口组）".to_string(), "工作区预设".to_string(), PaletteAction::ApplyWorkspacePreset(WorkspacePreset::FloatingStudio)),
-            mk("布局", "重置当前窗口布局".to_string(), "恢复预设默认排布".to_string(), PaletteAction::ResetWorkspaceLayout),
-            mk("动作", "打开课程目录...".to_string(), "加载本地课程".to_string(), PaletteAction::OpenCourseDir),
-            mk("动作", "新建课程目录...".to_string(), "初始化示例课程脚手架".to_string(), PaletteAction::NewCourse),
-            mk("导入", "导入 Anki 牌组 (.apkg)...".to_string(), "解析 ZIP/SQLite 卡片并转为课程章节".to_string(), PaletteAction::ImportAnkiApkg),
-            mk("动作", "保存课程 (含校验，失败保留编辑)".to_string(), "Ctrl+S".to_string(), PaletteAction::SaveCourse),
-            mk("动作", "运行原生校验与 Lint".to_string(), "校验当前课程".to_string(), PaletteAction::ValidateCourse),
-            mk("动作", "执行课程体检扫描".to_string(), "空课/螺旋/阅读/听力/依赖环".to_string(), PaletteAction::RunHealthAudit),
-            mk("动作", "打开偏好与设置".to_string(), "Ctrl+,".to_string(), PaletteAction::OpenSettings),
-            mk("动作", "切换深色 / 浅色主题".to_string(), "外观".to_string(), PaletteAction::ToggleTheme),
-            mk("窗口", "打开 / 关闭课程树窗口".to_string(), "Ctrl+B".to_string(), PaletteAction::ToggleSidebar),
+            mk(
+                "窗口",
+                "打开 / 聚焦编辑器窗口".to_string(),
+                "Ctrl+1".to_string(),
+                PaletteAction::SwitchEditor,
+            ),
+            mk(
+                "窗口",
+                "打开 / 聚焦 AI 课程工坊窗口 (四阶段画布)".to_string(),
+                "Ctrl+2".to_string(),
+                PaletteAction::SwitchWorkshop,
+            ),
+            mk(
+                "动作",
+                "打开整门课程规划窗口".to_string(),
+                "纲领导入与逐节生成".to_string(),
+                PaletteAction::OpenCoursePlan,
+            ),
+            mk(
+                "发布",
+                "定稿与媒体硬门检查".to_string(),
+                "同 ID Diff + 媒体清单硬门 + Markdown 报告".to_string(),
+                PaletteAction::OpenDeliveryCheck,
+            ),
+            mk(
+                "媒体",
+                "生成听力音频 (MiniMax TTS)".to_string(),
+                "t2a_v2 批量合成 MP3".to_string(),
+                PaletteAction::OpenAudioGenerator,
+            ),
+            mk(
+                "发布",
+                "网页预览与 SSH 发布".to_string(),
+                "生成静态题目审校页".to_string(),
+                PaletteAction::OpenWebPreview,
+            ),
+            mk(
+                "Copilot",
+                "打开 / 收起右侧 Copilot 建议面板".to_string(),
+                "Ctrl+J".to_string(),
+                PaletteAction::ToggleCopilot,
+            ),
+            mk(
+                "Copilot",
+                "运行 Soft Autopilot 安全规范化".to_string(),
+                "补齐缺失 ID / 修剪空白 / 引用去重".to_string(),
+                PaletteAction::RunSoftAutopilot,
+            ),
+            mk(
+                "窗口",
+                "打开 / 聚焦课程总览与体检窗口".to_string(),
+                "Ctrl+3".to_string(),
+                PaletteAction::SwitchOverview,
+            ),
+            mk(
+                "窗口",
+                "打开 / 聚焦语言资源库窗口".to_string(),
+                "Ctrl+4".to_string(),
+                PaletteAction::SwitchResources,
+            ),
+            mk(
+                "窗口",
+                "打开 / 聚焦教师试做窗口".to_string(),
+                "Ctrl+5".to_string(),
+                PaletteAction::SwitchTeacher,
+            ),
+            mk(
+                "窗口",
+                "打开 / 关闭校验问题窗口".to_string(),
+                "Ctrl+Shift+M".to_string(),
+                PaletteAction::ToggleValidationPane,
+            ),
+            mk(
+                "布局",
+                "切换布局：精编模式（树 + 编辑 + 试做/助手）".to_string(),
+                "工作区预设".to_string(),
+                PaletteAction::ApplyWorkspacePreset(WorkspacePreset::Authoring),
+            ),
+            mk(
+                "布局",
+                "切换布局：AI 生产模式（树 + 工坊/编辑 + 助手）".to_string(),
+                "工作区预设".to_string(),
+                PaletteAction::ApplyWorkspacePreset(WorkspacePreset::AiWorkshop),
+            ),
+            mk(
+                "布局",
+                "切换布局：质检发布模式（树 + 总览 + 校验 + 试做）".to_string(),
+                "工作区预设".to_string(),
+                PaletteAction::ApplyWorkspacePreset(WorkspacePreset::QualityReview),
+            ),
+            mk(
+                "布局",
+                "切换布局：多窗浮层模式（自由浮动窗口组）".to_string(),
+                "工作区预设".to_string(),
+                PaletteAction::ApplyWorkspacePreset(WorkspacePreset::FloatingStudio),
+            ),
+            mk(
+                "布局",
+                "重置当前窗口布局".to_string(),
+                "恢复预设默认排布".to_string(),
+                PaletteAction::ResetWorkspaceLayout,
+            ),
+            mk(
+                "动作",
+                "打开课程目录...".to_string(),
+                "加载本地课程".to_string(),
+                PaletteAction::OpenCourseDir,
+            ),
+            mk(
+                "动作",
+                "新建课程目录...".to_string(),
+                "初始化示例课程脚手架".to_string(),
+                PaletteAction::NewCourse,
+            ),
+            mk(
+                "导入",
+                "导入 Anki 牌组 (.apkg)...".to_string(),
+                "解析 ZIP/SQLite 卡片并转为课程章节".to_string(),
+                PaletteAction::ImportAnkiApkg,
+            ),
+            mk(
+                "动作",
+                "保存课程 (含校验，失败保留编辑)".to_string(),
+                "Ctrl+S".to_string(),
+                PaletteAction::SaveCourse,
+            ),
+            mk(
+                "动作",
+                "运行原生校验与 Lint".to_string(),
+                "校验当前课程".to_string(),
+                PaletteAction::ValidateCourse,
+            ),
+            mk(
+                "动作",
+                "执行课程体检扫描".to_string(),
+                "空课/螺旋/阅读/听力/依赖环".to_string(),
+                PaletteAction::RunHealthAudit,
+            ),
+            mk(
+                "动作",
+                "打开偏好与设置".to_string(),
+                "Ctrl+,".to_string(),
+                PaletteAction::OpenSettings,
+            ),
+            mk(
+                "动作",
+                "切换深色 / 浅色主题".to_string(),
+                "外观".to_string(),
+                PaletteAction::ToggleTheme,
+            ),
+            mk(
+                "窗口",
+                "打开 / 关闭课程树窗口".to_string(),
+                "Ctrl+B".to_string(),
+                PaletteAction::ToggleSidebar,
+            ),
         ];
 
         if store.is_loaded() {
@@ -305,8 +435,8 @@ pub fn show_command_palette(
 
     let mut open = state.open;
     let p = palette(ctx);
-    let cp_w = (ctx.screen_rect().width() - 32.0).clamp(280.0, 560.0);
-    let cp_h = (ctx.screen_rect().height() - 96.0).clamp(220.0, 390.0);
+    let cp_w = (ctx.content_rect().width() - 32.0).clamp(280.0, 560.0);
+    let cp_h = (ctx.content_rect().height() - 96.0).clamp(220.0, 390.0);
     responsive_window("命令面板 (Ctrl+K)", ctx, [cp_w, cp_h])
         .open(&mut open)
         .collapsible(false)
@@ -323,7 +453,9 @@ pub fn show_command_palette(
                     if ui
                         .add_enabled(
                             allow_voice_skill,
-                            egui::Button::image(crate::icons::Icon::Mic.widget(14.0, p.text_secondary)),
+                            egui::Button::image(
+                                crate::icons::Icon::Mic.widget(14.0, p.text_secondary),
+                            ),
                         )
                         .on_hover_text(mic_tip)
                         .clicked()
@@ -405,7 +537,7 @@ pub fn show_command_palette(
                                         });
                                     let row_click = ui.interact(
                                         frame_resp.response.rect,
-                                        ui.id().with("cp_row_click"),
+                                        ui.scope_id().with("cp_row_click"),
                                         egui::Sense::click(),
                                     );
                                     frame_resp.inner || row_click.clicked()

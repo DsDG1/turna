@@ -1,6 +1,6 @@
 //! Anki `.apkg` archive parser & Turna Section converter.
 //!
-//! Mirrors `retired-python-gui/src/backend/anki_import.py`:
+//! Mirrors the retired Python editor:
 //! extracts `collection.anki21` / `collection.anki2` from an `.apkg` ZIP,
 //! queries decks/models/notes/cards via bundled SQLite (`rusqlite`),
 //! and builds valid `Section` structs containing `ankiCard` interactions ready for `merge.rs`.
@@ -278,11 +278,11 @@ pub fn parse_apkg(apkg_path: &Path) -> Result<AnkiCollection, String> {
         ..Default::default()
     };
 
-    if let Ok((decks_json, models_json)) = conn.query_row(
-        "SELECT decks, models FROM col LIMIT 1",
-        [],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-    ) {
+    if let Ok((decks_json, models_json)) =
+        conn.query_row("SELECT decks, models FROM col LIMIT 1", [], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+    {
         collection.decks = parse_decks_json(&decks_json);
         collection.notetypes = parse_notetypes_json(&models_json);
     }
@@ -298,7 +298,10 @@ pub fn parse_apkg(apkg_path: &Path) -> Result<AnkiCollection, String> {
                 Ok(AnkiNote {
                     id: row.get(0)?,
                     mid: row.get(1)?,
-                    fields: flds.split(ANKI_FIELD_SEPARATOR).map(str::to_string).collect(),
+                    fields: flds
+                        .split(ANKI_FIELD_SEPARATOR)
+                        .map(str::to_string)
+                        .collect(),
                     tags: tags.trim().to_string(),
                 })
             })
@@ -424,8 +427,7 @@ pub fn convert_apkg_to_sections(
     import_id: &str,
     cards_per_lesson: usize,
 ) -> Vec<Section> {
-    let notes_by_id: HashMap<i64, &AnkiNote> =
-        collection.notes.iter().map(|n| (n.id, n)).collect();
+    let notes_by_id: HashMap<i64, &AnkiNote> = collection.notes.iter().map(|n| (n.id, n)).collect();
     let known_media: std::collections::HashSet<&str> =
         collection.media.values().map(String::as_str).collect();
     let mut cards_by_deck: HashMap<i64, Vec<&AnkiCard>> = HashMap::new();

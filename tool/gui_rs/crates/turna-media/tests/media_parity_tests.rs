@@ -54,9 +54,17 @@ fn collect_listening_tts_targets_dedups_and_skips_internal_uris() {
         ]),
     );
     let items = collect_listening_tts_targets(&store.bundle, tmp.path());
-    assert_eq!(items.iter().filter(|i| i.asset_ref == "media/audio/a.mp3").count(), 1);
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| i.asset_ref == "media/audio/a.mp3")
+            .count(),
+        1
+    );
     assert!(!items.iter().any(|i| i.asset_ref.starts_with("anki://")));
-    assert!(!items.iter().any(|i| i.asset_ref.starts_with("turnapack://")));
+    assert!(!items
+        .iter()
+        .any(|i| i.asset_ref.starts_with("turnapack://")));
 }
 
 #[test]
@@ -162,7 +170,9 @@ fn content_diff_is_symmetric_across_all_6_domains() {
         translation: "苹果".to_string(),
         ..Default::default()
     });
-    store.bundle.sections[0].units[0].lessons[0].name.push_str(" (edited)");
+    store.bundle.sections[0].units[0].lessons[0]
+        .name
+        .push_str(" (edited)");
 
     let diff = compute_content_diff(&baseline, &store.bundle);
     assert_eq!(diff.vocab_added, 1);
@@ -379,8 +389,11 @@ fn ssh_publish_course_parser_prefers_publications_for_unchanged_and_exact_url() 
             }
         ]
     });
-    let parsed_legacy =
-        parse_course_publish_response(&legacy_resp, "es-a1", "https://turnalangua.xyz/course-preview");
+    let parsed_legacy = parse_course_publish_response(
+        &legacy_resp,
+        "es-a1",
+        "https://turnalangua.xyz/course-preview",
+    );
     assert_eq!(parsed_legacy.section_states["sec-a"].revision, 4);
     assert_eq!(
         parsed_legacy.section_states["sec-a"].url,
@@ -520,7 +533,10 @@ fn preview_html_quotes_data_attrs_and_renders_full_document_parity() {
 
     // 1. Verify data-* attributes on .fb-btn are double-quoted and round-trip spaces/quotes through JSON.parse
     let marker = "data-prompt=\"";
-    let start = html.find(marker).expect("data-prompt must be double-quoted") + marker.len();
+    let start = html
+        .find(marker)
+        .expect("data-prompt must be double-quoted")
+        + marker.len();
     // Skip past the section/guide buttons to check the container-scoped interaction item button
     let uid = &bundle.sections[0].units[0].id;
     let lid = &bundle.sections[0].units[0].lessons[0].id;
@@ -529,8 +545,13 @@ fn preview_html_quotes_data_attrs_and_renders_full_document_parity() {
         .find(&item_marker)
         .expect("container-scoped interaction item key must be present");
     let item_slice = &html[item_btn_pos..];
-    let p_start = item_slice.find(marker).expect("item data-prompt must be double-quoted") + marker.len();
-    let p_end = item_slice[p_start..].find('"').expect("closing quote for data-prompt");
+    let p_start = item_slice
+        .find(marker)
+        .expect("item data-prompt must be double-quoted")
+        + marker.len();
+    let p_end = item_slice[p_start..]
+        .find('"')
+        .expect("closing quote for data-prompt");
     let raw_attr = &item_slice[p_start..p_start + p_end];
     let html_unescaped = raw_attr
         .replace("&quot;", "\"")
@@ -683,7 +704,9 @@ fn manifest_in_memory_registration_and_save_manifests_skip_empty_audio() {
 
     // 3. When audio_manifest.json ALREADY exists, saving empty assets updates it cleanly
     let mut existing_audio = AudioManifestDoc::default();
-    existing_audio.assets.push(AudioManifestEntry::new("greet-1"));
+    existing_audio
+        .assets
+        .push(AudioManifestEntry::new("greet-1"));
     save_audio_manifest_doc(tmp.path(), &existing_audio).unwrap();
     assert!(tmp.path().join("audio_manifest.json").is_file());
 
@@ -717,7 +740,8 @@ fn finalize_course_delivery_defaults_and_respects_bump_version_false() {
     // Default options have bump_version == false -> versions must stay untouched
     let default_opts = FinalizeDeliveryOptions::default();
     assert!(!default_opts.bump_version);
-    let res1 = finalize_course_delivery(&mut store, &turna_course_core::NoopValidator, &default_opts);
+    let res1 =
+        finalize_course_delivery(&mut store, &turna_course_core::NoopValidator, &default_opts);
     assert!(res1.ok);
     assert_eq!(store.bundle.index.version, 5);
     assert_eq!(store.bundle.expressions_version, 3);
@@ -789,12 +813,8 @@ fn tts_presets_normalization_disable_and_custom_assets_root() {
     let tmp = tempfile::tempdir().unwrap();
     let course_dir = tmp.path().join("cloned_course");
     let custom_root = tmp.path().join("my_flutter_repo");
-    let p_bare = output_path_for_audio_with_root(
-        &course_dir,
-        "tr-TR",
-        "greet-01",
-        Some(&custom_root),
-    );
+    let p_bare =
+        output_path_for_audio_with_root(&course_dir, "tr-TR", "greet-01", Some(&custom_root));
     assert_eq!(
         p_bare,
         custom_root.join("assets/sounds/turkish/listening/greet-01.mp3")
@@ -871,7 +891,10 @@ fn preview_container_scoped_item_key_http_errors_and_delivery_report_meta() {
         s1.write_all(req1.as_bytes()).await.unwrap();
         let mut resp1 = String::new();
         s1.read_to_string(&mut resp1).await.unwrap();
-        assert!(resp1.starts_with("HTTP/1.1 400 Bad Request"), "resp1={resp1}");
+        assert!(
+            resp1.starts_with("HTTP/1.1 400 Bad Request"),
+            "resp1={resp1}"
+        );
 
         // 2. Write failure (feedback JSON path is a directory) -> 500 Internal Server Error
         std::fs::create_dir_all(tmp.path().join(".preview_feedback.json")).unwrap();

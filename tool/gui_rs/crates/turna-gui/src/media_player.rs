@@ -1,6 +1,6 @@
 //! Lightweight cross-platform local audio preview player & course image preview helper.
 //!
-//! Mirrors `retired-python-gui/src/teacher/preview_media.py` (`PreviewAudioBar` & `PreviewImageWidget`).
+//! Mirrors the retired Python editor (`PreviewAudioBar` & `PreviewImageWidget`).
 
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
@@ -62,7 +62,13 @@ fn spawn_audio_process(abs_str: &str) -> Result<Child, String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &ps_script,
+            ])
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -464,7 +470,10 @@ pub fn show_audio_preview_bar_for_lang(
                     }
                 }
             } else {
-                ui.colored_label(p.warn, RichText::new(format!("音频缺失：{trimmed}")).small());
+                ui.colored_label(
+                    p.warn,
+                    RichText::new(format!("音频缺失：{trimmed}")).small(),
+                );
             }
         } else {
             ui.label(RichText::new(trimmed).small().color(p.text_muted));

@@ -196,10 +196,8 @@ pub fn run_ocr_on_pdf_or_image(path: &Path, course_lang: &str) -> OcrResult {
         }
 
         // 2. Scanned PDF fallback: rasterize pages with `pdftoppm` or `mutool` then OCR each page
-        let temp_dir = std::env::temp_dir().join(format!(
-            "turna_pdf_ocr_{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let temp_dir =
+            std::env::temp_dir().join(format!("turna_pdf_ocr_{}", uuid::Uuid::new_v4().simple()));
         if std::fs::create_dir_all(&temp_dir).is_err() {
             return OcrResult {
                 ok: false,
@@ -518,10 +516,8 @@ pub fn run_voice_skill(whisper_cli_path: Option<&str>, lang: &str) -> VoiceCaptu
         }
         // Best-effort 5s WAV capture when `ffmpeg` is available; otherwise invoke `bin` directly
         // (supports `whisper-stream` or wrapper scripts that manage mic capture themselves).
-        let temp_wav = std::env::temp_dir().join(format!(
-            "turna_voice_{}.wav",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let temp_wav =
+            std::env::temp_dir().join(format!("turna_voice_{}.wav", uuid::Uuid::new_v4().simple()));
         let recorded = try_capture_mic_wav(&temp_wav);
         let result = if recorded {
             invoke_whisper_command(bin, Some(&temp_wav), lang)
@@ -638,17 +634,7 @@ fn try_capture_mic_wav(out_path: &Path) -> bool {
     ];
     #[cfg(target_os = "linux")]
     let args: &[&str] = &[
-        "-y",
-        "-f",
-        "pulse",
-        "-i",
-        "default",
-        "-t",
-        "5",
-        "-ar",
-        "16000",
-        "-ac",
-        "1",
+        "-y", "-f", "pulse", "-i", "default", "-t", "5", "-ar", "16000", "-ac", "1",
     ];
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let args: &[&str] = &[];
@@ -746,7 +732,10 @@ fn heuristic_pos(term: &str, translation: &str, cur_lower: &str) -> (&'static st
         ("determiner", "particle 已在规范词性表中替换为 determiner")
     } else if lower.ends_with("mak") || lower.ends_with("mek") {
         ("verb", "以 -mak/-mek 结尾的土耳其语动词不定式")
-    } else if matches!(lower.as_str(), "ben" | "sen" | "o" | "biz" | "siz" | "onlar") {
+    } else if matches!(
+        lower.as_str(),
+        "ben" | "sen" | "o" | "biz" | "siz" | "onlar"
+    ) {
         ("pronoun", "常见人称代词")
     } else if matches!(lower.as_str(), "bu" | "şu" | "her" | "birçok" | "bazı") {
         ("determiner", "常见指示/限定词")
@@ -853,7 +842,11 @@ pub fn run_pos_skill(bundle: &CourseBundle) -> Vec<PosSuggestion> {
                     target,
                     format!(
                         "词性 `{}` 与标签 {:?} 存在冲突，建议核对统一",
-                        if cur_trimmed.is_empty() { "(空)" } else { cur_trimmed },
+                        if cur_trimmed.is_empty() {
+                            "(空)"
+                        } else {
+                            cur_trimmed
+                        },
                         tag_pos
                     ),
                 )
@@ -904,11 +897,7 @@ pub fn parse_pos_align_llm_reply(reply: &Value, bundle: &CourseBundle) -> Vec<Co
         if !seen.insert(wid.to_string()) {
             continue;
         }
-        let before = vocab
-            .extra
-            .get("pos")
-            .cloned()
-            .unwrap_or(Value::Null);
+        let before = vocab.extra.get("pos").cloned().unwrap_or(Value::Null);
         let after = Value::String(pos.to_string());
         if before == after {
             continue;
@@ -1097,10 +1086,7 @@ fn strip_numbered_prefix(s: &str) -> Option<(bool, &str)> {
 }
 
 fn is_bullet_prefix(s: &str) -> bool {
-    s.starts_with("- ")
-        || s.starts_with("* ")
-        || s.starts_with("• ")
-        || s.starts_with("· ")
+    s.starts_with("- ") || s.starts_with("* ") || s.starts_with("• ") || s.starts_with("· ")
 }
 
 fn strip_bullet_prefix(s: &str) -> &str {
@@ -2342,10 +2328,9 @@ pub async fn ai_batch_regenerate_units_skill_cancellable(
         } else {
             instruction.trim().to_string()
         };
-        current =
-            regenerate_unit_in_section(client, cfg, &current, uid, &prompt, language, cancel)
-                .await
-                .map_err(|e| e.to_string())?;
+        current = regenerate_unit_in_section(client, cfg, &current, uid, &prompt, language, cancel)
+            .await
+            .map_err(|e| e.to_string())?;
     }
     preserve_section_structure_ids(section, &mut current);
     Ok(CoursePatch::SectionPatch {

@@ -58,14 +58,13 @@ pub use pipeline::{
     apply_rule_based_resource_fix, build_quality_fix_hint_for_dimension,
     build_quality_fix_hint_for_report_dimension, collect_listening_gaps,
     collect_needs_review_targets, evaluate_lesson_balance, evaluate_unit_spiral,
-    find_deleted_node_ids, initial_pipeline_steps, llm_edit_deleted_nodes,
-    run_generation_pipeline, run_generation_pipeline_resumable,
-    run_generation_pipeline_with_progress, score_section_quality,
-    score_section_quality_with_errors, section_json_schema,
-    template_and_interaction_schema_block, validate_section_with_native,
-    ContentQualityIssue, DeletedNodeIds, DraftGenerationRequest, GenerationMode, GenerationSummary,
-    LessonBalanceReport, ListeningGap, PipelineResult, PipelineResumeState, PipelineStep,
-    QualityDimensionScore, QualityReport, StepStatus, UnitSpiralReport, UnsurfacedWord,
+    find_deleted_node_ids, initial_pipeline_steps, llm_edit_deleted_nodes, run_generation_pipeline,
+    run_generation_pipeline_resumable, run_generation_pipeline_with_progress,
+    score_section_quality, score_section_quality_with_errors, section_json_schema,
+    template_and_interaction_schema_block, validate_section_with_native, ContentQualityIssue,
+    DeletedNodeIds, DraftGenerationRequest, GenerationMode, GenerationSummary, LessonBalanceReport,
+    ListeningGap, PipelineResult, PipelineResumeState, PipelineStep, QualityDimensionScore,
+    QualityReport, StepStatus, UnitSpiralReport, UnsurfacedWord,
 };
 pub use prompt_library::{
     resolve_extraction_block_key, KnowledgePromptTemplates, PromptLibrary, PromptTemplate,
@@ -75,8 +74,8 @@ pub use textbook::{
     analyze_extraction_quality, build_section_from_chapter, classify_document_with_ai,
     convert_chapters_to_sections, default_workshop_root, extract_chapter_knowledge,
     extract_chapter_knowledge_with_preset, extract_chapters_concurrent,
-    extract_chapters_concurrent_with_progress, load_last_project_id,
-    load_source_text, merge_extracted_knowledge, profile_document, promote_plain_headings,
+    extract_chapters_concurrent_with_progress, load_last_project_id, load_source_text,
+    merge_extracted_knowledge, profile_document, promote_plain_headings,
     reextract_chapter_by_quality, reextract_knowledge_targeted, save_last_project_id,
     slice_chapter_windows, slugify, split_chapters_auto, Chapter, ChapterExtractionQuality,
     DocumentKind, DocumentProfile, ExtractionContext, ExtractionQualitySummary, KnowledgeItem,
@@ -102,7 +101,9 @@ mod tests {
         assert_eq!(k1, k2);
         assert!(cache.get(&k1).is_none());
         cache.put(k1.clone(), "corrupt-not-json".to_string());
-        assert!(cache.get_validated(&k1, |s| parse_json_obj(s).is_ok()).is_none());
+        assert!(cache
+            .get_validated(&k1, |s| parse_json_obj(s).is_ok())
+            .is_none());
         cache.put(k1.clone(), r#"{"ok":true}"#.to_string());
         assert_eq!(
             cache
@@ -301,13 +302,18 @@ mod tests {
         });
         assert_eq!(count_pool_kinds(&pool).vocab, 2);
         let fixed = apply_rule_based_resource_fix(&mut sec, &pool);
-        assert!(fixed >= 3, "expected id, correctAnswer, correctIndex, and hydrated word fixes");
+        assert!(
+            fixed >= 3,
+            "expected id, correctAnswer, correctIndex, and hydrated word fixes"
+        );
         let cov = compute_draft_coverage(&sec, &pool);
         assert_eq!(cov.pool_total, 2);
         assert_eq!(cov.covered_count, 1);
         assert_eq!(cov.missing_terms, vec!["çay".to_string()]);
 
-        let redacted = redact_local_paths("Err at D:/program/Turna/a.json and C:\\Users\\Me\\x.txt with sk-1234567890abcdef");
+        let redacted = redact_local_paths(
+            "Err at D:/program/Turna/a.json and C:\\Users\\Me\\x.txt with sk-1234567890abcdef",
+        );
         assert!(!redacted.contains("D:/program"));
         assert!(!redacted.contains("C:\\Users"));
         assert!(!redacted.contains("sk-1234567890"));

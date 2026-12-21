@@ -26,7 +26,10 @@ fn build_http_extraheader_uses_bearer_and_never_embeds_url() {
 
 #[test]
 fn redact_secrets_and_urls_scrub_tokens_and_passwords() {
-    let s = redact_secrets("fatal: Authorization: Bearer super_secret_999 failed", &["super_secret_999"]);
+    let s = redact_secrets(
+        "fatal: Authorization: Bearer super_secret_999 failed",
+        &["super_secret_999"],
+    );
     assert!(!s.contains("super_secret_999"));
     assert!(s.contains("***"));
 
@@ -148,38 +151,37 @@ fn keyring_fallback_to_legacy_python_service_and_backend_status() {
     assert_eq!(extract_http_hostname("git@github.com:org/repo.git"), None);
 
     let candidates = keyring_lookup_candidates("https://alice:pw@GitHub.com/org/repo.git");
-    assert_eq!(candidates[0], (KEYRING_SERVICE, "https://GitHub.com".to_string()));
+    assert_eq!(
+        candidates[0],
+        (KEYRING_SERVICE, "https://GitHub.com".to_string())
+    );
     assert_eq!(
         candidates[1],
         (LEGACY_PYTHON_KEYRING_SERVICE, "github.com".to_string())
     );
 
     // Fallback hits legacy Python "turna.git" (account = hostname) when primary misses
-    let fallback_tok = resolve_token_with_reader(
-        "https://github.com/org/repo.git",
-        |service, account| {
+    let fallback_tok =
+        resolve_token_with_reader("https://github.com/org/repo.git", |service, account| {
             if service == LEGACY_PYTHON_KEYRING_SERVICE && account == "github.com" {
                 Ok(Some("legacy_py_token_789".to_string()))
             } else {
                 Ok(None)
             }
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     assert_eq!(fallback_tok.as_deref(), Some("legacy_py_token_789"));
 
     // Primary service takes precedence over legacy Python service
-    let primary_tok = resolve_token_with_reader(
-        "https://github.com/org/repo.git",
-        |service, _account| {
+    let primary_tok =
+        resolve_token_with_reader("https://github.com/org/repo.git", |service, _account| {
             if service == KEYRING_SERVICE {
                 Ok(Some("primary_rs_token".to_string()))
             } else {
                 Ok(Some("legacy_py_token_789".to_string()))
             }
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     assert_eq!(primary_tok.as_deref(), Some("primary_rs_token"));
 
     // Keyring backend diagnostic status helper does not panic and returns non-empty diagnostic
@@ -389,9 +391,11 @@ fn sync_resources_tables_only_merges_without_clobbering_concurrent_section_edits
     let local_dir = tmp.path().join("local_course");
     let repo_dir = tmp.path().join("git_repo");
 
-    let mut local_bundle =
-        turna_course_core::init_new_course(&local_dir, &turna_course_core::NewCourseConfig::default())
-            .unwrap();
+    let mut local_bundle = turna_course_core::init_new_course(
+        &local_dir,
+        &turna_course_core::NewCourseConfig::default(),
+    )
+    .unwrap();
     local_bundle.vocab.push(turna_course_core::VocabEntry {
         id: "w-local-only".to_string(),
         term: "kalem".to_string(),
@@ -400,9 +404,11 @@ fn sync_resources_tables_only_merges_without_clobbering_concurrent_section_edits
     });
     turna_course_core::write_files_to_dir(&local_bundle, &local_dir).unwrap();
 
-    let mut repo_bundle =
-        turna_course_core::init_new_course(&repo_dir, &turna_course_core::NewCourseConfig::default())
-            .unwrap();
+    let mut repo_bundle = turna_course_core::init_new_course(
+        &repo_dir,
+        &turna_course_core::NewCourseConfig::default(),
+    )
+    .unwrap();
     repo_bundle.vocab.push(turna_course_core::VocabEntry {
         id: "w-repo-only".to_string(),
         term: "defter".to_string(),
@@ -450,7 +456,10 @@ fn sync_resources_tables_only_merges_without_clobbering_concurrent_section_edits
     assert!(live_bundle.vocab.iter().any(|w| w.id == "w-concurrent-ui"));
     assert!(live_bundle.vocab.iter().any(|w| w.id == "w-local-only"));
     assert!(live_bundle.vocab.iter().any(|w| w.id == "w-repo-only"));
-    assert!(live_bundle.expressions.iter().any(|e| e.id == "e-repo-only"));
+    assert!(live_bundle
+        .expressions
+        .iter()
+        .any(|e| e.id == "e-repo-only"));
     assert!(live_bundle
         .grammar_points
         .iter()
@@ -463,7 +472,11 @@ fn sync_resources_tables_only_merges_without_clobbering_concurrent_section_edits
 
 #[test]
 fn one_shot_override_token_works_without_saving_to_keyring() {
-    if std::process::Command::new("git").arg("--version").output().is_err() {
+    if std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
         return;
     }
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -504,7 +517,9 @@ fn one_shot_override_token_works_without_saving_to_keyring() {
         // A fresh GitRepo handle with NO stored token succeeds when given a one-shot override
         let clean_repo = GitRepo::new(&client_dir);
         assert!(clean_repo.fetch().is_err());
-        assert!(clean_repo.fetch_with_token(Some("oneshot-secret-99")).is_ok());
+        assert!(clean_repo
+            .fetch_with_token(Some("oneshot-secret-99"))
+            .is_ok());
         assert!(clean_repo
             .with_override_token(Some("oneshot-secret-99"))
             .fetch()

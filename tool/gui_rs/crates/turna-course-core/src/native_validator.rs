@@ -545,14 +545,7 @@ fn validate_section_units<'a>(
             } else if !lesson_ids.insert(lid) {
                 err(problems, format!("Duplicate lesson id: {lid}"), sec_path);
             }
-            validate_lesson(
-                lesson,
-                sec_path,
-                vocab_ids,
-                expr_ids,
-                grammar_ids,
-                problems,
-            );
+            validate_lesson(lesson, sec_path, vocab_ids, expr_ids, grammar_ids, problems);
         }
     }
 }
@@ -655,14 +648,22 @@ fn validate_bundle_impl<'a>(
         if v.id.trim().is_empty() {
             err(problems, "vocab entry has empty id", "vocab.json");
         } else if !vocab_ids.insert(v.id.as_str()) {
-            err(problems, format!("Duplicate vocab id: {}", v.id), "vocab.json");
+            err(
+                problems,
+                format!("Duplicate vocab id: {}", v.id),
+                "vocab.json",
+            );
         }
     }
 
     let mut expr_ids = HashSet::with_capacity(bundle.expressions.len());
     for e in &bundle.expressions {
         if e.id.trim().is_empty() {
-            err(problems, "expressions entry has empty id", "expressions.json");
+            err(
+                problems,
+                "expressions entry has empty id",
+                "expressions.json",
+            );
         } else if !expr_ids.insert(e.id.as_str()) {
             err(
                 problems,
@@ -1301,7 +1302,11 @@ fn validate_guide_pages(
                             );
                             continue;
                         };
-                        let text = t_obj.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                        let text = t_obj
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
                         if text.is_empty() {
                             err(
                                 problems,
@@ -1316,7 +1321,9 @@ fn validate_guide_pages(
                                 if !vocab_ids.contains(wid) {
                                     err(
                                         problems,
-                                        format!("Guide term {text} references missing wordId {wid}"),
+                                        format!(
+                                            "Guide term {text} references missing wordId {wid}"
+                                        ),
                                         sec_path,
                                     );
                                 }
@@ -1357,7 +1364,11 @@ fn validate_guide_pages(
                             continue;
                         };
                         let cid = c_obj.get("id").and_then(Value::as_str).unwrap_or("");
-                        let label = c_obj.get("label").and_then(Value::as_str).unwrap_or("").trim();
+                        let label = c_obj
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
                         if cid.is_empty() {
                             err(
                                 problems,
@@ -1368,7 +1379,9 @@ fn validate_guide_pages(
                             if label.is_empty() {
                                 err(
                                     problems,
-                                    format!("Guide classification {block_id} has an invalid category"),
+                                    format!(
+                                        "Guide classification {block_id} has an invalid category"
+                                    ),
                                     sec_path,
                                 );
                             }
@@ -1387,7 +1400,11 @@ fn validate_guide_pages(
                             continue;
                         };
                         let cid = c_obj.get("id").and_then(Value::as_str).unwrap_or("");
-                        let text = c_obj.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                        let text = c_obj
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
                         if cid.is_empty() || text.is_empty() {
                             err(
                                 problems,
@@ -1435,7 +1452,11 @@ fn validate_guide_pages(
                             continue;
                         };
                         let eid = e_obj.get("id").and_then(Value::as_str).unwrap_or("");
-                        let root = e_obj.get("root").and_then(Value::as_str).unwrap_or("").trim();
+                        let root = e_obj
+                            .get("root")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
                         let root_m = e_obj
                             .get("rootMeaning")
                             .and_then(Value::as_str)
@@ -1567,7 +1588,11 @@ fn validate_dialogue_scene<'a>(
     } else {
         lesson.id.as_str()
     };
-    let Some(scene) = lesson.content.get("dialogueScene").and_then(Value::as_object) else {
+    let Some(scene) = lesson
+        .content
+        .get("dialogueScene")
+        .and_then(Value::as_object)
+    else {
         return;
     };
     let scene_id = scene.get("id").and_then(Value::as_str).unwrap_or("");
@@ -1699,7 +1724,10 @@ fn validate_dialogue_scene<'a>(
                 sec_path,
             ),
             Some(item) => {
-                let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+                let rt = item
+                    .get("runtimeType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 if !REVIEW_POOL_TYPES.contains(&rt) {
                     err(
                         problems,
@@ -1815,14 +1843,15 @@ fn validate_review_policy<'a>(
         );
     }
     stages.for_each_item(|item| {
-        let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+        let rt = item
+            .get("runtimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if !REVIEW_POOL_TYPES.contains(&rt) {
             let iid = item.get("id").and_then(Value::as_str).unwrap_or("");
             err(
                 problems,
-                format!(
-                    "Review lesson {lid} pool contains non-gradable or imported item {iid}"
-                ),
+                format!("Review lesson {lid} pool contains non-gradable or imported item {iid}"),
                 sec_path,
             );
         }
@@ -1845,10 +1874,8 @@ fn validate_review_policy<'a>(
                     sec_path,
                 );
             }
-            let valid_w = !w_val.is_boolean()
-                && w_val
-                    .as_f64()
-                    .is_some_and(|w| w.is_finite() && w > 0.0);
+            let valid_w =
+                !w_val.is_boolean() && w_val.as_f64().is_some_and(|w| w.is_finite() && w > 0.0);
             if !valid_w {
                 err(
                     problems,
@@ -2024,9 +2051,7 @@ fn validate_items_in_container(
         if item_id.is_empty() {
             err(
                 problems,
-                format!(
-                    "{pfx}Item #{i} in stage {container_id} (lesson {lesson_id}) has empty id"
-                ),
+                format!("{pfx}Item #{i} in stage {container_id} (lesson {lesson_id}) has empty id"),
                 sec_path,
             );
         } else if !item_ids.insert(item_id) {
@@ -2091,11 +2116,12 @@ fn known_optional_field_kind(name: &str) -> Option<ValKind> {
     use ValKind::*;
     match name {
         "id" | "wordId" | "context" | "grammarPointId" | "expressionId" | "term"
-        | "translation" | "pronunciation" | "audioAsset" | "imageAsset" | "example"
-        | "prompt" | "sentence" | "hint" | "source" | "expected" | "transcript"
-        | "statement" | "expectedAnswer" | "front" | "back" | "frontHtml" | "backHtml"
-        | "css" | "mediaBasePath" | "sourceNoteId" | "sourceCardId" | "answerText"
-        | "targetText" => Some(Str),
+        | "translation" | "pronunciation" | "audioAsset" | "imageAsset" | "example" | "prompt"
+        | "sentence" | "hint" | "source" | "expected" | "transcript" | "statement"
+        | "expectedAnswer" | "front" | "back" | "frontHtml" | "backHtml" | "css"
+        | "mediaBasePath" | "sourceNoteId" | "sourceCardId" | "answerText" | "targetText" => {
+            Some(Str)
+        }
         "correctIndex" | "minSelections" | "maxSelections" => Some(Int),
         "allowJs" => Some(Bool),
         "options" | "choices" | "audioAssets" | "imageAssets" | "frontAudioAssets"
@@ -2237,10 +2263,7 @@ fn validate_interaction(
     if obj.contains_key("correctAnswer") && has_req("correctIndex") {
         err(
             problems,
-            format!(
-                "{} uses unsupported correctAnswer; use correctIndex",
-                loc()
-            ),
+            format!("{} uses unsupported correctAnswer; use correctIndex", loc()),
             sec_path,
         );
     }
@@ -2375,10 +2398,7 @@ fn validate_interaction(
                         if (indices_arr.len() as i64) < minimum {
                             err(
                                 problems,
-                                format!(
-                                    "{} has fewer correct answers than minSelections",
-                                    loc()
-                                ),
+                                format!("{} has fewer correct answers than minSelections", loc()),
                                 sec_path,
                             );
                         }
@@ -2576,11 +2596,7 @@ impl<'b> LintLessonVisitor<'_, 'b> {
     }
 }
 
-fn lint_bundle_impl(
-    bundle: &CourseBundle,
-    course_dir: Option<&Path>,
-    problems: &mut Vec<Problem>,
-) {
+fn lint_bundle_impl(bundle: &CourseBundle, course_dir: Option<&Path>, problems: &mut Vec<Problem>) {
     let vocab_ids: HashSet<&str> = bundle.vocab.iter().map(|w| w.id.as_str()).collect();
     let expr_ids: HashSet<&str> = bundle.expressions.iter().map(|e| e.id.as_str()).collect();
     let grammar_ids: HashSet<&str> = bundle
@@ -2655,9 +2671,8 @@ fn lint_single_section<'b>(
                 ..
             } = visitor;
 
-            let has_dangling = dangling_words.is_some()
-                || dangling_exprs.is_some()
-                || dangling_grammars.is_some();
+            let has_dangling =
+                dangling_words.is_some() || dangling_exprs.is_some() || dangling_grammars.is_some();
             let mut loc_cache: Option<String> = None;
 
             if has_dangling {
@@ -2795,8 +2810,7 @@ fn lint_bundle_impl_with_ids<'b>(
                 }));
             }
 
-            let mut slots: Vec<Option<SectionLintOut<'b>>> =
-                (0..sec_count).map(|_| None).collect();
+            let mut slots: Vec<Option<SectionLintOut<'b>>> = (0..sec_count).map(|_| None).collect();
             loop {
                 let i = next_idx_ref.fetch_add(1, Ordering::Relaxed);
                 if i >= sec_count {
@@ -2840,36 +2854,30 @@ fn lint_bundle_impl_with_ids<'b>(
 
     // 1. Lint vocab & expressions (`_lint_entries`)
     lint_vocab_or_expr_entries(
-        bundle
-            .vocab
-            .iter()
-            .map(|w| {
-                (
-                    w.id.as_str(),
-                    w.term.as_str(),
-                    w.translation.as_str(),
-                    w.tags.as_slice(),
-                    w.extra.get("pos").and_then(Value::as_str),
-                )
-            }),
+        bundle.vocab.iter().map(|w| {
+            (
+                w.id.as_str(),
+                w.term.as_str(),
+                w.translation.as_str(),
+                w.tags.as_slice(),
+                w.extra.get("pos").and_then(Value::as_str),
+            )
+        }),
         "word",
         "vocab.json",
         &referenced_words,
         problems,
     );
     lint_vocab_or_expr_entries(
-        bundle
-            .expressions
-            .iter()
-            .map(|e| {
-                (
-                    e.id.as_str(),
-                    e.term.as_str(),
-                    e.translation.as_str(),
-                    e.tags.as_slice(),
-                    None,
-                )
-            }),
+        bundle.expressions.iter().map(|e| {
+            (
+                e.id.as_str(),
+                e.term.as_str(),
+                e.translation.as_str(),
+                e.tags.as_slice(),
+                None,
+            )
+        }),
         "expression",
         "expressions.json",
         &referenced_exprs,
@@ -2896,7 +2904,10 @@ fn lint_bundle_impl_with_ids<'b>(
             if !eid.is_empty() && !expr_ids.contains(eid.as_str()) {
                 err(
                     problems,
-                    format!("grammar point {} references missing expressionId {eid}", g.id),
+                    format!(
+                        "grammar point {} references missing expressionId {eid}",
+                        g.id
+                    ),
                     "grammar_points.json",
                 );
             }
@@ -2908,7 +2919,8 @@ fn lint_bundle_impl_with_ids<'b>(
     problems.extend(dangling_ref_problems);
 
     // 4. Audio asset lint (`course_cli.py:2036-2085`) — uses cached CourseAssetResolver
-    let mut asset_resolver = course_dir.map(|d| CourseAssetResolver::new(d, &bundle.index.language));
+    let mut asset_resolver =
+        course_dir.map(|d| CourseAssetResolver::new(d, &bundle.index.language));
     for (&asset, locations) in &referenced_audio {
         if is_internal_media_uri(asset) {
             continue;
@@ -3080,7 +3092,10 @@ fn lint_vocab_or_expr_entries<'a>(
         if let OneOrMany::Many(ids) = ids {
             warn(
                 problems,
-                format!("Duplicate {kind} term '{term}' across ids: {}", ids.join(", ")),
+                format!(
+                    "Duplicate {kind} term '{term}' across ids: {}",
+                    ids.join(", ")
+                ),
                 path,
             );
         }

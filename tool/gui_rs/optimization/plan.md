@@ -190,6 +190,11 @@
 - `turna-course-core`：保存校验失败与后台保存失败均保留内存编辑且磁盘不变。
 - `turna-gui`：Anki/校验过期事件丢弃、Copilot 切课取消并丢弃旧任务结果、恢复草稿 generation 失效拒绝写入与 revision 记账、配置原子写 + 损坏备份、工作区布局损坏备份。
 
-### 仍需人工/CI 验证
-- 本机无 Rust 工具链，全部改动需通过 CI 的 `cargo clippy --locked --workspace --all-targets -- -D warnings` 与 `cargo test --locked --workspace`。
-- 原计划中 P0-2（无头/真机 perf-hud 证据）、P1-3（extra 字段 round-trip fuzz）、P2-1/2/3（提交/依赖/CI 拆 job）未在本轮改动范围内。
+### 2026-12-21 收尾（原“未在本轮改动范围内”项清零）
+- **Python 退场残留**：`CourseCliValidator` 移至 `turna-course-core/src/cli_validator.rs` 并限定为 `#[cfg(test)]` 测试模块，不再出现在公开导出；Rust/Dart 文档注释中的 63+ 处失效 `retired-python-gui/src/...` 路径已清理；删除孤立 `test/tool/__pycache__/gui_round_trip_test...pyc`；修正 `pyproject.toml` 与 `.github/CODEOWNERS` 过时措辞；`Cargo.toml` 移除未使用的 `workspace.package.authors`。
+- **P2-2 依赖升级**：`egui`/`eframe`/`egui_extras` 0.31 → 0.38.1，`egui_dock` 0.16 → 0.23.0；完成面板/Popup/Screenshot/TexturesDelta/DockState API 迁移与 `Cargo.lock` 更新。`accesskit` 继续禁用，ADR 见 `docs/adr/0001-accesskit-disabled.md`。
+- **P0-2 / CI 性能门禁**：新增 `perf_gate_headless_frame_budget`（13 个无头帧预算采样均 < 16.7 ms），`gui_rs_ci.yml` 新增 `perf-gate` job 执行 `cargo test --locked --release -p turna-gui perf_gate -- --ignored --nocapture`；`--perf-hud` 继续用于真机抽查。
+- **P1-3 round-trip**：`full_hierarchy_extra_fields_roundtrip_losslessly` 提升到 200 个确定性随机变体（11 层 extra 字段保存→重读深度相等）。
+- **P1-1 结构拆分**：`app/mod.rs` 1199 行（headless 测试移至 `app/headless_ui_tests.rs`）；`app/intents.rs` 拆为 `app/intents/{mod,core,ai_edit,skills,experience,writers_a,writers_b,regen,batch,git_goal,misc}.rs`；`settings.rs` 按类别拆分渲染函数；所有 `turna-gui` 函数（含视图/弹窗/树/工坊/性能基准）均 ≤ 300 行，`workspace` 写入命令大枚举改用 `Box<WorkspaceSaveJob>`。
+- **P2-3 CI**：`gui_rs_ci.yml` 已拆 `clippy` / `test` / `perf-gate` / `release-smoke` 并行 job，`CARGO_PROFILE_TEST_DEBUG=0`，Windows/Linux 矩阵。
+- **本机验证**：已安装 rustup/cargo 1.100.1 + clippy/rustfmt，并安装 Python QA 依赖；`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace`、release 性能门禁、`cargo build --locked --release -p turna-gui`、`make quality`、全量 Python 测试均通过。独立网页预览服务（`tool/course_preview_service/`）仍作为文档化的远端独立服务保留（非编辑器代码）。

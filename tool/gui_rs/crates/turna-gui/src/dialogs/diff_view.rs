@@ -1,6 +1,6 @@
 //! Reusable three-color structural Diff confirmation dialog.
 //!
-//! Mirrors `retired-python-gui/src/widgets/diff_view.py` (`SectionDiffView`).
+//! Mirrors the retired Python editor (`SectionDiffView`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -116,7 +116,8 @@ impl DiffViewState {
     fn rebuild_visible_rows(&mut self) {
         self.visible_rows.clear();
         for (g_idx, grp) in self.grouped_categories.iter().enumerate() {
-            self.visible_rows.push(DiffVisibleRow::CategoryHeader(g_idx));
+            self.visible_rows
+                .push(DiffVisibleRow::CategoryHeader(g_idx));
             if !self.collapsed_categories.contains(&grp.category) {
                 for &entry_idx in &grp.entry_indices {
                     self.visible_rows.push(DiffVisibleRow::Entry(entry_idx));
@@ -235,7 +236,8 @@ pub fn show_diff_view_dialog(ctx: &egui::Context, state: &mut DiffViewState) -> 
                     let can_apply = !state.require_removal_confirm || state.removal_confirmed;
                     if ui
                         .add_enabled_ui(can_apply, |ui| {
-                            primary_button(ui, Some(crate::icons::Icon::Check), "应用修改").clicked()
+                            primary_button(ui, Some(crate::icons::Icon::Check), "应用修改")
+                                .clicked()
                         })
                         .inner
                     {

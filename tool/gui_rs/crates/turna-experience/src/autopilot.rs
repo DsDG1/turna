@@ -1,6 +1,6 @@
 //! Soft Autopilot: safe, deterministic, Undo-backed hygiene normalization + SavePipeline.
 //!
-//! Mirrors `retired-python-gui/src/backend/experience/soft_autopilot.py`, `save_pipeline.py`, & `scope_format.py`:
+//! Mirrors the retired Python editor, `save_pipeline.py`, & `scope_format.py`:
 //! - Never deletes or renames existing non-empty IDs
 //! - Whitelist text cleaning on vocab/expressions/grammar/titles/item text (zero-width, trim,
 //!   balanced ASCII & CJK quotes `""`/`''`/`“”`/`‘’`/`「」`/`『』` ONLY when no interior matching quotes
@@ -292,7 +292,8 @@ fn preview_soft_autopilot_collecting(
                                     limit,
                                 );
                             }
-                            if let Some(stages) = container.get("stages").and_then(Value::as_array) {
+                            if let Some(stages) = container.get("stages").and_then(Value::as_array)
+                            {
                                 for (si, st) in stages.iter().enumerate() {
                                     inspect_missing_id_preview(
                                         st,
@@ -397,7 +398,8 @@ pub(crate) fn has_any_soft_autopilot_change(bundle: &CourseBundle) -> bool {
                                     return true;
                                 }
                             }
-                            if let Some(stages) = container.get("stages").and_then(Value::as_array) {
+                            if let Some(stages) = container.get("stages").and_then(Value::as_array)
+                            {
                                 for st in stages {
                                     if is_missing_id(st) {
                                         return true;
@@ -1268,11 +1270,7 @@ pub(crate) fn count_bundle_hygiene_signals(bundle: &CourseBundle) -> (usize, usi
             .extra
             .get("tags")
             .and_then(Value::as_array)
-            .is_some_and(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .any(is_stub_tag_str)
-            });
+            .is_some_and(|arr| arr.iter().filter_map(Value::as_str).any(is_stub_tag_str));
         if has_tag {
             needs_review += 1;
         }
@@ -1473,8 +1471,8 @@ pub fn run_save_pipeline_with_bus(
                         handles.push(scope.spawn(move || {
                             let mut local = Vec::new();
                             loop {
-                                let i = next_idx_ref
-                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let i =
+                                    next_idx_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 if i >= sec_count {
                                     break;
                                 }

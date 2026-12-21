@@ -1,6 +1,6 @@
 //! Git library repository operations via system `git` CLI.
 //!
-//! Mirrors `retired-python-gui/src/backend/git_library.py`:
+//! Mirrors the retired Python editor:
 //! clone (with existing-repo pull fallback), status, ahead/behind, branch CRUD,
 //! pull --ff-only with 3-way conflict strategies (Rebase / safe Stash+Pull+Pop / Abort),
 //! single-file commit+push, commit log, soft/hard reset, revert, full-tree copy_to_assets,
@@ -255,10 +255,7 @@ fn run_git_command(
     } else {
         let secret_refs: Vec<&str> = secret_values.iter().map(String::as_str).collect();
         let safe_cmd = redact_secrets(&format!("git {}", full_args.join(" ")), &secret_refs);
-        let safe_err = redact_secrets(
-            String::from_utf8_lossy(&stderr).trim(),
-            &secret_refs,
-        );
+        let safe_err = redact_secrets(String::from_utf8_lossy(&stderr).trim(), &secret_refs);
         Err(GitError::CommandFailed {
             cmd: safe_cmd,
             stderr: safe_err,
@@ -266,7 +263,12 @@ fn run_git_command(
     }
 }
 
-pub type SyncedResources = (Vec<VocabEntry>, Vec<ExpressionEntry>, Vec<GrammarPoint>, String);
+pub type SyncedResources = (
+    Vec<VocabEntry>,
+    Vec<ExpressionEntry>,
+    Vec<GrammarPoint>,
+    String,
+);
 
 impl GitRepo {
     pub fn new(dir: impl AsRef<Path>) -> Self {
@@ -452,7 +454,10 @@ impl GitRepo {
         self.run_network(&["pull", "--ff-only"])
     }
 
-    pub fn pull_ff_only_with_token(&self, override_token: Option<&str>) -> Result<String, GitError> {
+    pub fn pull_ff_only_with_token(
+        &self,
+        override_token: Option<&str>,
+    ) -> Result<String, GitError> {
         self.run_network_with_token(&["pull", "--ff-only"], override_token)
     }
 
@@ -471,8 +476,7 @@ impl GitRepo {
                 let dirty = !self.status_short()?.trim().is_empty();
                 let mut stashed = false;
                 if dirty {
-                    let out =
-                        self.run(&["stash", "push", "-u", "-m", "turna-gui-auto-stash"])?;
+                    let out = self.run(&["stash", "push", "-u", "-m", "turna-gui-auto-stash"])?;
                     stashed = !out.contains("No local changes to save");
                 }
                 let pull_out = self.pull_rebase()?;
@@ -608,9 +612,7 @@ impl GitRepo {
             || code.contains("..")
             || code.contains(':')
         {
-            return Err(GitError::InvalidInput(format!(
-                "目标目录名非法：{code:?}"
-            )));
+            return Err(GitError::InvalidInput(format!("目标目录名非法：{code:?}")));
         }
         if !self.dir.join("index.json").is_file() {
             return Err(GitError::InvalidInput(
@@ -670,12 +672,8 @@ impl GitRepo {
 
         // 1. vocab.json
         let vocab_path = self.dir.join("vocab.json");
-        let (mut vocab_wrapper, mut git_vocab) = read_resource_wrapper::<VocabEntry>(
-            &vocab_path,
-            "words",
-            lang,
-            vocab_version,
-        )?;
+        let (mut vocab_wrapper, mut git_vocab) =
+            read_resource_wrapper::<VocabEntry>(&vocab_path, "words", lang, vocab_version)?;
         let mut local_v_ids: HashSet<String> = merged_vocab.iter().map(|v| v.id.clone()).collect();
         let (mut v_loc, mut v_git) = (0usize, 0usize);
         for w in &git_vocab {
@@ -943,7 +941,11 @@ pub fn sync_resources_tables_only(
     let lang = fs::read_to_string(local_dir.join("index.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| v.get("language").and_then(Value::as_str).map(ToString::to_string))
+        .and_then(|v| {
+            v.get("language")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        })
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "tr".to_string());
 
@@ -1023,7 +1025,10 @@ fn read_resource_wrapper<T: for<'de> Deserialize<'de>>(
     if !path.is_file() {
         let mut map = Map::new();
         map.insert("version".to_string(), Value::from(default_version.max(1)));
-        map.insert("language".to_string(), Value::String(default_lang.to_string()));
+        map.insert(
+            "language".to_string(),
+            Value::String(default_lang.to_string()),
+        );
         return Ok((map, Vec::new()));
     }
     let raw = fs::read_to_string(path)?;

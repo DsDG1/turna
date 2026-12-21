@@ -130,8 +130,7 @@ pub async fn ai_edit_unit(
             cancel,
         )
         .await?;
-    let mut parsed: Unit =
-        serde_json::from_value(val).map_err(|e| AiError::Json(e.to_string()))?;
+    let mut parsed: Unit = serde_json::from_value(val).map_err(|e| AiError::Json(e.to_string()))?;
     parsed.id = unit.id.clone();
     // Preserve existing lesson IDs in positional order when the model accidentally mutates them
     for (orig, edited) in unit.lessons.iter().zip(parsed.lessons.iter_mut()) {
@@ -604,7 +603,9 @@ pub fn redact_local_paths(raw: &str) -> String {
             .expect("valid secret regex")
     });
     let step1 = re_path.replace_all(raw, "<LOCAL_PATH>");
-    re_secret.replace_all(&step1, "<REDACTED_SECRET>").into_owned()
+    re_secret
+        .replace_all(&step1, "<REDACTED_SECRET>")
+        .into_owned()
 }
 
 /// Streamed error diagnosis with automatic path/secret redaction + last 80 op-log lines.
@@ -680,7 +681,10 @@ pub struct QualityCampaignItem {
 
 /// Rank sections by ascending 6-dim quality score (optionally filtering to `< threshold` or
 /// having empty lessons) and return the worst `limit` sections.
-pub fn build_quality_campaign_items(bundle: &CourseBundle, limit: usize) -> Vec<QualityCampaignItem> {
+pub fn build_quality_campaign_items(
+    bundle: &CourseBundle,
+    limit: usize,
+) -> Vec<QualityCampaignItem> {
     build_quality_campaign_items_filtered(bundle, limit, None)
 }
 

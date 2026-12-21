@@ -1,7 +1,7 @@
 //! Read-only Course Health Audit & Repair Worklist panel with Experience OS action dispatch,
 //! completion percentage, and estimated AI call count.
 //!
-//! Mirrors `retired-python-gui/src/widgets/course_health_panel.py`.
+//! Mirrors the retired Python editor.
 
 use egui::{RichText, ScrollArea, Ui};
 use turna_course_core::{
@@ -12,8 +12,7 @@ use turna_course_core::{
 use crate::icons::Icon;
 use crate::theme::palette;
 use crate::ui_kit::{
-    accent_card, inset_panel, progress_bar_styled, responsive_two_col, secondary_button,
-    soft_badge,
+    accent_card, inset_panel, progress_bar_styled, responsive_two_col, secondary_button, soft_badge,
 };
 use crate::views::SelectedNode;
 
@@ -115,7 +114,8 @@ impl HealthViewState {
         self.cached_warn_count = warns;
         self.cached_info_count = infos;
         self.cached_est_ai_calls = self.repair_steps.iter().map(|s| s.estimated_calls).sum();
-        self.cached_counts_key = Some((self.data_rev, self.findings.len(), self.repair_steps.len()));
+        self.cached_counts_key =
+            Some((self.data_rev, self.findings.len(), self.repair_steps.len()));
     }
 
     fn ensure_counts(&mut self) {
@@ -176,7 +176,9 @@ pub fn show_health_panel(
             .iter()
             .filter(|s| {
                 !s.units.is_empty()
-                    && s.units.iter().any(|u| u.lessons.iter().any(|l| !l.is_empty()))
+                    && s.units
+                        .iter()
+                        .any(|u| u.lessons.iter().any(|l| !l.is_empty()))
             })
             .count()
     };
@@ -199,14 +201,25 @@ pub fn show_health_panel(
             ui,
             completion,
             p.domain_overview,
-            &format!("完成度 {:.0}% ({done_secs}/{total_secs})", completion * 100.0),
+            &format!(
+                "完成度 {:.0}% ({done_secs}/{total_secs})",
+                completion * 100.0
+            ),
             165.0,
         );
         if state.scanned {
             if !state.scanned_at.is_empty() {
-                ui.label(RichText::new(format!("扫描于 {}", state.scanned_at)).small().color(p.text_muted));
+                ui.label(
+                    RichText::new(format!("扫描于 {}", state.scanned_at))
+                        .small()
+                        .color(p.text_muted),
+                );
             }
-            ui.label(RichText::new(format!("预估 AI：~{est_ai_calls} 次")).small().color(p.text_muted));
+            ui.label(
+                RichText::new(format!("预估 AI：~{est_ai_calls} 次"))
+                    .small()
+                    .color(p.text_muted),
+            );
             let errs = state.cached_err_count;
             let warns = state.cached_warn_count;
             let infos = state.cached_info_count;
@@ -394,9 +407,12 @@ pub fn show_health_panel(
                                     );
                                     if step.estimated_calls > 0 {
                                         ui.label(
-                                            RichText::new(format!("· ~{} AI", step.estimated_calls))
-                                                .small()
-                                                .color(p.text_muted),
+                                            RichText::new(format!(
+                                                "· ~{} AI",
+                                                step.estimated_calls
+                                            ))
+                                            .small()
+                                            .color(p.text_muted),
                                         );
                                     }
                                     if ui.small_button("执行 →").clicked() {

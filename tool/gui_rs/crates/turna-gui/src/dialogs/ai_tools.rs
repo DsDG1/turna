@@ -281,8 +281,15 @@ impl AiToolsState {
         self.status = Some((true, format!("正在用 AI 改写第 {} 题...", item_index + 1)));
 
         rt.spawn(async move {
-            match ai_rewrite_item(&client, &cfg, &target_item, &instruction, &lang, Some(&cancel))
-                .await
+            match ai_rewrite_item(
+                &client,
+                &cfg,
+                &target_item,
+                &instruction,
+                &lang,
+                Some(&cancel),
+            )
+            .await
             {
                 Ok(rewritten) => {
                     let mut after_lesson = lesson.clone();
@@ -450,7 +457,8 @@ impl AiToolsState {
                         self.status = Some((
                             validation_notes.is_empty(),
                             if validation_notes.is_empty() {
-                                "AI 已生成修改方案并通过原生校验，请在 Diff 弹窗中确认应用".to_string()
+                                "AI 已生成修改方案并通过原生校验，请在 Diff 弹窗中确认应用"
+                                    .to_string()
                             } else {
                                 format!(
                                     "AI 已生成修改方案（原生校验仍有 {} 条告警），请在 Diff 弹窗审阅后决定是否应用",
@@ -482,12 +490,8 @@ impl AiToolsState {
                         if !validation_notes.is_empty() {
                             sub.push_str(&format!(" · 剩余校验提示 {} 条", validation_notes.len()));
                         }
-                        self.diff_state.open_report(
-                            "批量 AI 校验修复对比",
-                            sub,
-                            combined,
-                            true,
-                        );
+                        self.diff_state
+                            .open_report("批量 AI 校验修复对比", sub, combined, true);
                         self.pending_apply = Some(PendingApply::BatchSections { updated_sections });
                         self.status = Some((true, format!("{summary} — 请在 Diff 弹窗确认应用")));
                     }
@@ -658,7 +662,11 @@ fn replace_lesson_item_at(lesson: &mut Lesson, target_idx: usize, new_item: Valu
             }
         }
     }
-    if let Some(stages) = lesson.content.get_mut("stages").and_then(Value::as_array_mut) {
+    if let Some(stages) = lesson
+        .content
+        .get_mut("stages")
+        .and_then(Value::as_array_mut)
+    {
         for st in stages {
             if let Some(items) = st.get_mut("items").and_then(Value::as_array_mut) {
                 for it in items.iter_mut() {
@@ -688,7 +696,11 @@ fn replace_lesson_item_at(lesson: &mut Lesson, target_idx: usize, new_item: Valu
             }
         }
     }
-    if let Some(items) = lesson.content.get_mut("items").and_then(Value::as_array_mut) {
+    if let Some(items) = lesson
+        .content
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+    {
         for it in items.iter_mut() {
             if cursor == target_idx {
                 *it = new_item;
@@ -740,6 +752,27 @@ pub fn show_ai_tools_dialogs(
 
     let mut ext = AiToolsExternalAction::None;
 
+    if handle_diff_dialog_outcome(ctx, state, store, &mut ext) {
+        return ext;
+    }
+
+    show_node_edit_dialog(ctx, state, store, ai_client, ai_cfg, rt);
+
+    handle_batch_fix_dialog(ctx, state, store, ai_client, ai_cfg, rt);
+
+    handle_campaign_dialog(ctx, state, store, &mut ext);
+
+    show_error_analyzer_dialog(ctx, state, op_log, ai_client, ai_cfg, rt);
+
+    ext
+}
+
+fn handle_diff_dialog_outcome(
+    ctx: &egui::Context,
+    state: &mut AiToolsState,
+    store: &mut CourseStore,
+    ext: &mut AiToolsExternalAction,
+) -> bool {
     // 1. Structural Diff confirmation modal (shared by Node AI Edit, Item Rewrite & AI Fix)
     match show_diff_view_dialog(ctx, &mut state.diff_state) {
         DiffDialogOutcome::Applied => {
@@ -763,28 +796,28 @@ pub fn show_ai_tools_dialogs(
                                             "章节 {section_id} 在 AI 修订期间已被外部修改，为防覆盖已中止应用；请重新发起修订。"
                                         ),
                                     ));
-                                    return ext;
+                                    return true;
                                 }
                             }
                             after.id = section_id.clone();
                             store.push_undo();
                             let (va, ea, ga) =
                                 merge_section_resources_into_bundle(&mut store.bundle, &mut after);
-                            if let Some(sec) =
-                                store.bundle.sections.iter_mut().find(|s| s.id == section_id)
+                            if let Some(sec) = store
+                                .bundle
+                                .sections
+                                .iter_mut()
+                                .find(|s| s.id == section_id)
                             {
                                 *sec = after;
                             }
-                            project_section_shells(
-                                &mut store.bundle.index,
-                                &store.bundle.sections,
-                            );
+                            project_section_shells(&mut store.bundle.index, &store.bundle.sections);
                             let res_note = if va + ea + ga > 0 {
                                 format!("（并合入资源 词+{va}/表+{ea}/语+{ga}）")
                             } else {
                                 String::new()
                             };
-                            ext = AiToolsExternalAction::Applied {
+                            *ext = AiToolsExternalAction::Applied {
                                 message: format!(
                                     "已应用 AI 修改至章节 {section_id}{res_note}（支持 Ctrl+Z 撤销）"
                                 ),
@@ -807,11 +840,8 @@ pub fn show_ai_tools_dialogs(
                                 applied_cnt += 1;
                             }
                         }
-                        project_section_shells(
-                            &mut store.bundle.index,
-                            &store.bundle.sections,
-                        );
-                        ext = AiToolsExternalAction::Applied {
+                        project_section_shells(&mut store.bundle.index, &store.bundle.sections);
+                        *ext = AiToolsExternalAction::Applied {
                             message: format!(
                                 "已批量应用 AI 修复至 {applied_cnt} 个章节（支持 Ctrl+Z 撤销）"
                             ),
@@ -843,7 +873,7 @@ pub fn show_ai_tools_dialogs(
                             {
                                 *u = after;
                             }
-                            ext = AiToolsExternalAction::Applied {
+                            *ext = AiToolsExternalAction::Applied {
                                 message: format!(
                                     "已应用 AI 修改至单元 {unit_id}（支持 Ctrl+Z 撤销）"
                                 ),
@@ -879,7 +909,7 @@ pub fn show_ai_tools_dialogs(
                             {
                                 *l = after;
                             }
-                            ext = AiToolsExternalAction::Applied {
+                            *ext = AiToolsExternalAction::Applied {
                                 message: format!(
                                     "已应用 AI 修改至课时 {lesson_id}（支持 Ctrl+Z 撤销）"
                                 ),
@@ -896,7 +926,17 @@ pub fn show_ai_tools_dialogs(
         }
         DiffDialogOutcome::None => {}
     }
+    false
+}
 
+fn show_node_edit_dialog(
+    ctx: &egui::Context,
+    state: &mut AiToolsState,
+    store: &CourseStore,
+    ai_client: &Arc<AiClient>,
+    ai_cfg: &AiConfig,
+    rt: &Runtime,
+) {
     // 2. Single-node AI Edit Dialog (Section / Unit / Lesson)
     if state.node_edit_open {
         let mut open = state.node_edit_open;
@@ -927,13 +967,25 @@ pub fn show_ai_tools_dialogs(
                 ui.horizontal_wrapped(|ui| {
                     ui.weak("快捷指令:");
                     for (lbl, txt) in [
-                        ("补全空课", "为当前节点中所有空课时补充 4-6 道符合 CEFR 规范的多样化互动练习题"),
+                        (
+                            "补全空课",
+                            "为当前节点中所有空课时补充 4-6 道符合 CEFR 规范的多样化互动练习题",
+                        ),
                         ("平衡题型", "调整题型配比，增加填空、语序排列和翻译题"),
-                        ("优化干扰项", "优化所有选择题干扰项，避免歧义、重复与长度异常"),
+                        (
+                            "优化干扰项",
+                            "优化所有选择题干扰项，避免歧义、重复与长度异常",
+                        ),
                         ("补全听力原文", "补全听力阶段的完整目标语原文与配套听力题"),
                         ("降低难度", "简化句长与生词密度，使题目更符合当前 CEFR 阶段"),
-                        ("情景对话化", "将练习融入真实生活情景对话并补充清晰中文语境提示"),
-                        ("增加螺旋复现", "利用前序已学核心词增加 2-3 道螺旋复现巩固题"),
+                        (
+                            "情景对话化",
+                            "将练习融入真实生活情景对话并补充清晰中文语境提示",
+                        ),
+                        (
+                            "增加螺旋复现",
+                            "利用前序已学核心词增加 2-3 道螺旋复现巩固题",
+                        ),
                     ] {
                         if ui.small_button(lbl).clicked() {
                             state.node_edit_prompt = txt.to_string();
@@ -942,7 +994,9 @@ pub fn show_ai_tools_dialogs(
                 });
                 ui.add(
                     TextEdit::multiline(&mut state.node_edit_prompt)
-                        .hint_text("输入自然语言修改要求（严格保留原 ID，修改后经三色 Diff 确认）...")
+                        .hint_text(
+                            "输入自然语言修改要求（严格保留原 ID，修改后经三色 Diff 确认）...",
+                        )
                         .desired_rows(5)
                         .desired_width(f32::INFINITY),
                 );
@@ -966,23 +1020,20 @@ pub fn show_ai_tools_dialogs(
                                     if scope.targets.is_empty() {
                                         None
                                     } else {
-                                        Some((
-                                            format_scope_resolution(&scope),
-                                            scope.needs_confirm,
-                                        ))
+                                        Some((format_scope_resolution(&scope), scope.needs_confirm))
                                     }
                                 });
-                            state.cached_scope_summary = Some((
-                                sid.clone(),
-                                rev,
-                                state.node_edit_prompt.clone(),
-                                computed,
-                            ));
+                            state.cached_scope_summary =
+                                Some((sid.clone(), rev, state.node_edit_prompt.clone(), computed));
                         }
                         if let Some((_, _, _, Some((summary, needs_confirm)))) =
                             state.cached_scope_summary.as_ref()
                         {
-                            let color = if *needs_confirm { WARN_AMBER } else { BRAND_TEAL };
+                            let color = if *needs_confirm {
+                                WARN_AMBER
+                            } else {
+                                BRAND_TEAL
+                            };
                             ui.colored_label(color, RichText::new(summary).small());
                         }
                     }
@@ -996,165 +1047,7 @@ pub fn show_ai_tools_dialogs(
                         )
                         .clicked()
                     {
-                        let instr = state.node_edit_prompt.trim().to_string();
-                        let lang = store.bundle.index.language.clone();
-                        match state.node_edit_target.clone() {
-                            SelectedNode::Lesson {
-                                section_id,
-                                unit_id,
-                                lesson_id,
-                            } => {
-                                if let Some(lesson) = store
-                                    .bundle
-                                    .sections
-                                    .iter()
-                                    .find(|s| s.id == section_id)
-                                    .and_then(|s| s.units.iter().find(|u| u.id == unit_id))
-                                    .and_then(|u| u.lessons.iter().find(|l| l.id == lesson_id))
-                                    .cloned()
-                                {
-                                    state.running = true;
-                                    state.cancel_flag = Arc::new(AtomicBool::new(false));
-                                    let cancel = state.cancel_flag.clone();
-                                    let client = ai_client.clone();
-                                    let cfg = ai_cfg.clone();
-                                    let (tx, rx) = mpsc::channel();
-                                    state.rx = Some(rx);
-                                    rt.spawn(async move {
-                                        match ai_edit_lesson(
-                                            &client,
-                                            &cfg,
-                                            &lesson,
-                                            &instr,
-                                            &lang,
-                                            Some(&cancel),
-                                        )
-                                        .await
-                                        {
-                                            Ok(after) => {
-                                                let _ = tx.send(AiToolEvent::LessonReady {
-                                                    section_id,
-                                                    unit_id,
-                                                    lesson_id,
-                                                    before: lesson,
-                                                    after,
-                                                });
-                                            }
-                                            Err(e) => {
-                                                let _ = tx.send(AiToolEvent::Error {
-                                                    message: e.to_string(),
-                                                    context: format!("单课 AI 编辑 {lesson_id}"),
-                                                });
-                                            }
-                                        }
-                                    });
-                                }
-                            }
-                            SelectedNode::Unit {
-                                section_id,
-                                unit_id,
-                            } => {
-                                if let Some(unit) = store
-                                    .bundle
-                                    .sections
-                                    .iter()
-                                    .find(|s| s.id == section_id)
-                                    .and_then(|s| s.units.iter().find(|u| u.id == unit_id))
-                                    .cloned()
-                                {
-                                    state.running = true;
-                                    state.cancel_flag = Arc::new(AtomicBool::new(false));
-                                    let cancel = state.cancel_flag.clone();
-                                    let client = ai_client.clone();
-                                    let cfg = ai_cfg.clone();
-                                    let (tx, rx) = mpsc::channel();
-                                    state.rx = Some(rx);
-                                    rt.spawn(async move {
-                                        match ai_edit_unit(
-                                            &client,
-                                            &cfg,
-                                            &unit,
-                                            &instr,
-                                            &lang,
-                                            Some(&cancel),
-                                        )
-                                        .await
-                                        {
-                                            Ok(after) => {
-                                                let _ = tx.send(AiToolEvent::UnitReady {
-                                                    section_id,
-                                                    unit_id,
-                                                    before: unit,
-                                                    after,
-                                                });
-                                            }
-                                            Err(e) => {
-                                                let _ = tx.send(AiToolEvent::Error {
-                                                    message: e.to_string(),
-                                                    context: format!("单元 AI 编辑 {unit_id}"),
-                                                });
-                                            }
-                                        }
-                                    });
-                                }
-                            }
-                            SelectedNode::Section(section_id) => {
-                                if let Some(before) = store
-                                    .bundle
-                                    .sections
-                                    .iter()
-                                    .find(|s| s.id == section_id)
-                                    .cloned()
-                                {
-                                    state.running = true;
-                                    state.cancel_flag = Arc::new(AtomicBool::new(false));
-                                    let cancel = state.cancel_flag.clone();
-                                    let client = ai_client.clone();
-                                    let cfg = ai_cfg.clone();
-                                    let (tx, rx) = mpsc::channel();
-                                    state.rx = Some(rx);
-                                    let fb_ids = state.pending_feedback_ids.clone();
-                                    let exp_hash = state.pending_expected_hash.clone();
-                                    rt.spawn(async move {
-                                        match ai_edit_section(
-                                            &client,
-                                            &cfg,
-                                            &before,
-                                            &instr,
-                                            &lang,
-                                            Some(&cancel),
-                                        )
-                                        .await
-                                        {
-                                            Ok(mut after) => {
-                                                after.id = section_id.clone();
-                                                let validation_notes =
-                                                    validate_section_with_native(&after, &lang);
-                                                let _ = tx.send(AiToolEvent::SectionReady {
-                                                    section_id,
-                                                    before,
-                                                    after,
-                                                    label: "章节 AI 局部编辑对比".to_string(),
-                                                    validation_notes,
-                                                    feedback_ids: fb_ids,
-                                                    expected_section_hash: exp_hash,
-                                                });
-                                            }
-                                            Err(e) => {
-                                                let _ = tx.send(AiToolEvent::Error {
-                                                    message: e.to_string(),
-                                                    context: format!("章节 AI 编辑 {section_id}"),
-                                                });
-                                            }
-                                        }
-                                    });
-                                }
-                            }
-                            SelectedNode::None => {
-                                state.status =
-                                    Some((false, "请先在课程树中选择一个节点".to_string()));
-                            }
-                        }
+                        start_node_edit_request(state, store, ai_client, ai_cfg, rt);
                     }
                     if state.running && ui.button("⏹ 取消").clicked() {
                         state.cancel_flag.store(true, Ordering::Relaxed);
@@ -1180,7 +1073,158 @@ pub fn show_ai_tools_dialogs(
             });
         state.node_edit_open = open;
     }
+}
 
+fn start_node_edit_request(
+    state: &mut AiToolsState,
+    store: &CourseStore,
+    ai_client: &Arc<AiClient>,
+    ai_cfg: &AiConfig,
+    rt: &Runtime,
+) {
+    let instr = state.node_edit_prompt.trim().to_string();
+    let lang = store.bundle.index.language.clone();
+    match state.node_edit_target.clone() {
+        SelectedNode::Lesson {
+            section_id,
+            unit_id,
+            lesson_id,
+        } => {
+            if let Some(lesson) = store
+                .bundle
+                .sections
+                .iter()
+                .find(|s| s.id == section_id)
+                .and_then(|s| s.units.iter().find(|u| u.id == unit_id))
+                .and_then(|u| u.lessons.iter().find(|l| l.id == lesson_id))
+                .cloned()
+            {
+                state.running = true;
+                state.cancel_flag = Arc::new(AtomicBool::new(false));
+                let cancel = state.cancel_flag.clone();
+                let client = ai_client.clone();
+                let cfg = ai_cfg.clone();
+                let (tx, rx) = mpsc::channel();
+                state.rx = Some(rx);
+                rt.spawn(async move {
+                    match ai_edit_lesson(&client, &cfg, &lesson, &instr, &lang, Some(&cancel)).await
+                    {
+                        Ok(after) => {
+                            let _ = tx.send(AiToolEvent::LessonReady {
+                                section_id,
+                                unit_id,
+                                lesson_id,
+                                before: lesson,
+                                after,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AiToolEvent::Error {
+                                message: e.to_string(),
+                                context: format!("单课 AI 编辑 {lesson_id}"),
+                            });
+                        }
+                    }
+                });
+            }
+        }
+        SelectedNode::Unit {
+            section_id,
+            unit_id,
+        } => {
+            if let Some(unit) = store
+                .bundle
+                .sections
+                .iter()
+                .find(|s| s.id == section_id)
+                .and_then(|s| s.units.iter().find(|u| u.id == unit_id))
+                .cloned()
+            {
+                state.running = true;
+                state.cancel_flag = Arc::new(AtomicBool::new(false));
+                let cancel = state.cancel_flag.clone();
+                let client = ai_client.clone();
+                let cfg = ai_cfg.clone();
+                let (tx, rx) = mpsc::channel();
+                state.rx = Some(rx);
+                rt.spawn(async move {
+                    match ai_edit_unit(&client, &cfg, &unit, &instr, &lang, Some(&cancel)).await {
+                        Ok(after) => {
+                            let _ = tx.send(AiToolEvent::UnitReady {
+                                section_id,
+                                unit_id,
+                                before: unit,
+                                after,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AiToolEvent::Error {
+                                message: e.to_string(),
+                                context: format!("单元 AI 编辑 {unit_id}"),
+                            });
+                        }
+                    }
+                });
+            }
+        }
+        SelectedNode::Section(section_id) => {
+            if let Some(before) = store
+                .bundle
+                .sections
+                .iter()
+                .find(|s| s.id == section_id)
+                .cloned()
+            {
+                state.running = true;
+                state.cancel_flag = Arc::new(AtomicBool::new(false));
+                let cancel = state.cancel_flag.clone();
+                let client = ai_client.clone();
+                let cfg = ai_cfg.clone();
+                let (tx, rx) = mpsc::channel();
+                state.rx = Some(rx);
+                let fb_ids = state.pending_feedback_ids.clone();
+                let exp_hash = state.pending_expected_hash.clone();
+                rt.spawn(async move {
+                    match ai_edit_section(&client, &cfg, &before, &instr, &lang, Some(&cancel))
+                        .await
+                    {
+                        Ok(mut after) => {
+                            after.id = section_id.clone();
+                            let validation_notes = validate_section_with_native(&after, &lang);
+                            let _ = tx.send(AiToolEvent::SectionReady {
+                                section_id,
+                                before,
+                                after,
+                                label: "章节 AI 局部编辑对比".to_string(),
+                                validation_notes,
+                                feedback_ids: fb_ids,
+                                expected_section_hash: exp_hash,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AiToolEvent::Error {
+                                message: e.to_string(),
+                                context: format!("章节 AI 编辑 {section_id}"),
+                            });
+                        }
+                    }
+                });
+            }
+        }
+        SelectedNode::None => {
+            state.status = Some((false, "请先在课程树中选择一个节点".to_string()));
+        }
+    }
+}
+
+fn handle_batch_fix_dialog(
+    ctx: &egui::Context,
+    state: &mut AiToolsState,
+    store: &CourseStore,
+    ai_client: &Arc<AiClient>,
+    ai_cfg: &AiConfig,
+    rt: &Runtime,
+) {
     // 2b. Batch Validation AI Fix Dialog (node-granular multi-section checklist + custom hint)
     if state.batch_fix_open {
         let mut open = state.batch_fix_open;
@@ -1312,107 +1356,122 @@ pub fn show_ai_tools_dialogs(
         state.batch_fix_open = open;
 
         if run_selected {
-            let chosen: Vec<NodeProblemGroup> = state
-                .batch_fix_groups
-                .iter()
-                .enumerate()
-                .filter(|(i, g)| {
-                    !g.section_id.is_empty()
-                        && state.batch_fix_selected.get(*i).copied().unwrap_or(false)
-                })
-                .map(|(_, g)| g.clone())
-                .collect();
-            let needed_sids: std::collections::BTreeSet<&str> =
-                chosen.iter().map(|g| g.section_id.as_str()).collect();
-            let mut section_map: std::collections::BTreeMap<String, Section> = store
-                .bundle
-                .sections
-                .iter()
-                .filter(|s| needed_sids.contains(s.id.as_str()))
-                .map(|s| (s.id.clone(), s.clone()))
-                .collect();
-            let lang = store.bundle.index.language.clone();
-            let hint =
-                (!state.batch_fix_hint.trim().is_empty()).then(|| state.batch_fix_hint.clone());
-            state.running = true;
-            state.cancel_flag = Arc::new(AtomicBool::new(false));
-            state.last_error_context = None;
-            let cancel = state.cancel_flag.clone();
-            let client = ai_client.clone();
-            let cfg = ai_cfg.clone();
-            let (tx, rx) = mpsc::channel();
-            state.rx = Some(rx);
-            rt.spawn(async move {
-                let total = chosen.len();
-                let mut ok_groups = 0usize;
-                let mut touched_sids = std::collections::BTreeSet::new();
-                for (i, grp) in chosen.into_iter().enumerate() {
-                    if cancel.load(Ordering::Relaxed) {
-                        let _ = tx.send(AiToolEvent::Error {
-                            message: "批量修复已取消".to_string(),
-                            context: "批量 AI 校验修复".to_string(),
-                        });
-                        return;
-                    }
-                    let Some(cur_sec) = section_map.get(&grp.section_id).cloned() else {
-                        continue;
-                    };
-                    let _ = tx.send(AiToolEvent::BatchGroupProgress(format!(
-                        "正在批量修复 [{}/{}] {}...",
-                        i + 1,
-                        total,
-                        grp.node_id
-                    )));
-                    let u_opt = (!grp.unit_id.is_empty()).then_some(grp.unit_id.as_str());
-                    let l_opt = (!grp.lesson_id.is_empty()).then_some(grp.lesson_id.as_str());
-                    match ai_fix_node_problems_with_hint(
-                        &client,
-                        &cfg,
-                        &cur_sec,
-                        u_opt,
-                        l_opt,
-                        &grp.problems,
-                        hint.as_deref(),
-                        &lang,
-                        Some(&cancel),
-                    )
-                    .await
-                    {
-                        Ok(mut updated) => {
-                            updated.id = grp.section_id.clone();
-                            section_map.insert(grp.section_id.clone(), updated);
-                            touched_sids.insert(grp.section_id.clone());
-                            ok_groups += 1;
-                        }
-                        Err(e) => {
-                            let _ = tx.send(AiToolEvent::Error {
-                                message: format!("节点 {} 修复失败: {e}", grp.node_id),
-                                context: format!("批量校验修复 {}", grp.node_id),
-                            });
-                            return;
-                        }
-                    }
-                }
-                let mut updated_sections = Vec::new();
-                let mut validation_notes = Vec::new();
-                for sid in touched_sids {
-                    if let Some(sec) = section_map.remove(&sid) {
-                        validation_notes.extend(validate_section_with_native(&sec, &lang));
-                        updated_sections.push((sid, sec));
-                    }
-                }
-                let _ = tx.send(AiToolEvent::BatchSectionsReady {
-                    summary: format!(
-                        "已完成 {ok_groups}/{total} 组节点修复（涉及 {} 个章节）",
-                        updated_sections.len()
-                    ),
-                    updated_sections,
-                    validation_notes,
-                });
-            });
+            start_batch_fix_run(state, store, ai_client, ai_cfg, rt);
         }
     }
+}
 
+fn start_batch_fix_run(
+    state: &mut AiToolsState,
+    store: &CourseStore,
+    ai_client: &Arc<AiClient>,
+    ai_cfg: &AiConfig,
+    rt: &Runtime,
+) {
+    let chosen: Vec<NodeProblemGroup> = state
+        .batch_fix_groups
+        .iter()
+        .enumerate()
+        .filter(|(i, g)| {
+            !g.section_id.is_empty() && state.batch_fix_selected.get(*i).copied().unwrap_or(false)
+        })
+        .map(|(_, g)| g.clone())
+        .collect();
+    let needed_sids: std::collections::BTreeSet<&str> =
+        chosen.iter().map(|g| g.section_id.as_str()).collect();
+    let mut section_map: std::collections::BTreeMap<String, Section> = store
+        .bundle
+        .sections
+        .iter()
+        .filter(|s| needed_sids.contains(s.id.as_str()))
+        .map(|s| (s.id.clone(), s.clone()))
+        .collect();
+    let lang = store.bundle.index.language.clone();
+    let hint = (!state.batch_fix_hint.trim().is_empty()).then(|| state.batch_fix_hint.clone());
+    state.running = true;
+    state.cancel_flag = Arc::new(AtomicBool::new(false));
+    state.last_error_context = None;
+    let cancel = state.cancel_flag.clone();
+    let client = ai_client.clone();
+    let cfg = ai_cfg.clone();
+    let (tx, rx) = mpsc::channel();
+    state.rx = Some(rx);
+    rt.spawn(async move {
+        let total = chosen.len();
+        let mut ok_groups = 0usize;
+        let mut touched_sids = std::collections::BTreeSet::new();
+        for (i, grp) in chosen.into_iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = tx.send(AiToolEvent::Error {
+                    message: "批量修复已取消".to_string(),
+                    context: "批量 AI 校验修复".to_string(),
+                });
+                return;
+            }
+            let Some(cur_sec) = section_map.get(&grp.section_id).cloned() else {
+                continue;
+            };
+            let _ = tx.send(AiToolEvent::BatchGroupProgress(format!(
+                "正在批量修复 [{}/{}] {}...",
+                i + 1,
+                total,
+                grp.node_id
+            )));
+            let u_opt = (!grp.unit_id.is_empty()).then_some(grp.unit_id.as_str());
+            let l_opt = (!grp.lesson_id.is_empty()).then_some(grp.lesson_id.as_str());
+            match ai_fix_node_problems_with_hint(
+                &client,
+                &cfg,
+                &cur_sec,
+                u_opt,
+                l_opt,
+                &grp.problems,
+                hint.as_deref(),
+                &lang,
+                Some(&cancel),
+            )
+            .await
+            {
+                Ok(mut updated) => {
+                    updated.id = grp.section_id.clone();
+                    section_map.insert(grp.section_id.clone(), updated);
+                    touched_sids.insert(grp.section_id.clone());
+                    ok_groups += 1;
+                }
+                Err(e) => {
+                    let _ = tx.send(AiToolEvent::Error {
+                        message: format!("节点 {} 修复失败: {e}", grp.node_id),
+                        context: format!("批量校验修复 {}", grp.node_id),
+                    });
+                    return;
+                }
+            }
+        }
+        let mut updated_sections = Vec::new();
+        let mut validation_notes = Vec::new();
+        for sid in touched_sids {
+            if let Some(sec) = section_map.remove(&sid) {
+                validation_notes.extend(validate_section_with_native(&sec, &lang));
+                updated_sections.push((sid, sec));
+            }
+        }
+        let _ = tx.send(AiToolEvent::BatchSectionsReady {
+            summary: format!(
+                "已完成 {ok_groups}/{total} 组节点修复（涉及 {} 个章节）",
+                updated_sections.len()
+            ),
+            updated_sections,
+            validation_notes,
+        });
+    });
+}
+
+fn handle_campaign_dialog(
+    ctx: &egui::Context,
+    state: &mut AiToolsState,
+    store: &CourseStore,
+    ext: &mut AiToolsExternalAction,
+) {
     // 3. Quality Campaign Dialog (worst-N sections + empty-lesson targets + <0.70 filter)
     if state.campaign_open {
         let mut open = state.campaign_open;
@@ -1428,7 +1487,14 @@ pub fn show_ai_tools_dialogs(
                     let changed = ui
                         .checkbox(&mut state.campaign_only_low, "仅显示 < 70% 或含空课章节")
                         .changed();
-                    if changed || crate::ui_kit::secondary_button(ui, Some(crate::icons::Icon::RefreshCw), "重新评估排序").clicked() {
+                    if changed
+                        || crate::ui_kit::secondary_button(
+                            ui,
+                            Some(crate::icons::Icon::RefreshCw),
+                            "重新评估排序",
+                        )
+                        .clicked()
+                    {
                         let th = state.campaign_only_low.then_some(0.70);
                         state.campaign_items = build_quality_campaign_items_filtered(
                             &store.bundle,
@@ -1442,10 +1508,7 @@ pub fn show_ai_tools_dialogs(
                     .id_salt("quality_campaign_scroll")
                     .show(ui, |ui| {
                         if state.campaign_items.is_empty() {
-                            ui.colored_label(
-                                p_qc.success,
-                                "所有章节均达到 ≥70% 且无空课时。",
-                            );
+                            ui.colored_label(p_qc.success, "所有章节均达到 ≥70% 且无空课时。");
                         }
                         for item in &state.campaign_items {
                             let pct = (item.score * 100.0).round() as i32;
@@ -1478,19 +1541,19 @@ pub fn show_ai_tools_dialogs(
                                                     "重点修复以下质量短板：{}",
                                                     item.top_issues.join("；")
                                                 )
-                                                };
-                                                trigger_ai_target = Some((
-                                                    SelectedNode::Section(item.section_id.clone()),
-                                                    hint,
-                                                ));
-                                            }
-                                            if ui.small_button("定位").clicked() {
-                                                ext = AiToolsExternalAction::JumpToNode(
-                                                    SelectedNode::Section(item.section_id.clone()),
-                                                );
-                                            }
-                                        },
-                                    );
+                                            };
+                                            trigger_ai_target = Some((
+                                                SelectedNode::Section(item.section_id.clone()),
+                                                hint,
+                                            ));
+                                        }
+                                        if ui.small_button("定位").clicked() {
+                                            *ext = AiToolsExternalAction::JumpToNode(
+                                                SelectedNode::Section(item.section_id.clone()),
+                                            );
+                                        }
+                                    },
+                                );
                                 if !item.empty_lesson_ids.is_empty() {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.colored_label(WARN_AMBER, "空课目标:");
@@ -1506,7 +1569,9 @@ pub fn show_ai_tools_dialogs(
                                                             u.lessons
                                                                 .iter()
                                                                 .find(|l| &l.id == lid)
-                                                                .map(|_| (u.id.clone(), lid.clone()))
+                                                                .map(|_| {
+                                                                    (u.id.clone(), lid.clone())
+                                                                })
                                                         })
                                                     })
                                                 {
@@ -1537,7 +1602,16 @@ pub fn show_ai_tools_dialogs(
             state.open_node_edit(target, &hint);
         }
     }
+}
 
+fn show_error_analyzer_dialog(
+    ctx: &egui::Context,
+    state: &mut AiToolsState,
+    op_log: &OperationLog,
+    ai_client: &Arc<AiClient>,
+    ai_cfg: &AiConfig,
+    rt: &Runtime,
+) {
     // 4. Streamed AI Error Analyzer Dialog (with last 80 redacted op-log lines)
     if state.error_analyzer_open {
         let mut open = state.error_analyzer_open;
@@ -1629,6 +1703,4 @@ pub fn show_ai_tools_dialogs(
             });
         state.error_analyzer_open = open;
     }
-
-    ext
 }

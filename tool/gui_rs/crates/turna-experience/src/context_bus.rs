@@ -3,7 +3,7 @@
 //! Timeline Entries, Background Job Registry (with target_node & ETA), PrecogCache,
 //! and 3-state Circuit Breaker (`Closed` / `Open` / `HalfOpen` with single-probe lock + burst throttle).
 //!
-//! Mirrors `retired-python-gui/src/backend/experience/{context_bus,focus_ring,defer_store,circuit_breaker,metrics,job_registry,timeline,precognition,proactive}.py`.
+//! Mirrors the retired Python editor.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -426,12 +426,8 @@ impl BundleAnalysisCache {
                     if is_imbalanced {
                         imbalanced_lesson_count += 1;
                         if first_imbalanced_lesson.is_none() {
-                            first_imbalanced_lesson = Some((
-                                sec.id.clone(),
-                                u.id.clone(),
-                                l.id.clone(),
-                                l.name.clone(),
-                            ));
+                            first_imbalanced_lesson =
+                                Some((sec.id.clone(), u.id.clone(), l.id.clone(), l.name.clone()));
                         }
                     }
                 }
@@ -448,60 +444,63 @@ impl BundleAnalysisCache {
                 }
                 section_quality_means.push((sec_id, mean as f64));
             }
-            (Some(findings), section_quality_means, low_quality_section_ids)
+            (
+                Some(findings),
+                section_quality_means,
+                low_quality_section_ids,
+            )
         } else {
             let role_map = build_vocab_role_map(&bundle.vocab);
-            let means_f32: Vec<f32> = if bundle.sections.len() >= 2 {
-                let workers = std::thread::available_parallelism()
-                    .map(|n| n.get())
-                    .unwrap_or(4)
-                    .min(bundle.sections.len());
-                if workers >= 2 {
-                    let chunk_size = bundle.sections.len().div_ceil(workers);
-                    std::thread::scope(|s| {
-                        let mut chunks = bundle.sections.chunks(chunk_size);
-                        let first_chunk = chunks.next().unwrap_or(&[]);
-                        let role_map_ref = &role_map;
-                        let handles: Vec<_> = chunks
-                            .map(|chunk| {
-                                s.spawn(move || {
-                                    chunk
-                                        .iter()
-                                        .map(|sec| {
-                                            compute_section_quality_mean_with_roles(
-                                                sec,
-                                                role_map_ref,
-                                            )
-                                        })
-                                        .collect::<Vec<f32>>()
+            let means_f32: Vec<f32> =
+                if bundle.sections.len() >= 2 {
+                    let workers = std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(4)
+                        .min(bundle.sections.len());
+                    if workers >= 2 {
+                        let chunk_size = bundle.sections.len().div_ceil(workers);
+                        std::thread::scope(|s| {
+                            let mut chunks = bundle.sections.chunks(chunk_size);
+                            let first_chunk = chunks.next().unwrap_or(&[]);
+                            let role_map_ref = &role_map;
+                            let handles: Vec<_> = chunks
+                                .map(|chunk| {
+                                    s.spawn(move || {
+                                        chunk
+                                            .iter()
+                                            .map(|sec| {
+                                                compute_section_quality_mean_with_roles(
+                                                    sec,
+                                                    role_map_ref,
+                                                )
+                                            })
+                                            .collect::<Vec<f32>>()
+                                    })
                                 })
-                            })
-                            .collect();
-                        let mut out = Vec::with_capacity(bundle.sections.len());
-                        out.extend(
-                            first_chunk.iter().map(|sec| {
+                                .collect();
+                            let mut out = Vec::with_capacity(bundle.sections.len());
+                            out.extend(first_chunk.iter().map(|sec| {
                                 compute_section_quality_mean_with_roles(sec, role_map_ref)
-                            }),
-                        );
-                        for h in handles {
-                            out.extend(h.join().expect("section quality worker panicked"));
-                        }
-                        out
-                    })
+                            }));
+                            for h in handles {
+                                out.extend(h.join().expect("section quality worker panicked"));
+                            }
+                            out
+                        })
+                    } else {
+                        bundle
+                            .sections
+                            .iter()
+                            .map(|sec| compute_section_quality_mean_with_roles(sec, &role_map))
+                            .collect()
+                    }
                 } else {
                     bundle
                         .sections
                         .iter()
                         .map(|sec| compute_section_quality_mean_with_roles(sec, &role_map))
                         .collect()
-                }
-            } else {
-                bundle
-                    .sections
-                    .iter()
-                    .map(|sec| compute_section_quality_mean_with_roles(sec, &role_map))
-                    .collect()
-            };
+                };
 
             let mut section_quality_means = Vec::with_capacity(bundle.sections.len());
             let mut low_quality_section_ids = Vec::new();
@@ -619,7 +618,7 @@ struct CachedAnalysisSlot {
 }
 
 /// Fingerprint-keyed local precognition cache for Soft Autopilot / empty-lesson / weak-section
-/// readiness without running any network LLM calls (mirrors `retired-python-gui/src/backend/experience/precognition.py`).
+/// readiness without running any network LLM calls (mirrors the retired Python editor).
 #[derive(Debug, Clone)]
 pub struct PrecogCache {
     pub soft_fix_count: Option<usize>,
@@ -696,7 +695,8 @@ impl PrecogCache {
         if self.stale {
             return;
         }
-        let (Some(revision), Some(analysis)) = (self.cached_revision, self.analysis.as_ref()) else {
+        let (Some(revision), Some(analysis)) = (self.cached_revision, self.analysis.as_ref())
+        else {
             return;
         };
         self.prev_analysis = Some(CachedAnalysisSlot {
@@ -1450,10 +1450,7 @@ impl ContextBus {
 
     /// Record an observed job completion duration (ms) for moving-average ETA calculation.
     pub fn record_job_duration_ms(&mut self, label: &str, duration_ms: u64) {
-        let hist = self
-            .job_durations_ms
-            .entry(label.to_string())
-            .or_default();
+        let hist = self.job_durations_ms.entry(label.to_string()).or_default();
         hist.push_back(duration_ms.max(1));
         while hist.len() > 20 {
             hist.pop_front();
@@ -1755,10 +1752,7 @@ mod tests {
             PrecogRefreshOutcome::Hit
         );
         assert_eq!(precog.cached_revision(), Some(rev1));
-        assert!(std::ptr::eq(
-            precog.analysis().unwrap() as *const _,
-            ptr1
-        ));
+        assert!(std::ptr::eq(precog.analysis().unwrap() as *const _, ptr1));
 
         // Redo -> returns to `rev2`; swapped prev slot is also an instant cache hit
         assert!(store.redo());
@@ -1768,10 +1762,7 @@ mod tests {
             PrecogRefreshOutcome::Hit
         );
         assert_eq!(precog.cached_revision(), Some(rev2));
-        assert!(std::ptr::eq(
-            precog.analysis().unwrap() as *const _,
-            ptr2
-        ));
+        assert!(std::ptr::eq(precog.analysis().unwrap() as *const _, ptr2));
 
         // mark_stale clears both current and prev slots
         precog.mark_stale();

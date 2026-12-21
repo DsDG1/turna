@@ -153,15 +153,13 @@ impl PerfHud {
         let avg_eframe_cpu_ms = if self.samples_eframe_cpu_ms.is_empty() {
             0.0
         } else {
-            self.samples_eframe_cpu_ms.iter().sum::<f32>()
-                / self.samples_eframe_cpu_ms.len() as f32
+            self.samples_eframe_cpu_ms.iter().sum::<f32>() / self.samples_eframe_cpu_ms.len() as f32
         };
 
         let avg_dt = if self.samples_frame_dt_ms.is_empty() {
             16.67
         } else {
-            (self.samples_frame_dt_ms.iter().sum::<f32>()
-                / self.samples_frame_dt_ms.len() as f32)
+            (self.samples_frame_dt_ms.iter().sum::<f32>() / self.samples_frame_dt_ms.len() as f32)
                 .max(0.1)
         };
 
@@ -183,7 +181,7 @@ impl PerfHud {
             return;
         }
         let s = self.stats();
-        egui::Area::new(egui::Id::new("turna_perf_hud"))
+        egui::Area::new(egui::Id::unique("turna_perf_hud"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-10.0, -34.0))
             .interactable(false)
@@ -243,8 +241,7 @@ impl PerfHud {
 
                         // Mini 16.7ms budget sparkline
                         let graph_size = Vec2::new(220.0, 28.0);
-                        let (rect, _) =
-                            ui.allocate_exact_size(graph_size, egui::Sense::hover());
+                        let (rect, _) = ui.allocate_exact_size(graph_size, egui::Sense::hover());
                         let painter = ui.painter();
                         painter.rect_filled(
                             rect,
@@ -255,8 +252,14 @@ impl PerfHud {
                         let budget_y =
                             rect.bottom() - (SLOW_FRAME_THRESHOLD_MS / scale_max) * rect.height();
                         painter.line_segment(
-                            [Pos2::new(rect.left(), budget_y), Pos2::new(rect.right(), budget_y)],
-                            Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(248, 113, 113, 140)),
+                            [
+                                Pos2::new(rect.left(), budget_y),
+                                Pos2::new(rect.right(), budget_y),
+                            ],
+                            Stroke::new(
+                                0.8_f32,
+                                Color32::from_rgba_unmultiplied(248, 113, 113, 140),
+                            ),
                         );
                         let n = self.samples_update_ms.len();
                         if n > 0 {

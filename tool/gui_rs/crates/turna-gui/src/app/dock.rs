@@ -5,20 +5,21 @@ use super::*;
 impl TurnaEditorApp {
     pub(super) fn render_central_workspace(
         &mut self,
-        ctx: &Context,
+        ui: &mut Ui,
         err_count: usize,
         warn_count: usize,
         vp_w: f32,
         vp_h: f32,
         show_welcome: bool,
     ) {
-        let p = palette(ctx);
+        let ctx = ui.ctx().clone();
+        let p = palette(&ctx);
         // Main dockable multi-window workspace (or Welcome screen when no course is loaded and Workshop isn't open)
         let mut deferred_actions: Vec<DeferredAppAction> = Vec::new();
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.bg_canvas))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 if show_welcome {
                     ScrollArea::vertical().show(ui, |ui| {
                         let pad = if vp_w < 600.0 { 14.0 } else { 24.0 };
@@ -232,9 +233,9 @@ impl TurnaEditorApp {
                 }
 
                 self.workspace.clamp_floating_windows(ui.max_rect());
-                let (dock_style, tab_overrides) = self.dock_styles.get_style_and_tab_overrides(ctx);
+                let (dock_style, tab_overrides) = self.dock_styles.get_style_and_tab_overrides(&ctx);
                 let mut viewer = TurnaDockViewer {
-                    ctx,
+                    ctx: &ctx,
                     rt: &self.rt,
                     ai_client: &self.ai_client,
                     ai_cfg: &self.cached_ai_cfg,
@@ -270,7 +271,6 @@ impl TurnaEditorApp {
         for action in deferred_actions {
             self.handle_deferred_action(action);
         }
-
     }
 
     pub(super) fn handle_deferred_action(&mut self, action: DeferredAppAction) {
@@ -283,7 +283,9 @@ impl TurnaEditorApp {
                 section_id,
                 unit_id,
             } => {
-                self.dialogs.new_lesson_dialog.open_for(section_id, unit_id, true);
+                self.dialogs
+                    .new_lesson_dialog
+                    .open_for(section_id, unit_id, true);
             }
             DeferredAppAction::RequestAiEdit(node) => {
                 self.selected = node.clone();
@@ -301,9 +303,7 @@ impl TurnaEditorApp {
                     SelectedNode::Section(s)
                     | SelectedNode::Unit { section_id: s, .. }
                     | SelectedNode::Lesson { section_id: s, .. } => Some(s.clone()),
-                    SelectedNode::None => {
-                        self.store.bundle.sections.first().map(|s| s.id.clone())
-                    }
+                    SelectedNode::None => self.store.bundle.sections.first().map(|s| s.id.clone()),
                 };
                 if let Some(sid) = sec_id {
                     let probs: Vec<_> = if self.validation_selected.is_empty() {
@@ -378,7 +378,10 @@ impl TurnaEditorApp {
                     &self.rt,
                 );
                 self.set_status(
-                    format!("正在调用 AI 改写第 {} 题，完成后经三色 Diff 确认...", item_index + 1),
+                    format!(
+                        "正在调用 AI 改写第 {} 题，完成后经三色 Diff 确认...",
+                        item_index + 1
+                    ),
                     false,
                 );
             }
@@ -427,7 +430,8 @@ impl TurnaEditorApp {
                 self.workspace.focus_or_open(Pane::Teacher);
             }
             DeferredAppAction::OpenWebPreviewForSection(sec_id) => {
-                self.dialogs.preview_dialog
+                self.dialogs
+                    .preview_dialog
                     .open_for_section(&self.store, &self.settings, &sec_id);
             }
             DeferredAppAction::RunOcrFile(path) => {
@@ -490,12 +494,8 @@ impl<'a> TabViewer for TurnaDockViewer<'a> {
             Pane::Validation if self.err_count > 0 => {
                 format!("校验问题 ({})", self.err_count).into()
             }
-            Pane::Overview if self.err_count > 0 => {
-                format!("课程总览 ({})", self.err_count).into()
-            }
-            Pane::Workshop if self.workshop_state.has_unfinished_draft() => {
-                "AI 工坊 · 草稿".into()
-            }
+            Pane::Overview if self.err_count > 0 => format!("课程总览 ({})", self.err_count).into(),
+            Pane::Workshop if self.workshop_state.has_unfinished_draft() => "AI 工坊 · 草稿".into(),
             Pane::Copilot if self.copilot_state.unread_count > 0 => {
                 format!("助手 ({})", self.copilot_state.unread_count).into()
             }
@@ -503,7 +503,7 @@ impl<'a> TabViewer for TurnaDockViewer<'a> {
         }
     }
 
-    fn add_popup(&mut self, ui: &mut egui::Ui, surface: SurfaceIndex, node: NodeIndex) {
+    fn add_popup(&mut self, ui: &mut egui::Ui, path: egui_dock::NodePath) {
         let p = palette(ui.ctx());
         ui.set_min_width(170.0);
         for pane in Pane::ALL {
@@ -511,11 +511,11 @@ impl<'a> TabViewer for TurnaDockViewer<'a> {
                 ui.add(pane.icon().widget(14.0, pane.accent(&p)));
                 if ui.button(pane.title()).clicked() {
                     self.deferred.push(DeferredAppAction::AddPaneToLeaf {
-                        surface,
-                        node,
+                        surface: path.surface,
+                        node: path.node,
                         pane,
                     });
-                    ui.close_menu();
+                    ui.close();
                 }
             });
         }
@@ -533,7 +533,8 @@ impl<'a> TabViewer for TurnaDockViewer<'a> {
                             .color(p.text_secondary),
                     );
                     ui.add_space(10.0);
-                    if primary_button(ui, Some(Icon::FolderOpen), "打开课程目录...").clicked() {
+                    if primary_button(ui, Some(Icon::FolderOpen), "打开课程目录...").clicked()
+                    {
                         self.deferred.push(DeferredAppAction::PickAndOpenCourseDir);
                     }
                 });
@@ -680,199 +681,187 @@ impl<'a> TabViewer for TurnaDockViewer<'a> {
             Pane::Copilot => match show_copilot_dock(ui, self.store, self.copilot_state) {
                 CopilotOutput::None => {}
                 CopilotOutput::Close => {
-                    self.deferred.push(DeferredAppAction::ClosePane(Pane::Copilot));
+                    self.deferred
+                        .push(DeferredAppAction::ClosePane(Pane::Copilot));
                 }
                 CopilotOutput::Routed(intent) => {
                     self.deferred.push(DeferredAppAction::RoutedIntent(intent));
                 }
             },
-            Pane::Validation => {
-                let p = palette(ui.ctx());
-                let warn_count = self.warn_count;
-                let prob_rev = self.store.problems_revision();
-                if self.validation_humanized.0 != prob_rev {
-                    self.validation_humanized.1.clear();
-                    self.validation_humanized
-                        .1
-                        .reserve(self.store.last_problems.len());
-                    for prob in &self.store.last_problems {
-                        self.validation_humanized.1.push(humanize_problem(prob));
-                    }
-                    self.validation_humanized.0 = prob_rev;
-                }
-                pane_header(
-                    ui,
-                    p.domain_validation,
-                    Icon::AlertTriangle,
-                    "校验与 Lint 问题",
-                    Some("点击任意问题条目即可定位到课程树与编辑器"),
-                    |ui| {
-                        if !self.store.last_problems.is_empty() {
-                            let fix_label = if self.validation_selected.is_empty() {
-                                "AI 修正当前章节".to_string()
-                            } else {
-                                format!("AI 批量修正 ({})", self.validation_selected.len())
-                            };
-                            if accent_subtle_button(
-                                ui,
-                                Some(Icon::Sparkles),
-                                &fix_label,
-                                p.domain_workshop,
-                            )
-                            .clicked()
-                            {
-                                self.deferred
-                                    .push(DeferredAppAction::RequestAiFixCurrentSection);
-                            }
-                            if !self.validation_selected.is_empty()
-                                && ghost_button(ui, Some(Icon::X), "清空勾选").clicked()
-                            {
-                                self.validation_selected.clear();
-                            }
-                        }
-                        stat_pill(ui, p.warn, "警告", &warn_count.to_string());
-                        stat_pill(ui, p.danger, "错误", &self.err_count.to_string());
-                    },
-                );
-                ui.add_space(8.0);
-                if self.store.last_problems.is_empty() {
-                    empty_state(
-                        ui,
-                        Icon::CheckCircle,
-                        "Schema 校验与 Lint 全部通过",
-                        "当前课程未发现任何结构错误或教学质量警告",
-                    );
-                } else {
-                    let total = self.store.last_problems.len();
-                    let row_h = 30.0;
-                    ScrollArea::vertical()
-                        .id_salt("validation_pane_scroll")
-                        .auto_shrink([false, false])
-                        .show_rows(ui, row_h, total, |ui, row_range| {
-                            let start = row_range.start.min(total);
-                            let end = row_range.end.min(total);
-                            for idx in start..end {
-                                let prob = &self.store.last_problems[idx];
-                                let (badge, color) = match prob.level {
-                                    ProblemLevel::Error => ("ERROR", p.danger),
-                                    ProblemLevel::Warning => ("WARN", p.warn),
-                                };
-                                let friendly = self
-                                    .validation_humanized
-                                    .1
-                                    .get(idx)
-                                    .map(String::as_str)
-                                    .unwrap_or(prob.message.as_str());
-                                ui.push_id(idx, |ui| {
-                                    let row_w = ui.available_width();
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(row_w, row_h),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            let rect = ui.max_rect();
-                                            let row_bg = if self.validation_selected.contains(&idx)
-                                            {
-                                                p.bg_selected
-                                            } else if idx % 2 == 1 {
-                                                p.bg_surface
-                                            } else {
-                                                p.bg
-                                            };
-                                            ui.painter().rect_filled(
-                                                rect,
-                                                egui::CornerRadius::same(6),
-                                                row_bg,
-                                            );
-                                            let stripe = egui::Rect::from_min_max(
-                                                rect.left_top(),
-                                                egui::pos2(rect.left() + 3.0, rect.bottom()),
-                                            );
-                                            ui.painter().rect_filled(
-                                                stripe,
-                                                egui::CornerRadius::same(2),
-                                                color,
-                                            );
-                                            ui.add_space(6.0);
-                                            ui.spacing_mut().item_spacing.x = 6.0;
-                                            let mut checked =
-                                                self.validation_selected.contains(&idx);
-                                            if ui.checkbox(&mut checked, "").changed() {
-                                                if checked {
-                                                    self.validation_selected.insert(idx);
-                                                } else {
-                                                    self.validation_selected.remove(&idx);
-                                                }
-                                            }
-                                            pill_badge(ui, badge, color, egui::Color32::WHITE);
-                                            if !prob.path.is_empty() {
-                                                let path_w =
-                                                    (row_w * 0.26).clamp(72.0, 210.0);
-                                                ui.allocate_ui_with_layout(
-                                                    egui::vec2(path_w, row_h - 4.0),
-                                                    egui::Layout::left_to_right(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(&prob.path)
-                                                                    .small()
-                                                                    .monospace()
-                                                                    .color(p.accent_text),
-                                                            )
-                                                            .truncate(),
-                                                        );
-                                                    },
-                                                );
-                                            }
-                                            let lbl_resp = ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(friendly)
-                                                        .strong()
-                                                        .color(p.text),
-                                                )
-                                                .truncate()
-                                                .sense(egui::Sense::click()),
-                                            );
-                                            if lbl_resp.hovered() {
-                                                lbl_resp.clone().on_hover_text(format!(
-                                                    "{}\n路径：{}\n原始信息：{}\n点击定位到课程树与编辑器",
-                                                    friendly, prob.path, prob.message
-                                                ));
-                                            }
-                                            if lbl_resp.clicked() {
-                                                let lookup =
-                                                    format!("{} {}", prob.path, prob.message);
-                                                if let Some((sid, uid, lid)) =
-                                                    self.store.locate_node_by_path(&lookup)
-                                                {
-                                                    let target = match (uid, lid) {
-                                                        (Some(u), Some(l)) => {
-                                                            SelectedNode::Lesson {
-                                                                section_id: sid,
-                                                                unit_id: u,
-                                                                lesson_id: l,
-                                                            }
-                                                        }
-                                                        (Some(u), None) => SelectedNode::Unit {
-                                                            section_id: sid,
-                                                            unit_id: u,
-                                                        },
-                                                        _ => SelectedNode::Section(sid),
-                                                    };
-                                                    self.deferred.push(
-                                                        DeferredAppAction::JumpToEditor(target),
-                                                    );
-                                                }
-                                            }
-                                        },
-                                    );
-                                });
-                            }
-                        });
-                }
-            }
+            Pane::Validation => self.render_validation_pane(ui),
         }
     }
 }
 
+impl TurnaDockViewer<'_> {
+    fn render_validation_pane(&mut self, ui: &mut egui::Ui) {
+        let p = palette(ui.ctx());
+        let warn_count = self.warn_count;
+        let prob_rev = self.store.problems_revision();
+        if self.validation_humanized.0 != prob_rev {
+            self.validation_humanized.1.clear();
+            self.validation_humanized
+                .1
+                .reserve(self.store.last_problems.len());
+            for prob in &self.store.last_problems {
+                self.validation_humanized.1.push(humanize_problem(prob));
+            }
+            self.validation_humanized.0 = prob_rev;
+        }
+        pane_header(
+            ui,
+            p.domain_validation,
+            Icon::AlertTriangle,
+            "校验与 Lint 问题",
+            Some("点击任意问题条目即可定位到课程树与编辑器"),
+            |ui| {
+                if !self.store.last_problems.is_empty() {
+                    let fix_label = if self.validation_selected.is_empty() {
+                        "AI 修正当前章节".to_string()
+                    } else {
+                        format!("AI 批量修正 ({})", self.validation_selected.len())
+                    };
+                    if accent_subtle_button(ui, Some(Icon::Sparkles), &fix_label, p.domain_workshop)
+                        .clicked()
+                    {
+                        self.deferred
+                            .push(DeferredAppAction::RequestAiFixCurrentSection);
+                    }
+                    if !self.validation_selected.is_empty()
+                        && ghost_button(ui, Some(Icon::X), "清空勾选").clicked()
+                    {
+                        self.validation_selected.clear();
+                    }
+                }
+                stat_pill(ui, p.warn, "警告", &warn_count.to_string());
+                stat_pill(ui, p.danger, "错误", &self.err_count.to_string());
+            },
+        );
+        ui.add_space(8.0);
+        if self.store.last_problems.is_empty() {
+            empty_state(
+                ui,
+                Icon::CheckCircle,
+                "Schema 校验与 Lint 全部通过",
+                "当前课程未发现任何结构错误或教学质量警告",
+            );
+        } else {
+            let total = self.store.last_problems.len();
+            let row_h = 30.0;
+            ScrollArea::vertical()
+                .id_salt("validation_pane_scroll")
+                .auto_shrink([false, false])
+                .show_rows(ui, row_h, total, |ui, row_range| {
+                    let start = row_range.start.min(total);
+                    let end = row_range.end.min(total);
+                    for idx in start..end {
+                        let prob = &self.store.last_problems[idx];
+                        let (badge, color) = match prob.level {
+                            ProblemLevel::Error => ("ERROR", p.danger),
+                            ProblemLevel::Warning => ("WARN", p.warn),
+                        };
+                        let friendly = self
+                            .validation_humanized
+                            .1
+                            .get(idx)
+                            .map(String::as_str)
+                            .unwrap_or(prob.message.as_str());
+                        ui.push_id(idx, |ui| {
+                            let row_w = ui.available_width();
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(row_w, row_h),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    let rect = ui.max_rect();
+                                    let row_bg = if self.validation_selected.contains(&idx) {
+                                        p.bg_selected
+                                    } else if idx % 2 == 1 {
+                                        p.bg_surface
+                                    } else {
+                                        p.bg
+                                    };
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::CornerRadius::same(6),
+                                        row_bg,
+                                    );
+                                    let stripe = egui::Rect::from_min_max(
+                                        rect.left_top(),
+                                        egui::pos2(rect.left() + 3.0, rect.bottom()),
+                                    );
+                                    ui.painter().rect_filled(
+                                        stripe,
+                                        egui::CornerRadius::same(2),
+                                        color,
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let mut checked = self.validation_selected.contains(&idx);
+                                    if ui.checkbox(&mut checked, "").changed() {
+                                        if checked {
+                                            self.validation_selected.insert(idx);
+                                        } else {
+                                            self.validation_selected.remove(&idx);
+                                        }
+                                    }
+                                    pill_badge(ui, badge, color, egui::Color32::WHITE);
+                                    if !prob.path.is_empty() {
+                                        let path_w = (row_w * 0.26).clamp(72.0, 210.0);
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(path_w, row_h - 4.0),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&prob.path)
+                                                            .small()
+                                                            .monospace()
+                                                            .color(p.accent_text),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            },
+                                        );
+                                    }
+                                    let lbl_resp = ui.add(
+                                        egui::Label::new(
+                                            RichText::new(friendly).strong().color(p.text),
+                                        )
+                                        .truncate()
+                                        .sense(egui::Sense::click()),
+                                    );
+                                    if lbl_resp.hovered() {
+                                        lbl_resp.clone().on_hover_text(format!(
+                                            "{}\n路径：{}\n原始信息：{}\n点击定位到课程树与编辑器",
+                                            friendly, prob.path, prob.message
+                                        ));
+                                    }
+                                    if lbl_resp.clicked() {
+                                        let lookup = format!("{} {}", prob.path, prob.message);
+                                        if let Some((sid, uid, lid)) =
+                                            self.store.locate_node_by_path(&lookup)
+                                        {
+                                            let target = match (uid, lid) {
+                                                (Some(u), Some(l)) => SelectedNode::Lesson {
+                                                    section_id: sid,
+                                                    unit_id: u,
+                                                    lesson_id: l,
+                                                },
+                                                (Some(u), None) => SelectedNode::Unit {
+                                                    section_id: sid,
+                                                    unit_id: u,
+                                                },
+                                                _ => SelectedNode::Section(sid),
+                                            };
+                                            self.deferred
+                                                .push(DeferredAppAction::JumpToEditor(target));
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                    }
+                });
+        }
+    }
+}

@@ -1,6 +1,6 @@
 //! Offline hygiene probes for AI-generated course sections.
 //!
-//! Mirrors `retired-python-gui/src/backend/ai_bench.py`: counts `[待补]` placeholders,
+//! Mirrors the retired Python editor: counts `[待补]` placeholders,
 //! `needs-review` / `auto-fix` tags, empty translations, duplicate MCQ options,
 //! and dangling resource references on a `Section`.
 

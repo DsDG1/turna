@@ -1,6 +1,6 @@
 //! 3-Tier Experience Memory: SessionMemory, ProjectMemory, AuthorMemory.
 //!
-//! Mirrors `retired-python-gui/src/backend/experience/memory.py` with:
+//! Mirrors the retired Python editor with:
 //! - Secret & user-path redaction prior to disk persistence
 //! - Per-project persistence under `<data_root>/experience_memory/project_<sha256_prefix>.json`
 //!   (never writing new files into git-tracked `<course_dir>`, while reading/migrating legacy
@@ -207,7 +207,11 @@ impl SessionMemory {
     }
 
     pub fn push_rejected(&mut self, suggestion_id: &str) {
-        if !self.rejected_suggestion_ids.iter().any(|x| x == suggestion_id) {
+        if !self
+            .rejected_suggestion_ids
+            .iter()
+            .any(|x| x == suggestion_id)
+        {
             self.rejected_suggestion_ids
                 .push_front(suggestion_id.to_string());
             while self.rejected_suggestion_ids.len() > 50 {
@@ -248,8 +252,8 @@ impl ProjectMemory {
     /// Canonical out-of-tree persistence path:
     /// `<data_root>/experience_memory/project_<sha256_prefix>.json`.
     pub fn project_file_path(data_root: &Path, course_dir: &Path) -> PathBuf {
-        let resolved = std::fs::canonicalize(course_dir)
-            .unwrap_or_else(|_| course_dir.to_path_buf());
+        let resolved =
+            std::fs::canonicalize(course_dir).unwrap_or_else(|_| course_dir.to_path_buf());
         let key = resolved.to_string_lossy();
         let mut hasher = Sha256::new();
         hasher.update(key.as_bytes());
@@ -336,8 +340,7 @@ impl ProjectMemory {
     pub fn save_to_data_root(&self, data_root: &Path, course_dir: &Path) -> Result<(), String> {
         let path = Self::project_file_path(data_root, course_dir);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("创建项目记忆目录失败: {e}"))?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建项目记忆目录失败: {e}"))?;
         }
         if self.needs_sanitization() {
             write_json_atomic_nosync(&path, &self.sanitized())

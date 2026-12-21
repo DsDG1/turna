@@ -31,8 +31,17 @@ use crate::workspace::{Pane, WorkspacePreset};
 /// - ~16 items per lesson (~9,000+ interaction items)
 /// - 1,500 vocab, 400 expressions, 120 grammar points
 pub fn build_large_course_bundle() -> CourseBundle {
-    let levels = ["A1", "A1", "A2", "A2", "B1", "B1", "B2", "B2", "C1", "C1", "C2", "C2"];
-    let pos_tags = ["noun", "verb", "adjective", "adverb", "pronoun", "interjection"];
+    let levels = [
+        "A1", "A1", "A2", "A2", "B1", "B1", "B2", "B2", "C1", "C1", "C2", "C2",
+    ];
+    let pos_tags = [
+        "noun",
+        "verb",
+        "adjective",
+        "adverb",
+        "pronoun",
+        "interjection",
+    ];
 
     let mut vocab = Vec::with_capacity(1500);
     for i in 0..1500 {
@@ -126,7 +135,12 @@ pub fn build_large_course_bundle() -> CourseBundle {
 
                 lessons.push(Lesson {
                     id: lid,
-                    name: format!("第{}课 · {} ({})", l_idx + 1, tpl.label(), global_lesson_idx),
+                    name: format!(
+                        "第{}课 · {} ({})",
+                        l_idx + 1,
+                        tpl.label(),
+                        global_lesson_idx
+                    ),
                     description: format!("大课程基准测试课时 #{global_lesson_idx}"),
                     lesson_type: Some("standard".to_string()),
                     template: Some(tpl.as_str().to_string()),
@@ -421,11 +435,13 @@ fn measure_frames(ctx: &Context, app: &mut TurnaEditorApp, warmup: usize, frames
         ..Default::default()
     };
     for _ in 0..warmup {
-        let _ = ctx.run(raw(), |ctx| app.render_frame(ctx));
+        let mut out = ctx.run_ui(raw(), |ui| app.render_frame(ui));
+        out.textures_delta.clear();
     }
     let t0 = Instant::now();
     for _ in 0..frames {
-        let _ = ctx.run(raw(), |ctx| app.render_frame(ctx));
+        let mut out = ctx.run_ui(raw(), |ui| app.render_frame(ui));
+        out.textures_delta.clear();
     }
     t0.elapsed().as_secs_f64() * 1000.0 / frames as f64
 }
@@ -449,11 +465,13 @@ fn measure_frames_pointer_move(
         ..Default::default()
     };
     for i in 0..warmup {
-        let _ = ctx.run(make_raw(i), |ctx| app.render_frame(ctx));
+        let mut out = ctx.run_ui(make_raw(i), |ui| app.render_frame(ui));
+        out.textures_delta.clear();
     }
     let t0 = Instant::now();
     for i in 0..frames {
-        let _ = ctx.run(make_raw(warmup + i), |ctx| app.render_frame(ctx));
+        let mut out = ctx.run_ui(make_raw(warmup + i), |ui| app.render_frame(ui));
+        out.textures_delta.clear();
     }
     t0.elapsed().as_secs_f64() * 1000.0 / frames as f64
 }
@@ -529,7 +547,8 @@ fn build_valid_large_course_bundle() -> CourseBundle {
                 let g_id = format!("g_{:03}", global_idx % 120);
                 match lesson.template.as_deref() {
                     Some("dialogue") => {
-                        let items = make_gradable_items(&format!("vdg{global_idx}"), 4, base_w, &g_id);
+                        let items =
+                            make_gradable_items(&format!("vdg{global_idx}"), 4, base_w, &g_id);
                         let mut turns = Vec::with_capacity(items.len() * 2);
                         for (k, item) in items.iter().enumerate() {
                             let iid = item["id"].as_str().unwrap_or("").to_string();
@@ -565,7 +584,8 @@ fn build_valid_large_course_bundle() -> CourseBundle {
                         );
                     }
                     Some("review") => {
-                        let items = make_gradable_items(&format!("vrv{global_idx}"), 16, base_w, &g_id);
+                        let items =
+                            make_gradable_items(&format!("vrv{global_idx}"), 16, base_w, &g_id);
                         lesson.content.insert(
                             "reviewPolicy".to_string(),
                             json!({
@@ -596,9 +616,31 @@ fn write_large_course_to(dir: &Path) -> CourseBundle {
     bundle
 }
 
-#[test]
-#[ignore]
-fn perf_bench_large_course_full_suite() {
+#[derive(Default)]
+struct PerfSamples {
+    ms_author_form: f64,
+    ms_blueprint: f64,
+    ms_overview: f64,
+    ms_res_vocab: f64,
+    ms_teacher_inline: f64,
+    ms_teacher_vocab: f64,
+    ms_palette: f64,
+    ms_typing: f64,
+    ms_ptr_author: f64,
+    ms_ptr_res: f64,
+    ms_health: f64,
+    ms_manifest_audio: f64,
+    ms_course_plan: f64,
+}
+
+struct PerfSuite {
+    tmp: tempfile::TempDir,
+    course_dir: std::path::PathBuf,
+    data_root: std::path::PathBuf,
+    samples: PerfSamples,
+}
+
+fn perf_setup_large_course() -> PerfSuite {
     let tmp = tempfile::tempdir().expect("tempdir");
     let course_dir = tmp.path().join("large-course");
     let data_root = tmp.path().join("appdata");
@@ -628,12 +670,23 @@ fn perf_bench_large_course_full_suite() {
         bundle.grammar_points.len(),
         t_gen.elapsed().as_secs_f64() * 1000.0
     );
+    PerfSuite {
+        tmp,
+        course_dir,
+        data_root,
+        samples: PerfSamples::default(),
+    }
+}
 
+fn perf_bench_core_microbenchmarks(course_dir: &Path) -> NativeCourseValidator {
     // 1. Core microbenchmarks
     let t0 = Instant::now();
     let mut store = CourseStore::new();
-    store.load(&course_dir).expect("load");
-    println!("[CORE] CourseStore::load:             {:8.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
+    store.load(course_dir).expect("load");
+    println!(
+        "[CORE] CourseStore::load:             {:8.2} ms",
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
 
     let t0 = Instant::now();
     let mut dirty_acc = false;
@@ -647,7 +700,12 @@ fn perf_bench_large_course_full_suite() {
 
     let t0 = Instant::now();
     for i in 0..10 {
-        store.rename_lesson("section1", "section1-u1", "section1-u1-l1", format!("Edit {i}"));
+        store.rename_lesson(
+            "section1",
+            "section1-u1",
+            "section1-u1-l1",
+            format!("Edit {i}"),
+        );
     }
     println!(
         "[CORE] rename_lesson + push_undo (ea):{:8.2} ms",
@@ -676,7 +734,7 @@ fn perf_bench_large_course_full_suite() {
     );
 
     let t0 = Instant::now();
-    let lprobs = validator.lint_bundle_with_dir(&store.bundle, Some(&course_dir));
+    let lprobs = validator.lint_bundle_with_dir(&store.bundle, Some(course_dir));
     println!(
         "[CORE] lint_bundle_with_dir ({} p):   {:8.2} ms",
         lprobs.len(),
@@ -698,10 +756,18 @@ fn perf_bench_large_course_full_suite() {
         health.findings.len(),
         t0.elapsed().as_secs_f64() * 1000.0
     );
+    validator
+}
 
+fn perf_bench_gui_frames(
+    course_dir: std::path::PathBuf,
+    data_root: std::path::PathBuf,
+    samples: &mut PerfSamples,
+) -> (TurnaEditorApp, Context) {
     // 2. Headless GUI frame-time benchmarks
     let t0 = Instant::now();
-    let mut app = TurnaEditorApp::new_for_test(Some(course_dir.clone()), data_root, AppSettings::default());
+    let mut app =
+        TurnaEditorApp::new_for_test(Some(course_dir.clone()), data_root, AppSettings::default());
     println!(
         "[GUI]  App open_course_dir_immediate: {:8.2} ms",
         t0.elapsed().as_secs_f64() * 1000.0
@@ -723,7 +789,12 @@ fn perf_bench_large_course_full_suite() {
 
     app.editor_state.lesson_tab = LessonTab::Form;
     let ms_author_form = measure_frames(&ctx, &mut app, 2, 15);
-    println!("[GUI]  Authoring (Tree+EditorForm+Teacher): {:7.3} ms/frame ({:.1} FPS)", ms_author_form, 1000.0 / ms_author_form);
+    samples.ms_author_form = ms_author_form;
+    println!(
+        "[GUI]  Authoring (Tree+EditorForm+Teacher): {:7.3} ms/frame ({:.1} FPS)",
+        ms_author_form,
+        1000.0 / ms_author_form
+    );
 
     // Switch to Blueprint tab on a listening lesson
     app.selected = SelectedNode::Lesson {
@@ -733,49 +804,99 @@ fn perf_bench_large_course_full_suite() {
     };
     app.editor_state.lesson_tab = LessonTab::Blueprint;
     let ms_blueprint = measure_frames(&ctx, &mut app, 2, 15);
-    println!("[GUI]  Authoring (Tree+Blueprint+Teacher):  {:7.3} ms/frame ({:.1} FPS)", ms_blueprint, 1000.0 / ms_blueprint);
+    samples.ms_blueprint = ms_blueprint;
+    println!(
+        "[GUI]  Authoring (Tree+Blueprint+Teacher):  {:7.3} ms/frame ({:.1} FPS)",
+        ms_blueprint,
+        1000.0 / ms_blueprint
+    );
 
     // Overview pane
     app.workspace.apply_preset(WorkspacePreset::QualityReview);
     app.workspace.focus_or_open(Pane::Overview);
     let ms_overview = measure_frames(&ctx, &mut app, 2, 10);
-    println!("[GUI]  Overview + Tree + Validation:        {:7.3} ms/frame ({:.1} FPS)", ms_overview, 1000.0 / ms_overview);
+    samples.ms_overview = ms_overview;
+    println!(
+        "[GUI]  Overview + Tree + Validation:        {:7.3} ms/frame ({:.1} FPS)",
+        ms_overview,
+        1000.0 / ms_overview
+    );
 
     // Resources Vocab table (1,500 rows)
     app.workspace.focus_or_open(Pane::Resources);
     app.resources_state.tab = ResourceTab::Vocab;
     let ms_res_vocab = measure_frames(&ctx, &mut app, 2, 10);
-    println!("[GUI]  Resources (1500 Vocab rows):         {:7.3} ms/frame ({:.1} FPS)", ms_res_vocab, 1000.0 / ms_res_vocab);
+    samples.ms_res_vocab = ms_res_vocab;
+    println!(
+        "[GUI]  Resources (1500 Vocab rows):         {:7.3} ms/frame ({:.1} FPS)",
+        ms_res_vocab,
+        1000.0 / ms_res_vocab
+    );
 
     // Teacher Inline Author
     app.workspace.focus_or_open(Pane::Teacher);
     app.teacher_state.sub_mode = TeacherSubMode::InlineAuthor;
     let ms_teacher_inline = measure_frames(&ctx, &mut app, 2, 10);
-    println!("[GUI]  Teacher Inline Author:               {:7.3} ms/frame ({:.1} FPS)", ms_teacher_inline, 1000.0 / ms_teacher_inline);
+    samples.ms_teacher_inline = ms_teacher_inline;
+    println!(
+        "[GUI]  Teacher Inline Author:               {:7.3} ms/frame ({:.1} FPS)",
+        ms_teacher_inline,
+        1000.0 / ms_teacher_inline
+    );
 
     // Teacher Vocab Table (1,500 rows)
     app.teacher_state.sub_mode = TeacherSubMode::VocabTable;
     let ms_teacher_vocab = measure_frames(&ctx, &mut app, 2, 10);
-    println!("[GUI]  Teacher Vocab Table (1500 rows):     {:7.3} ms/frame ({:.1} FPS)", ms_teacher_vocab, 1000.0 / ms_teacher_vocab);
+    samples.ms_teacher_vocab = ms_teacher_vocab;
+    println!(
+        "[GUI]  Teacher Vocab Table (1500 rows):     {:7.3} ms/frame ({:.1} FPS)",
+        ms_teacher_vocab,
+        1000.0 / ms_teacher_vocab
+    );
 
     // Command Palette open
     app.dialogs.palette_state.trigger_open();
     app.dialogs.palette_state.query = "第1课".to_string();
     let ms_palette = measure_frames(&ctx, &mut app, 2, 15);
-    println!("[GUI]  Command Palette (576 lessons):       {:7.3} ms/frame ({:.1} FPS)", ms_palette, 1000.0 / ms_palette);
+    samples.ms_palette = ms_palette;
+    println!(
+        "[GUI]  Command Palette (576 lessons):       {:7.3} ms/frame ({:.1} FPS)",
+        ms_palette,
+        1000.0 / ms_palette
+    );
     app.dialogs.palette_state.open = false;
 
     // Copilot refresh
     let t0 = Instant::now();
     app.copilot_state.refresh(&app.store);
-    println!("[GUI]  CopilotState::refresh:               {:7.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "[GUI]  CopilotState::refresh:               {:7.2} ms",
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
 
     // Save pipeline
-    app.store.rename_lesson("section1", "section1-u1", "section1-u1-l1", "Saved Title".to_string());
+    app.store.rename_lesson(
+        "section1",
+        "section1-u1",
+        "section1-u1-l1",
+        "Saved Title".to_string(),
+    );
     let t0 = Instant::now();
     let ok = app.do_save();
-    println!("[GUI]  app.do_save() (ok={ok}):             {:7.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "[GUI]  app.do_save() (ok={ok}):             {:7.2} ms",
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
+    (app, ctx)
+}
 
+fn perf_bench_interactive_stress(
+    tmp_path: &Path,
+    app: &mut TurnaEditorApp,
+    ctx: &Context,
+    validator: &NativeCourseValidator,
+    samples: &mut PerfSamples,
+) {
     // 3. Interactive smoothness & stress scenarios
     println!("\n--- INTERACTIVE SMOOTHNESS & STRESS BENCHMARKS ---");
 
@@ -788,7 +909,7 @@ fn perf_bench_large_course_full_suite() {
         lesson_id: "section1-u1-l1".to_string(),
     };
     app.editor_state.lesson_tab = LessonTab::Form;
-    let _ = measure_frames(&ctx, &mut app, 2, 1);
+    let _ = measure_frames(ctx, app, 2, 1);
     let typing_frames = 20usize;
     let typing_chars = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
     let t0 = Instant::now();
@@ -805,9 +926,11 @@ fn perf_bench_large_course_full_suite() {
             )],
             ..Default::default()
         };
-        let _ = ctx.run(raw, |ctx| app.render_frame(ctx));
+        let mut out = ctx.run_ui(raw, |ui| app.render_frame(ui));
+        out.textures_delta.clear();
     }
     let ms_typing = t0.elapsed().as_secs_f64() * 1000.0 / typing_frames as f64;
+    samples.ms_typing = ms_typing;
     println!(
         "[GUI]  Keystroke Typing (Authoring+Overview): {:7.3} ms/frame ({:.1} FPS)",
         ms_typing,
@@ -817,7 +940,8 @@ fn perf_bench_large_course_full_suite() {
     // 3b. Pointer-move 144Hz stress (30 frames each)
     app.workspace.apply_preset(WorkspacePreset::Authoring);
     app.editor_state.lesson_tab = LessonTab::Form;
-    let ms_ptr_author = measure_frames_pointer_move(&ctx, &mut app, 2, 30);
+    let ms_ptr_author = measure_frames_pointer_move(ctx, app, 2, 30);
+    samples.ms_ptr_author = ms_ptr_author;
     println!(
         "[GUI]  PointerMove 144Hz (Authoring):         {:7.3} ms/frame ({:.1} FPS)",
         ms_ptr_author,
@@ -826,7 +950,8 @@ fn perf_bench_large_course_full_suite() {
 
     app.workspace.focus_or_open(Pane::Resources);
     app.resources_state.tab = ResourceTab::Vocab;
-    let ms_ptr_res = measure_frames_pointer_move(&ctx, &mut app, 2, 30);
+    let ms_ptr_res = measure_frames_pointer_move(ctx, app, 2, 30);
+    samples.ms_ptr_res = ms_ptr_res;
     println!(
         "[GUI]  PointerMove 144Hz (Resources Vocab):   {:7.3} ms/frame ({:.1} FPS)",
         ms_ptr_res,
@@ -841,7 +966,8 @@ fn perf_bench_large_course_full_suite() {
     app.overview_state.health.refresh(&app.store);
     let href_ms = t_href.elapsed().as_secs_f64() * 1000.0;
     let health_findings_cnt = app.overview_state.health.findings.len();
-    let ms_health = measure_frames(&ctx, &mut app, 2, 10);
+    let ms_health = measure_frames(ctx, app, 2, 10);
+    samples.ms_health = ms_health;
     println!(
         "[GUI]  Health Panel ({health_findings_cnt} findings, refresh {href_ms:.1}ms): {:7.3} ms/frame ({:.1} FPS)",
         ms_health,
@@ -867,7 +993,8 @@ fn perf_bench_large_course_full_suite() {
         .collect();
     app.dialogs.manifest_dialog.tab = ManifestTab::Audio;
     app.dialogs.manifest_dialog.open = true;
-    let ms_manifest_audio = measure_frames(&ctx, &mut app, 2, 15);
+    let ms_manifest_audio = measure_frames(ctx, app, 2, 15);
+    samples.ms_manifest_audio = ms_manifest_audio;
     println!(
         "[GUI]  Manifest Audio Dialog (1500 rows):     {:7.3} ms/frame ({:.1} FPS)",
         ms_manifest_audio,
@@ -904,7 +1031,8 @@ fn perf_bench_large_course_full_suite() {
         })
         .collect();
     app.dialogs.course_plan_state.open = true;
-    let ms_course_plan = measure_frames(&ctx, &mut app, 2, 15);
+    let ms_course_plan = measure_frames(ctx, app, 2, 15);
+    samples.ms_course_plan = ms_course_plan;
     println!(
         "[GUI]  CoursePlan Dialog (2000 vocab loaded): {:7.3} ms/frame ({:.1} FPS)",
         ms_course_plan,
@@ -913,8 +1041,8 @@ fn perf_bench_large_course_full_suite() {
     app.dialogs.course_plan_state.open = false;
 
     // 3f. Valid 12-section large course: validate_and_lint_bundle + incremental 1-lesson do_save()
-    let valid_course_dir = tmp.path().join("valid-large-course");
-    let valid_data_root = tmp.path().join("valid-appdata");
+    let valid_course_dir = tmp_path.join("valid-large-course");
+    let valid_data_root = tmp_path.join("valid-appdata");
     let valid_bundle = build_valid_large_course_bundle();
     write_files_to_dir(&valid_bundle, &valid_course_dir).expect("write valid large course");
 
@@ -953,5 +1081,65 @@ fn perf_bench_large_course_full_suite() {
         "[GUI]  Valid incremental 1-lesson do_save() (ok={valid_save_ok}): {:7.2} ms",
         t0.elapsed().as_secs_f64() * 1000.0
     );
-    assert!(valid_save_ok, "valid large course incremental save must succeed");
+    assert!(
+        valid_save_ok,
+        "valid large course incremental save must succeed"
+    );
+}
+
+fn perf_gate_frame_budget(samples: &PerfSamples) {
+    // Frame budget gate: release build headless CPU cost must stay far below 16.7 ms.
+    let frame_budget_ms = 16.7_f64;
+    let gate_samples = [
+        ("Authoring Form", samples.ms_author_form),
+        ("Authoring Blueprint", samples.ms_blueprint),
+        ("Overview", samples.ms_overview),
+        ("Resources Vocab 1500", samples.ms_res_vocab),
+        ("Teacher Inline", samples.ms_teacher_inline),
+        ("Teacher Vocab 1500", samples.ms_teacher_vocab),
+        ("Command Palette", samples.ms_palette),
+        ("Keystroke Typing", samples.ms_typing),
+        ("PointerMove Authoring", samples.ms_ptr_author),
+        ("PointerMove Resources", samples.ms_ptr_res),
+        ("Health Panel", samples.ms_health),
+        ("Manifest Audio 1500", samples.ms_manifest_audio),
+        ("CoursePlan 2000", samples.ms_course_plan),
+    ];
+    for (label, ms) in gate_samples {
+        assert!(
+            ms.is_finite() && ms < frame_budget_ms,
+            "perf gate exceeded: {label} = {ms:.3} ms/frame (budget {frame_budget_ms:.1} ms)"
+        );
+    }
+    println!(
+        "\n[GATE] All {} headless frame-budget samples < {:.1} ms/frame",
+        gate_samples.len(),
+        frame_budget_ms
+    );
+}
+
+#[test]
+#[ignore]
+fn perf_bench_large_course_full_suite() {
+    let mut suite = perf_setup_large_course();
+    let validator = perf_bench_core_microbenchmarks(&suite.course_dir);
+    let (mut app, ctx) = perf_bench_gui_frames(
+        suite.course_dir.clone(),
+        suite.data_root.clone(),
+        &mut suite.samples,
+    );
+    perf_bench_interactive_stress(
+        suite.tmp.path(),
+        &mut app,
+        &ctx,
+        &validator,
+        &mut suite.samples,
+    );
+    perf_gate_frame_budget(&suite.samples);
+}
+
+#[test]
+#[ignore = "headless perf gate; run in CI or via `cargo test --release -p turna-gui perf_gate -- --ignored --nocapture`"]
+fn perf_gate_headless_frame_budget() {
+    perf_bench_large_course_full_suite();
 }

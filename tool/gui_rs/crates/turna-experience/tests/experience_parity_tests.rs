@@ -178,7 +178,10 @@ fn policy_emergency_demote_drops_to_copilot_and_logs_audit() {
     assert!(msg.contains("Copilot"));
     assert_eq!(engine.config.mode, ExperienceMode::Copilot);
     assert!(engine.config.flags.dangerous_skill_lock);
-    assert!(!engine.consume_token(&tok), "tokens must be revoked on demote");
+    assert!(
+        !engine.consume_token(&tok),
+        "tokens must be revoked on demote"
+    );
     assert!(!engine.recent_audit(10).is_empty());
 }
 
@@ -362,7 +365,10 @@ fn patch_supports_unit_lesson_typed_json_immutable_ids_and_diff_helpers() {
         after: json!(42),
     };
     p_num.apply(&mut store.bundle).unwrap();
-    assert_eq!(store.bundle.vocab[0].extra.get("frequencyRank"), Some(&json!(42)));
+    assert_eq!(
+        store.bundle.vocab[0].extra.get("frequencyRank"),
+        Some(&json!(42))
+    );
     p_num.revert(&mut store.bundle).unwrap();
     assert!(!store.bundle.vocab[0].extra.contains_key("frequencyRank"));
 
@@ -446,7 +452,10 @@ fn focus_ring_resolves_priority_busy_over_ai_scope_over_pin_over_selection() {
     );
 
     bus.pinned_node = Some("s1".into());
-    assert_eq!(bus.resolve_focus_priority(), ResolvedFocus::Pin("s1".into()));
+    assert_eq!(
+        bus.resolve_focus_priority(),
+        ResolvedFocus::Pin("s1".into())
+    );
 
     bus.ai_scope_node = Some("u1".into());
     assert_eq!(
@@ -650,9 +659,13 @@ fn pos_skill_detects_missing_invalid_and_tag_conflict_plus_llm_patch_parser() {
     bundle.vocab.push(make("w1", "gelmek", "来", None, vec![]));
     bundle.vocab.push(make("w2", "ve", "和", None, vec![]));
     bundle.vocab.push(make("w3", "ben", "我", None, vec![]));
-    bundle.vocab.push(make("w4", "merhaba", "你好", None, vec![]));
+    bundle
+        .vocab
+        .push(make("w4", "merhaba", "你好", None, vec![]));
     bundle.vocab.push(make("w5", "iki", "二", None, vec![]));
-    bundle.vocab.push(make("w6", "bu", "这个", Some("particle"), vec![]));
+    bundle
+        .vocab
+        .push(make("w6", "bu", "这个", Some("particle"), vec![]));
     bundle
         .vocab
         .push(make("w7", "gitmek", "去", Some("noun"), vec!["verb"]));
@@ -720,9 +733,15 @@ fn resource_stubs_strip_tags_batch_polish_batch_template_and_convert_to_listenin
     });
 
     let stubs = select_resource_stubs(&store.bundle);
-    assert!(stubs.iter().any(|s| s.kind == "vocab" && s.id == store.bundle.vocab[0].id));
-    assert!(stubs.iter().any(|s| s.kind == "expression" && s.id == "e-stub"));
-    assert!(stubs.iter().any(|s| s.kind == "grammar" && s.id == "g-stub"));
+    assert!(stubs
+        .iter()
+        .any(|s| s.kind == "vocab" && s.id == store.bundle.vocab[0].id));
+    assert!(stubs
+        .iter()
+        .any(|s| s.kind == "expression" && s.id == "e-stub"));
+    assert!(stubs
+        .iter()
+        .any(|s| s.kind == "grammar" && s.id == "g-stub"));
 
     let vid = store.bundle.vocab[0].id.clone();
     let reply = json!({
@@ -770,8 +789,12 @@ fn resource_stubs_strip_tags_batch_polish_batch_template_and_convert_to_listenin
             {"id": vid, "field": "term", "value": "SHOULD-BE-DROPPED"}
         ]
     });
-    let polish_patches =
-        parse_batch_polish_patches(&store.bundle, "vocab", &polish_reply, std::slice::from_ref(&vid));
+    let polish_patches = parse_batch_polish_patches(
+        &store.bundle,
+        "vocab",
+        &polish_reply,
+        std::slice::from_ref(&vid),
+    );
     assert_eq!(polish_patches.len(), 1);
     polish_patches[0].apply(&mut store.bundle).unwrap();
     assert_eq!(
@@ -784,8 +807,12 @@ fn resource_stubs_strip_tags_batch_polish_batch_template_and_convert_to_listenin
     let u1 = store.bundle.sections[1].units[0].id.clone();
     let l0 = store.bundle.sections[1].units[0].lessons[0].id.clone();
     let l1 = store.bundle.sections[1].units[0].lessons[1].id.clone();
-    let orig_t0 = store.bundle.sections[1].units[0].lessons[0].template.clone();
-    let orig_t1 = store.bundle.sections[1].units[0].lessons[1].template.clone();
+    let orig_t0 = store.bundle.sections[1].units[0].lessons[0]
+        .template
+        .clone();
+    let orig_t1 = store.bundle.sections[1].units[0].lessons[1]
+        .template
+        .clone();
 
     let switched = batch_set_lesson_template(
         &mut store,
@@ -798,11 +825,15 @@ fn resource_stubs_strip_tags_batch_polish_batch_template_and_convert_to_listenin
     .unwrap();
     assert_eq!(switched, 2);
     assert_eq!(
-        store.bundle.sections[1].units[0].lessons[0].template.as_deref(),
+        store.bundle.sections[1].units[0].lessons[0]
+            .template
+            .as_deref(),
         Some("mastery")
     );
     assert_eq!(
-        store.bundle.sections[1].units[0].lessons[1].template.as_deref(),
+        store.bundle.sections[1].units[0].lessons[1]
+            .template
+            .as_deref(),
         Some("mastery")
     );
     assert!(store.undo(), "single undo must revert entire batch");
@@ -819,8 +850,8 @@ fn resource_stubs_strip_tags_batch_polish_batch_template_and_convert_to_listenin
     let s0 = store.bundle.sections[0].id.clone();
     let u0 = store.bundle.sections[0].units[0].id.clone();
     let l0_intro = store.bundle.sections[0].units[0].lessons[0].id.clone();
-    let before_id = store.bundle.sections[0].units[0].lessons[0].content["subLessons"][0]
-        ["stages"][0]["items"][1]["id"]
+    let before_id = store.bundle.sections[0].units[0].lessons[0].content["subLessons"][0]["stages"]
+        [0]["items"][1]["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -863,7 +894,8 @@ fn compare_sections_with_jaccard_only_samples_cefr_empty_and_structured_why() {
         clean_why
             .items
             .iter()
-            .any(|i| i.rule_id == "quality_coverage" && i.action_id.as_deref() == Some("lesson.fill_empty")),
+            .any(|i| i.rule_id == "quality_coverage"
+                && i.action_id.as_deref() == Some("lesson.fill_empty")),
         "expected quality_coverage item for empty lesson, got {:?}",
         clean_why.items
     );
@@ -874,10 +906,8 @@ fn compare_sections_with_jaccard_only_samples_cefr_empty_and_structured_why() {
         message: "unknown pos `particle` on word w-1".to_string(),
     });
     let warn_why = explain_validation_why_structured(&store);
-    assert!(warn_why
-        .items
-        .iter()
-        .any(|i| i.message.contains("[警告]") && i.action_id.as_deref() == Some("resource.align_pos_tags")));
+    assert!(warn_why.items.iter().any(|i| i.message.contains("[警告]")
+        && i.action_id.as_deref() == Some("resource.align_pos_tags")));
 
     assert!(build_save_brief(&store, 2).contains("SaveBrief"));
     assert!(build_save_brief(&store, 2).contains("课"));
@@ -941,32 +971,29 @@ fn suggestions_dispatch_real_skills_across_p1_p2_p3_and_surface_awareness() {
     assert!(sugs.iter().any(|s| s.id == "p1-workshop-unfinished"));
     assert!(sugs.iter().any(|s| s.id == "p2-workshop-ocr"));
     // P1 empty lesson -> FillEmptyLessonAi when AI configured
-    assert!(sugs
-        .iter()
-        .any(|s| s.priority == Priority::P1 && matches!(s.action, SuggestionAction::FillEmptyLessonAi { .. })));
+    assert!(sugs.iter().any(|s| s.priority == Priority::P1
+        && matches!(s.action, SuggestionAction::FillEmptyLessonAi { .. })));
     // P2 hygiene scans all 3 tables (including grammar `[待补]`) -> FillResourceStubs
     assert!(sugs
         .iter()
         .any(|s| s.id == "p2-hygiene" && s.action == SuggestionAction::FillResourceStubs));
     // P2 multi-resource on resources surface -> BatchPolishResources
-    assert!(sugs
-        .iter()
-        .any(|s| s.id == "p2-multi-resource" && s.action == SuggestionAction::BatchPolishResources));
+    assert!(
+        sugs.iter()
+            .any(|s| s.id == "p2-multi-resource"
+                && s.action == SuggestionAction::BatchPolishResources)
+    );
     // P2 listening -> FillListeningGaps
-    assert!(sugs
-        .iter()
-        .any(|s| s.id == "p2-listening" && matches!(s.action, SuggestionAction::FillListeningGaps { .. })));
+    assert!(sugs.iter().any(|s| s.id == "p2-listening"
+        && matches!(s.action, SuggestionAction::FillListeningGaps { .. })));
     // P3 reading_empty -> GenerateReadingPassage, spiral_gap -> SpiralVocabUnit
-    assert!(sugs
-        .iter()
-        .any(|s| s.priority == Priority::P3 && matches!(s.action, SuggestionAction::GenerateReadingPassage { .. })));
-    assert!(sugs
-        .iter()
-        .any(|s| s.priority == Priority::P3 && matches!(s.action, SuggestionAction::SpiralVocabUnit { .. })));
+    assert!(sugs.iter().any(|s| s.priority == Priority::P3
+        && matches!(s.action, SuggestionAction::GenerateReadingPassage { .. })));
+    assert!(sugs.iter().any(|s| s.priority == Priority::P3
+        && matches!(s.action, SuggestionAction::SpiralVocabUnit { .. })));
     // P3 contextual focus edit -> EditFocusedNode
-    assert!(sugs
-        .iter()
-        .any(|s| s.id == "p3-context-edit" && matches!(s.action, SuggestionAction::EditFocusedNode { .. })));
+    assert!(sugs.iter().any(|s| s.id == "p3-context-edit"
+        && matches!(s.action, SuggestionAction::EditFocusedNode { .. })));
 
     // Surface-awareness: switching to "editor" suppresses `p2-multi-resource`
     bus.update_focus_full(
@@ -988,7 +1015,8 @@ fn suggestions_dispatch_real_skills_across_p1_p2_p3_and_surface_awareness() {
     let no_ai_sugs = compute_proactive_suggestions_with_ctx(&store, &bus, &policy, &no_ai_ctx);
     assert!(no_ai_sugs
         .iter()
-        .any(|s| s.priority == Priority::P1 && matches!(s.action, SuggestionAction::ApplyPreset { .. })));
+        .any(|s| s.priority == Priority::P1
+            && matches!(s.action, SuggestionAction::ApplyPreset { .. })));
 
     let active = active_suggestion_id_set(&store, &policy, &ctx);
     assert!(active.contains("p1-workshop-unfinished"));
@@ -1065,7 +1093,10 @@ fn save_pipeline_and_goal_plan_with_prefer_ai_subset_merge_and_no_fake_listening
     assert!(!store.bundle.vocab[0].extra.contains_key("pos"));
 
     // 4. LLM goal expand parser & synthesizer
-    assert!(parse_goal_expand_reply(&json!({"actions":["lesson.fill_empty"],"confidence":0.2})).is_none());
+    assert!(
+        parse_goal_expand_reply(&json!({"actions":["lesson.fill_empty"],"confidence":0.2}))
+            .is_none()
+    );
     let expanded_actions = parse_goal_expand_reply(&json!({
         "actions": ["lesson.fill_empty", "listening.fill_gaps", "unknown.evil"],
         "confidence": 0.85
@@ -1075,7 +1106,8 @@ fn save_pipeline_and_goal_plan_with_prefer_ai_subset_merge_and_no_fake_listening
         expanded_actions,
         vec!["lesson.fill_empty", "listening.fill_gaps"]
     );
-    let expanded_plan = build_goal_plan_from_focus_actions("完善空课和听力", &store, &expanded_actions);
+    let expanded_plan =
+        build_goal_plan_from_focus_actions("完善空课和听力", &store, &expanded_actions);
     assert!(!expanded_plan.steps.is_empty());
 
     // 5. Post-save yellow hint covers empty lessons, placeholders, and needs-review tags
@@ -1092,7 +1124,9 @@ fn save_pipeline_and_goal_plan_with_prefer_ai_subset_merge_and_no_fake_listening
     let mut save_store = CourseStore::new();
     save_store.load(tmp_save.path()).unwrap();
     save_store.bundle.vocab[0].translation = "[待补]".to_string();
-    save_store.bundle.vocab[0].tags.push("needs-review".to_string());
+    save_store.bundle.vocab[0]
+        .tags
+        .push("needs-review".to_string());
     let save = run_save_pipeline(&mut save_store, &NativeCourseValidator, true, true);
     assert!(save.ok);
     assert!(save.save_brief.is_some());
@@ -1177,7 +1211,7 @@ fn all_canonical_slash_commands_and_llm_intent_parser_route_cleanly() {
     let ok = parse_llm_intent_reply(
         &json!({"action_id": "lesson.balance", "confidence": 0.88}),
         "帮我平衡一下这节课的题型",
-        &store
+        &store,
     )
     .unwrap();
     assert_eq!(ok.intent, RoutedIntent::BalanceLesson);
@@ -1286,8 +1320,14 @@ fn soft_autopilot_quote_stripping_preserves_interior_quotes_and_normalizes_clean
     assert_eq!(strip_wrapping_quotes("\"a\"b\""), None);
     assert_eq!(strip_wrapping_quotes("“a”“b”"), None);
     assert_eq!(strip_wrapping_quotes("「甲」「乙」"), None);
-    assert_eq!(strip_wrapping_quotes("\"merhaba\""), Some("merhaba".to_string()));
-    assert_eq!(strip_wrapping_quotes("「Merhaba」"), Some("Merhaba".to_string()));
+    assert_eq!(
+        strip_wrapping_quotes("\"merhaba\""),
+        Some("merhaba".to_string())
+    );
+    assert_eq!(
+        strip_wrapping_quotes("「Merhaba」"),
+        Some("Merhaba".to_string())
+    );
 
     let tmp = tempfile::tempdir().unwrap();
     let _ = init_new_course(tmp.path(), &NewCourseConfig::default()).unwrap();
@@ -1395,9 +1435,8 @@ fn batch5_goal_depends_on_budget_guard_aliases_suggestions_and_cancellation() {
     };
     let sugs = compute_proactive_suggestions_with_ctx(&store, &bus, &engine, &ctx);
     assert!(sugs.iter().any(|s| s.id == "p2-attachments"));
-    assert!(sugs
-        .iter()
-        .any(|s| s.id == "p3-lesson-balance" && matches!(s.action, SuggestionAction::BalanceLesson { .. })));
+    assert!(sugs.iter().any(|s| s.id == "p3-lesson-balance"
+        && matches!(s.action, SuggestionAction::BalanceLesson { .. })));
 
     // 4. Goal `depends_on` validation inside `apply_goal_subset`
     let step_dep = GoalStepOutcome {

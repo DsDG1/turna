@@ -288,9 +288,7 @@ impl RecoveryManager {
     }
 
     pub fn mark_autosave_finished(&mut self, revision: u64, ok: bool) {
-        let is_current_inflight = self
-            .in_flight_revision
-            .is_none_or(|rev| rev == revision);
+        let is_current_inflight = self.in_flight_revision.is_none_or(|rev| rev == revision);
         if is_current_inflight {
             self.autosave_in_flight = false;
             self.in_flight_revision = None;
@@ -418,7 +416,10 @@ mod tests {
             &stale_guard,
         );
         assert!(res.is_err(), "invalidated guard must abort snapshot write");
-        assert!(!slot.exists(), "stale autosave must not resurrect a cleared slot");
+        assert!(
+            !slot.exists(),
+            "stale autosave must not resurrect a cleared slot"
+        );
 
         let fresh_guard = mgr.snapshot_guard();
         RecoveryManager::write_recovery_snapshot_guarded(

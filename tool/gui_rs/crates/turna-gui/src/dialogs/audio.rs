@@ -5,7 +5,7 @@
 //! - Aborts generation if pre-generation save fails
 //! - Automatic disk-existence refresh after completion + inline local playback preview
 //!
-//! Mirrors `retired-python-gui/src/dialogs/generate_audio_dialog.py` & `audio_controller.py`.
+//! Mirrors the retired Python editor & `audio_controller.py`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -191,7 +191,8 @@ impl AudioDialogState {
                             self.logs
                                 .push(format!("⏹ 已取消任务（已完成 {ok}，失败 {fail}）"));
                         } else {
-                            self.logs.push(format!("✅ 批量合成结束：成功 {ok}，失败 {fail}"));
+                            self.logs
+                                .push(format!("✅ 批量合成结束：成功 {ok}，失败 {fail}"));
                         }
                         self.running = false;
                         done = true;
@@ -216,6 +217,435 @@ impl AudioDialogState {
     }
 }
 
+fn audio_config_grid(ui: &mut egui::Ui, state: &mut AudioDialogState) -> bool {
+    let mut commit_prefs_now = false;
+    let fw = crate::ui_kit::clamped_field_width(ui, 220.0, 160.0);
+    egui::Grid::new("tts_cfg_grid")
+        .num_columns(2)
+        .spacing([10.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("API Key (仅驻内存):");
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    TextEdit::singleline(&mut state.cfg.api_key)
+                        .password(true)
+                        .hint_text("留空则读取 MINIMAX_API_KEY")
+                        .desired_width(fw),
+                );
+                ui.label("Group ID:");
+                let gid_resp = ui.add(
+                    TextEdit::singleline(&mut state.cfg.group_id)
+                        .hint_text("可选 Header")
+                        .desired_width(115.0),
+                );
+                if gid_resp.changed() {
+                    state.prefs_dirty = true;
+                }
+                if gid_resp.lost_focus() && state.prefs_dirty {
+                    commit_prefs_now = true;
+                }
+            });
+            ui.end_row();
+
+            ui.label("模型:");
+            ui.horizontal_wrapped(|ui| {
+                ComboBox::from_id_salt("tts_model_combo")
+                    .selected_text(&state.cfg.model)
+                    .width(fw.min(170.0))
+                    .show_ui(ui, |ui| {
+                        for m in SUPPORTED_MODELS {
+                            if ui
+                                .selectable_value(&mut state.cfg.model, (*m).to_string(), *m)
+                                .changed()
+                            {
+                                commit_prefs_now = true;
+                            }
+                        }
+                    });
+                let model_resp =
+                    ui.add(TextEdit::singleline(&mut state.cfg.model).desired_width(fw.min(170.0)));
+                if model_resp.changed() {
+                    state.prefs_dirty = true;
+                }
+                if model_resp.lost_focus() && state.prefs_dirty {
+                    commit_prefs_now = true;
+                }
+            });
+            ui.end_row();
+
+            ui.label("音色 (voice_id):");
+            ui.horizontal_wrapped(|ui| {
+                let cur_label = TTS_VOICE_CHOICES
+                    .iter()
+                    .find(|(id, _)| *id == state.cfg.voice_id.as_str())
+                    .map(|(_, l)| *l)
+                    .unwrap_or(state.cfg.voice_id.as_str());
+                ComboBox::from_id_salt("tts_voice_combo")
+                    .selected_text(cur_label)
+                    .width(fw.min(190.0))
+                    .show_ui(ui, |ui| {
+                        for (id, label) in TTS_VOICE_CHOICES {
+                            if ui
+                                .selectable_value(
+                                    &mut state.cfg.voice_id,
+                                    (*id).to_string(),
+                                    *label,
+                                )
+                                .changed()
+                            {
+                                commit_prefs_now = true;
+                            }
+                        }
+                    });
+                let voice_resp = ui.add(
+                    TextEdit::singleline(&mut state.cfg.voice_id).desired_width(fw.min(170.0)),
+                );
+                if voice_resp.changed() {
+                    state.prefs_dirty = true;
+                }
+                if voice_resp.lost_focus() && state.prefs_dirty {
+                    commit_prefs_now = true;
+                }
+            });
+            ui.end_row();
+
+            ui.label("语种增强:");
+            ui.horizontal_wrapped(|ui| {
+                ComboBox::from_id_salt("tts_lang_boost_combo")
+                    .selected_text(if state.cfg.language_boost.is_empty() {
+                        "（按课程语言自动推断）"
+                    } else {
+                        state.cfg.language_boost.as_str()
+                    })
+                    .width(fw.min(190.0))
+                    .show_ui(ui, |ui| {
+                        for lb in TTS_LANGUAGE_BOOSTS {
+                            let label = if lb.is_empty() {
+                                "（按课程语言自动推断）"
+                            } else {
+                                *lb
+                            };
+                            if ui
+                                .selectable_value(
+                                    &mut state.cfg.language_boost,
+                                    (*lb).to_string(),
+                                    label,
+                                )
+                                .changed()
+                            {
+                                commit_prefs_now = true;
+                            }
+                        }
+                    });
+                let lb_resp = ui.add(
+                    TextEdit::singleline(&mut state.cfg.language_boost)
+                        .hint_text("自定义如 Turkish / auto")
+                        .desired_width(fw.min(170.0)),
+                );
+                if lb_resp.changed() {
+                    state.prefs_dirty = true;
+                }
+                if lb_resp.lost_focus() && state.prefs_dirty {
+                    commit_prefs_now = true;
+                }
+            });
+            ui.end_row();
+
+            ui.label("情绪 / 语速 / 规范化:");
+            ui.horizontal_wrapped(|ui| {
+                let em_label = TTS_EMOTIONS
+                    .iter()
+                    .find(|(k, _)| *k == state.cfg.emotion.as_str())
+                    .map(|(_, l)| *l)
+                    .unwrap_or(state.cfg.emotion.as_str());
+                ComboBox::from_id_salt("tts_emotion_combo")
+                    .selected_text(em_label)
+                    .width(130.0)
+                    .show_ui(ui, |ui| {
+                        for (k, l) in TTS_EMOTIONS {
+                            if ui
+                                .selectable_value(&mut state.cfg.emotion, (*k).to_string(), *l)
+                                .changed()
+                            {
+                                commit_prefs_now = true;
+                            }
+                        }
+                    });
+                let speed_resp = ui.add(
+                    egui::DragValue::new(&mut state.cfg.speed)
+                        .speed(0.05)
+                        .range(0.5..=2.0)
+                        .prefix("语速 "),
+                );
+                if speed_resp.changed() {
+                    state.prefs_dirty = true;
+                }
+                if (speed_resp.drag_stopped() || speed_resp.lost_focus()) && state.prefs_dirty {
+                    commit_prefs_now = true;
+                }
+                let norm_label = TTS_NORMALIZATION_MODES
+                    .iter()
+                    .find(|(k, _)| *k == state.cfg.text_normalization_mode.as_str())
+                    .map(|(_, l)| *l)
+                    .unwrap_or(state.cfg.text_normalization_mode.as_str());
+                ComboBox::from_id_salt("tts_norm_combo")
+                    .selected_text(norm_label)
+                    .width(165.0)
+                    .show_ui(ui, |ui| {
+                        for (k, l) in TTS_NORMALIZATION_MODES {
+                            if ui
+                                .selectable_value(
+                                    &mut state.cfg.text_normalization_mode,
+                                    (*k).to_string(),
+                                    *l,
+                                )
+                                .changed()
+                            {
+                                state.cfg.quality_normalization = !k.is_empty();
+                                commit_prefs_now = true;
+                            }
+                        }
+                    });
+            });
+            ui.end_row();
+        });
+
+    commit_prefs_now
+}
+
+fn audio_actions_bar(
+    ui: &mut egui::Ui,
+    state: &mut AudioDialogState,
+    store: &mut CourseStore,
+    settings: &mut AppSettings,
+    rt: &Runtime,
+    lang: &str,
+    ctx: &egui::Context,
+) {
+    ui.horizontal(|ui| {
+        if ui
+            .checkbox(&mut state.only_missing, "仅生成磁盘缺失的音频")
+            .changed()
+        {
+            state.save_prefs(settings);
+            state.prefs_dirty = false;
+        }
+        ui.checkbox(&mut state.save_before_generate, "生成前先保存课程");
+        if ui
+            .add_enabled(!state.scanning, egui::Button::new("🔄 重新扫描"))
+            .clicked()
+        {
+            state.scan_async(store, settings, Some(ctx.clone()));
+        }
+        let pending_count = state
+            .tasks
+            .iter()
+            .filter(|t| !state.only_missing || !t.exists_on_disk)
+            .count();
+        if ui
+            .add_enabled(
+                !state.running && !state.scanning && pending_count > 0,
+                egui::Button::new(format!("🚀 开始合成 ({pending_count} 条)")),
+            )
+            .clicked()
+        {
+            let mut can_start = true;
+            if state.save_before_generate && store.is_dirty() {
+                let res = store.save_with_validator(&NativeCourseValidator);
+                if res.ok {
+                    state
+                        .logs
+                        .push(format!("💾 生成前保存成功：{}", res.message));
+                } else {
+                    state
+                        .logs
+                        .push(format!("✕ 生成前保存失败，已中止合成：{}", res.message));
+                    can_start = false;
+                }
+            }
+            if can_start {
+                state.save_prefs(settings);
+                state.prefs_dirty = false;
+                let pending: Vec<ListeningAudioTask> = state
+                    .tasks
+                    .iter()
+                    .filter(|t| !state.only_missing || !t.exists_on_disk)
+                    .cloned()
+                    .collect();
+                state.running = true;
+                state.cancel_flag = Arc::new(AtomicBool::new(false));
+                let cancel = state.cancel_flag.clone();
+                let cfg = Arc::new(state.cfg.clone());
+                let lang_arc = Arc::new(lang.to_string());
+                let (tx, rx) = mpsc::channel();
+                state.rx = Some(rx);
+                let ctx_c = ctx.clone();
+                rt.spawn(async move {
+                    let total = pending.len();
+                    let sem = Arc::new(Semaphore::new(TTS_MAX_CONCURRENCY));
+                    let ok_cnt = Arc::new(AtomicUsize::new(0));
+                    let fail_cnt = Arc::new(AtomicUsize::new(0));
+                    let done_cnt = Arc::new(AtomicUsize::new(0));
+                    let mut handles = Vec::with_capacity(total);
+                    for task in pending {
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let Ok(permit) = sem.clone().acquire_owned().await else {
+                            break;
+                        };
+                        if cancel.load(Ordering::Relaxed) {
+                            drop(permit);
+                            break;
+                        }
+                        let cancel_t = cancel.clone();
+                        let cfg_t = cfg.clone();
+                        let lang_t = lang_arc.clone();
+                        let tx_t = tx.clone();
+                        let ok_t = ok_cnt.clone();
+                        let fail_t = fail_cnt.clone();
+                        let done_t = done_cnt.clone();
+                        let ctx_t = ctx_c.clone();
+                        handles.push(tokio::spawn(async move {
+                            let _permit = permit;
+                            if cancel_t.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            match synthesize_minimax_mp3(
+                                &cfg_t,
+                                lang_t.as_str(),
+                                &task.text,
+                                &task.output_path,
+                            )
+                            .await
+                            {
+                                Ok(bytes) => {
+                                    ok_t.fetch_add(1, Ordering::Relaxed);
+                                    let cur = done_t.fetch_add(1, Ordering::Relaxed) + 1;
+                                    let _ = tx_t.send(AudioEvent::Progress(
+                                        cur,
+                                        total,
+                                        format!("✓ {} ({} KB)", task.asset_ref, bytes / 1024),
+                                    ));
+                                }
+                                Err(e) => {
+                                    fail_t.fetch_add(1, Ordering::Relaxed);
+                                    let cur = done_t.fetch_add(1, Ordering::Relaxed) + 1;
+                                    let _ = tx_t.send(AudioEvent::Progress(
+                                        cur,
+                                        total,
+                                        format!("✕ {} — {e}", task.asset_ref),
+                                    ));
+                                }
+                            }
+                            ctx_t.request_repaint();
+                        }));
+                    }
+                    for h in handles {
+                        let _ = h.await;
+                    }
+                    let ok = ok_cnt.load(Ordering::Relaxed);
+                    let fail = fail_cnt.load(Ordering::Relaxed);
+                    let cancelled = cancel.load(Ordering::Relaxed);
+                    let _ = tx.send(AudioEvent::Finished(ok, fail, cancelled));
+                    ctx_c.request_repaint();
+                });
+            }
+        }
+        if state.running && ui.button("⏹ 取消生成").clicked() {
+            state.cancel_flag.store(true, Ordering::Relaxed);
+        }
+    });
+}
+
+fn audio_tasks_section(
+    ui: &mut egui::Ui,
+    state: &AudioDialogState,
+    course_dir: Option<&std::path::Path>,
+    lang: &str,
+) {
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!(
+                "扫描到 {} 条去重含文本听力素材：",
+                state.tasks.len()
+            ))
+            .strong()
+            .color(BRAND_TEAL),
+        );
+        if state.scanning {
+            ui.spinner();
+            ui.weak("后台扫描中...");
+        }
+    });
+    let total_tasks = state.tasks.len();
+    ScrollArea::vertical()
+        .id_salt("tts_tasks_scroll")
+        .max_height(190.0)
+        .show_rows(ui, 26.0, total_tasks, |ui, row_range| {
+            let start = row_range.start.min(total_tasks);
+            let end = row_range.end.min(total_tasks);
+            for (idx, t) in state
+                .tasks
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(end.saturating_sub(start))
+            {
+                ui.push_id(idx, |ui| {
+                    ui.horizontal(|ui| {
+                        if t.exists_on_disk {
+                            ui.colored_label(SUCCESS_GREEN, "✓ 已有");
+                        } else {
+                            ui.colored_label(WARN_AMBER, "⚠ 缺失");
+                        }
+                        ui.monospace(&t.asset_ref);
+                        if t.exists_on_disk {
+                            show_audio_preview_bar_for_lang(ui, course_dir, lang, &t.asset_ref);
+                        }
+                        ui.add(
+                            egui::Label::new(RichText::new(preview_slice(&t.text, 36)).weak())
+                                .truncate(),
+                        );
+                    });
+                });
+            }
+        });
+}
+
+fn audio_logs_section(ui: &mut egui::Ui, state: &AudioDialogState) {
+    if !state.logs.is_empty() {
+        ui.separator();
+        let total_logs = state.logs.len();
+        ScrollArea::vertical()
+            .id_salt("tts_logs_scroll")
+            .max_height(110.0)
+            .show_rows(ui, 20.0, total_logs, |ui, row_range| {
+                let start = row_range.start.min(total_logs);
+                let end = row_range.end.min(total_logs);
+                for (idx, l) in state
+                    .logs
+                    .iter()
+                    .enumerate()
+                    .skip(start)
+                    .take(end.saturating_sub(start))
+                {
+                    ui.push_id(idx, |ui| {
+                        let color = if l.contains('✕') {
+                            DANGER_RED
+                        } else if l.contains('✓') || l.contains('✅') {
+                            SUCCESS_GREEN
+                        } else {
+                            ui.visuals().text_color()
+                        };
+                        ui.add(egui::Label::new(RichText::new(l).color(color)).truncate());
+                    });
+                }
+            });
+    }
+}
+
 pub fn show_audio_dialog(
     ctx: &egui::Context,
     state: &mut AudioDialogState,
@@ -237,7 +667,6 @@ pub fn show_audio_dialog(
 
     let course_dir = store.course_dir.clone();
     let lang = store.bundle.index.language.clone();
-    let mut commit_prefs_now = false;
     let mut open = state.open;
     crate::ui_kit::responsive_window("生成听力音频 (MiniMax t2a_v2)", ctx, [760.0, 580.0])
         .open(&mut open)
@@ -246,418 +675,19 @@ pub fn show_audio_dialog(
             ScrollArea::vertical()
                 .id_salt("audio_dialog_outer_scroll")
                 .show(ui, |ui| {
-            let fw = crate::ui_kit::clamped_field_width(ui, 220.0, 160.0);
-            egui::Grid::new("tts_cfg_grid")
-                .num_columns(2)
-                .spacing([10.0, 6.0])
-                .show(ui, |ui| {
-                    ui.label("API Key (仅驻内存):");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(
-                            TextEdit::singleline(&mut state.cfg.api_key)
-                                .password(true)
-                                .hint_text("留空则读取 MINIMAX_API_KEY")
-                                .desired_width(fw),
-                        );
-                        ui.label("Group ID:");
-                        let gid_resp = ui.add(
-                            TextEdit::singleline(&mut state.cfg.group_id)
-                                .hint_text("可选 Header")
-                                .desired_width(115.0),
-                        );
-                        if gid_resp.changed() {
-                            state.prefs_dirty = true;
-                        }
-                        if gid_resp.lost_focus() && state.prefs_dirty {
-                            commit_prefs_now = true;
-                        }
-                    });
-                    ui.end_row();
+                    let commit_prefs_now = audio_config_grid(ui, state);
 
-                    ui.label("模型:");
-                    ui.horizontal_wrapped(|ui| {
-                        ComboBox::from_id_salt("tts_model_combo")
-                            .selected_text(&state.cfg.model)
-                            .width(fw.min(170.0))
-                            .show_ui(ui, |ui| {
-                                for m in SUPPORTED_MODELS {
-                                    if ui
-                                        .selectable_value(&mut state.cfg.model, (*m).to_string(), *m)
-                                        .changed()
-                                    {
-                                        commit_prefs_now = true;
-                                    }
-                                }
-                            });
-                        let model_resp = ui.add(
-                            TextEdit::singleline(&mut state.cfg.model).desired_width(fw.min(170.0)),
-                        );
-                        if model_resp.changed() {
-                            state.prefs_dirty = true;
-                        }
-                        if model_resp.lost_focus() && state.prefs_dirty {
-                            commit_prefs_now = true;
-                        }
-                    });
-                    ui.end_row();
-
-                    ui.label("音色 (voice_id):");
-                    ui.horizontal_wrapped(|ui| {
-                        let cur_label = TTS_VOICE_CHOICES
-                            .iter()
-                            .find(|(id, _)| *id == state.cfg.voice_id.as_str())
-                            .map(|(_, l)| *l)
-                            .unwrap_or(state.cfg.voice_id.as_str());
-                        ComboBox::from_id_salt("tts_voice_combo")
-                            .selected_text(cur_label)
-                            .width(fw.min(190.0))
-                            .show_ui(ui, |ui| {
-                                for (id, label) in TTS_VOICE_CHOICES {
-                                    if ui
-                                        .selectable_value(
-                                            &mut state.cfg.voice_id,
-                                            (*id).to_string(),
-                                            *label,
-                                        )
-                                        .changed()
-                                    {
-                                        commit_prefs_now = true;
-                                    }
-                                }
-                            });
-                        let voice_resp = ui.add(
-                            TextEdit::singleline(&mut state.cfg.voice_id)
-                                .desired_width(fw.min(170.0)),
-                        );
-                        if voice_resp.changed() {
-                            state.prefs_dirty = true;
-                        }
-                        if voice_resp.lost_focus() && state.prefs_dirty {
-                            commit_prefs_now = true;
-                        }
-                    });
-                    ui.end_row();
-
-                    ui.label("语种增强:");
-                    ui.horizontal_wrapped(|ui| {
-                        ComboBox::from_id_salt("tts_lang_boost_combo")
-                            .selected_text(if state.cfg.language_boost.is_empty() {
-                                "（按课程语言自动推断）"
-                            } else {
-                                state.cfg.language_boost.as_str()
-                            })
-                            .width(fw.min(190.0))
-                            .show_ui(ui, |ui| {
-                                for lb in TTS_LANGUAGE_BOOSTS {
-                                    let label = if lb.is_empty() {
-                                        "（按课程语言自动推断）"
-                                    } else {
-                                        *lb
-                                    };
-                                    if ui
-                                        .selectable_value(
-                                            &mut state.cfg.language_boost,
-                                            (*lb).to_string(),
-                                            label,
-                                        )
-                                        .changed()
-                                    {
-                                        commit_prefs_now = true;
-                                    }
-                                }
-                            });
-                        let lb_resp = ui.add(
-                            TextEdit::singleline(&mut state.cfg.language_boost)
-                                .hint_text("自定义如 Turkish / auto")
-                                .desired_width(fw.min(170.0)),
-                        );
-                        if lb_resp.changed() {
-                            state.prefs_dirty = true;
-                        }
-                        if lb_resp.lost_focus() && state.prefs_dirty {
-                            commit_prefs_now = true;
-                        }
-                    });
-                    ui.end_row();
-
-                    ui.label("情绪 / 语速 / 规范化:");
-                    ui.horizontal_wrapped(|ui| {
-                        let em_label = TTS_EMOTIONS
-                            .iter()
-                            .find(|(k, _)| *k == state.cfg.emotion.as_str())
-                            .map(|(_, l)| *l)
-                            .unwrap_or(state.cfg.emotion.as_str());
-                        ComboBox::from_id_salt("tts_emotion_combo")
-                            .selected_text(em_label)
-                            .width(130.0)
-                            .show_ui(ui, |ui| {
-                                for (k, l) in TTS_EMOTIONS {
-                                    if ui
-                                        .selectable_value(
-                                            &mut state.cfg.emotion,
-                                            (*k).to_string(),
-                                            *l,
-                                        )
-                                        .changed()
-                                    {
-                                        commit_prefs_now = true;
-                                    }
-                                }
-                            });
-                        let speed_resp = ui.add(
-                            egui::DragValue::new(&mut state.cfg.speed)
-                                .speed(0.05)
-                                .range(0.5..=2.0)
-                                .prefix("语速 "),
-                        );
-                        if speed_resp.changed() {
-                            state.prefs_dirty = true;
-                        }
-                        if (speed_resp.drag_stopped() || speed_resp.lost_focus())
-                            && state.prefs_dirty
-                        {
-                            commit_prefs_now = true;
-                        }
-                        let norm_label = TTS_NORMALIZATION_MODES
-                            .iter()
-                            .find(|(k, _)| *k == state.cfg.text_normalization_mode.as_str())
-                            .map(|(_, l)| *l)
-                            .unwrap_or(state.cfg.text_normalization_mode.as_str());
-                        ComboBox::from_id_salt("tts_norm_combo")
-                            .selected_text(norm_label)
-                            .width(165.0)
-                            .show_ui(ui, |ui| {
-                                for (k, l) in TTS_NORMALIZATION_MODES {
-                                    if ui
-                                        .selectable_value(
-                                            &mut state.cfg.text_normalization_mode,
-                                            (*k).to_string(),
-                                            *l,
-                                        )
-                                        .changed()
-                                    {
-                                        state.cfg.quality_normalization = !k.is_empty();
-                                        commit_prefs_now = true;
-                                    }
-                                }
-                            });
-                    });
-                    ui.end_row();
-                });
-
-            if commit_prefs_now {
-                state.save_prefs(settings);
-                state.prefs_dirty = false;
-            }
-
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.checkbox(&mut state.only_missing, "仅生成磁盘缺失的音频").changed() {
-                    state.save_prefs(settings);
-                    state.prefs_dirty = false;
-                }
-                ui.checkbox(&mut state.save_before_generate, "生成前先保存课程");
-                if ui
-                    .add_enabled(!state.scanning, egui::Button::new("🔄 重新扫描"))
-                    .clicked()
-                {
-                    state.scan_async(store, settings, Some(ctx.clone()));
-                }
-                let pending_count = state
-                    .tasks
-                    .iter()
-                    .filter(|t| !state.only_missing || !t.exists_on_disk)
-                    .count();
-                if ui
-                    .add_enabled(
-                        !state.running && !state.scanning && pending_count > 0,
-                        egui::Button::new(format!("🚀 开始合成 ({pending_count} 条)")),
-                    )
-                    .clicked()
-                {
-                    let mut can_start = true;
-                    if state.save_before_generate && store.is_dirty() {
-                        let res = store.save_with_validator(&NativeCourseValidator);
-                        if res.ok {
-                            state.logs.push(format!("💾 生成前保存成功：{}", res.message));
-                        } else {
-                            state.logs.push(format!(
-                                "✕ 生成前保存失败，已中止合成：{}",
-                                res.message
-                            ));
-                            can_start = false;
-                        }
-                    }
-                    if can_start {
+                    if commit_prefs_now {
                         state.save_prefs(settings);
                         state.prefs_dirty = false;
-                        let pending: Vec<ListeningAudioTask> = state
-                            .tasks
-                            .iter()
-                            .filter(|t| !state.only_missing || !t.exists_on_disk)
-                            .cloned()
-                            .collect();
-                        state.running = true;
-                        state.cancel_flag = Arc::new(AtomicBool::new(false));
-                        let cancel = state.cancel_flag.clone();
-                        let cfg = Arc::new(state.cfg.clone());
-                        let lang_arc = Arc::new(lang.clone());
-                        let (tx, rx) = mpsc::channel();
-                        state.rx = Some(rx);
-                        let ctx_c = ctx.clone();
-                        rt.spawn(async move {
-                            let total = pending.len();
-                            let sem = Arc::new(Semaphore::new(TTS_MAX_CONCURRENCY));
-                            let ok_cnt = Arc::new(AtomicUsize::new(0));
-                            let fail_cnt = Arc::new(AtomicUsize::new(0));
-                            let done_cnt = Arc::new(AtomicUsize::new(0));
-                            let mut handles = Vec::with_capacity(total);
-                            for task in pending {
-                                if cancel.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                let Ok(permit) = sem.clone().acquire_owned().await else {
-                                    break;
-                                };
-                                if cancel.load(Ordering::Relaxed) {
-                                    drop(permit);
-                                    break;
-                                }
-                                let cancel_t = cancel.clone();
-                                let cfg_t = cfg.clone();
-                                let lang_t = lang_arc.clone();
-                                let tx_t = tx.clone();
-                                let ok_t = ok_cnt.clone();
-                                let fail_t = fail_cnt.clone();
-                                let done_t = done_cnt.clone();
-                                let ctx_t = ctx_c.clone();
-                                handles.push(tokio::spawn(async move {
-                                    let _permit = permit;
-                                    if cancel_t.load(Ordering::Relaxed) {
-                                        return;
-                                    }
-                                    match synthesize_minimax_mp3(
-                                        &cfg_t,
-                                        lang_t.as_str(),
-                                        &task.text,
-                                        &task.output_path,
-                                    )
-                                    .await
-                                    {
-                                        Ok(bytes) => {
-                                            ok_t.fetch_add(1, Ordering::Relaxed);
-                                            let cur = done_t.fetch_add(1, Ordering::Relaxed) + 1;
-                                            let _ = tx_t.send(AudioEvent::Progress(
-                                                cur,
-                                                total,
-                                                format!(
-                                                    "✓ {} ({} KB)",
-                                                    task.asset_ref,
-                                                    bytes / 1024
-                                                ),
-                                            ));
-                                        }
-                                        Err(e) => {
-                                            fail_t.fetch_add(1, Ordering::Relaxed);
-                                            let cur = done_t.fetch_add(1, Ordering::Relaxed) + 1;
-                                            let _ = tx_t.send(AudioEvent::Progress(
-                                                cur,
-                                                total,
-                                                format!("✕ {} — {e}", task.asset_ref),
-                                            ));
-                                        }
-                                    }
-                                    ctx_t.request_repaint();
-                                }));
-                            }
-                            for h in handles {
-                                let _ = h.await;
-                            }
-                            let ok = ok_cnt.load(Ordering::Relaxed);
-                            let fail = fail_cnt.load(Ordering::Relaxed);
-                            let cancelled = cancel.load(Ordering::Relaxed);
-                            let _ = tx.send(AudioEvent::Finished(ok, fail, cancelled));
-                            ctx_c.request_repaint();
-                        });
                     }
-                }
-                if state.running && ui.button("⏹ 取消生成").clicked() {
-                    state.cancel_flag.store(true, Ordering::Relaxed);
-                }
-            });
 
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("扫描到 {} 条去重含文本听力素材：", state.tasks.len()))
-                        .strong()
-                        .color(BRAND_TEAL),
-                );
-                if state.scanning {
-                    ui.spinner();
-                    ui.weak("后台扫描中...");
-                }
-            });
-            let total_tasks = state.tasks.len();
-            ScrollArea::vertical()
-                .id_salt("tts_tasks_scroll")
-                .max_height(190.0)
-                .show_rows(ui, 26.0, total_tasks, |ui, row_range| {
-                    let start = row_range.start.min(total_tasks);
-                    let end = row_range.end.min(total_tasks);
-                    for idx in start..end {
-                        let t = &state.tasks[idx];
-                        ui.push_id(idx, |ui| {
-                            ui.horizontal(|ui| {
-                                if t.exists_on_disk {
-                                    ui.colored_label(SUCCESS_GREEN, "✓ 已有");
-                                } else {
-                                    ui.colored_label(WARN_AMBER, "⚠ 缺失");
-                                }
-                                ui.monospace(&t.asset_ref);
-                                if t.exists_on_disk {
-                                    show_audio_preview_bar_for_lang(
-                                        ui,
-                                        course_dir.as_deref(),
-                                        &lang,
-                                        &t.asset_ref,
-                                    );
-                                }
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(preview_slice(&t.text, 36)).weak(),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                        });
-                    }
-                });
+                    ui.separator();
+                    audio_actions_bar(ui, state, store, settings, rt, &lang, ctx);
 
-            if !state.logs.is_empty() {
-                ui.separator();
-                let total_logs = state.logs.len();
-                ScrollArea::vertical()
-                    .id_salt("tts_logs_scroll")
-                    .max_height(110.0)
-                    .show_rows(ui, 20.0, total_logs, |ui, row_range| {
-                        let start = row_range.start.min(total_logs);
-                        let end = row_range.end.min(total_logs);
-                        for idx in start..end {
-                            let l = &state.logs[idx];
-                            ui.push_id(idx, |ui| {
-                                let color = if l.contains('✕') {
-                                    DANGER_RED
-                                } else if l.contains('✓') || l.contains('✅') {
-                                    SUCCESS_GREEN
-                                } else {
-                                    ui.visuals().text_color()
-                                };
-                                ui.add(egui::Label::new(RichText::new(l).color(color)).truncate());
-                            });
-                        }
-                    });
-            }
+                    audio_tasks_section(ui, state, course_dir.as_deref(), &lang);
+
+                    audio_logs_section(ui, state);
                 });
         });
 

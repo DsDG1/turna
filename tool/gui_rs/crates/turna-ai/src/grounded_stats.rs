@@ -1,6 +1,6 @@
 //! Grounded knowledge pool counters & draft coverage analytics.
 //!
-//! Mirrors `retired-python-gui/src/backend/grounded_stats.py`: computes both pool recall
+//! Mirrors the retired Python editor: computes both pool recall
 //! (`covered_count / pool_total`) and draft precision (`in_pool / draft_total`,
 //! `outside_pool`, and `new_tagged` outside pool without double-counting pool items).
 
@@ -308,11 +308,7 @@ pub fn compute_draft_coverage(section: &Section, pool: &Value) -> DraftCoverageR
                     1 => draft_expressions += 1,
                     _ => draft_grammar += 1,
                 }
-                let eid = entry
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
+                let eid = entry.get("id").and_then(Value::as_str).unwrap_or("").trim();
                 if !eid.is_empty() && pool_ids.contains(eid) {
                     in_pool += 1;
                 } else {
@@ -342,9 +338,8 @@ pub fn compute_draft_coverage(section: &Section, pool: &Value) -> DraftCoverageR
     for (id, term, folded_term) in &targets {
         let hit_id = !id.is_empty()
             && (exact_strings.contains(id.as_str()) || raw_text.contains(id.as_str()));
-        let hit_term = !hit_id
-            && !folded_term.is_empty()
-            && folded_sec.contains(folded_term.as_str());
+        let hit_term =
+            !hit_id && !folded_term.is_empty() && folded_sec.contains(folded_term.as_str());
         if hit_id || hit_term {
             covered += 1;
         } else {
@@ -390,10 +385,16 @@ pub fn format_coverage_line(report: &DraftCoverageReport) -> String {
         return String::new();
     }
     if report.pool_total == 0 {
-        return format!("草稿资源 {} 项（自由生成，无资源池约束）", report.draft_total);
+        return format!(
+            "草稿资源 {} 项（自由生成，无资源池约束）",
+            report.draft_total
+        );
     }
     let pct = (report.draft_precision * 100.0).round() as u32;
-    let mut line = format!("池内命中 {}/{}（{}%）", report.in_pool, report.draft_total, pct);
+    let mut line = format!(
+        "池内命中 {}/{}（{}%）",
+        report.in_pool, report.draft_total, pct
+    );
     if report.outside_pool > 0 {
         line.push_str(&format!(" · 池外 {}", report.outside_pool));
         if report.new_tagged > 0 {

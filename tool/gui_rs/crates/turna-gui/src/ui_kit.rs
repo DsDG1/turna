@@ -22,7 +22,8 @@ use crate::theme::{blend_color, palette, soft_tint};
 
 /// Compute a readable foreground color derived from `accent` on a soft local background.
 pub fn readable_tint_fg(accent: Color32, is_dark: bool) -> Color32 {
-    let luma = 0.299 * (accent.r() as f32) + 0.587 * (accent.g() as f32) + 0.114 * (accent.b() as f32);
+    let luma =
+        0.299 * (accent.r() as f32) + 0.587 * (accent.g() as f32) + 0.114 * (accent.b() as f32);
     if is_dark {
         if luma < 150.0 {
             blend_color(accent, Color32::WHITE, 0.36)
@@ -64,7 +65,7 @@ pub fn responsive_window<'a>(
     ctx: &Context,
     default_size: [f32; 2],
 ) -> egui::Window<'a> {
-    let screen = ctx.screen_rect().size();
+    let screen = ctx.content_rect().size();
     let max_w = (screen.x - 24.0).max(280.0);
     let max_h = (screen.y - 36.0).max(220.0);
     let def_w = default_size[0].min(max_w);
@@ -314,7 +315,11 @@ pub fn accent_subtle_button(
 
 pub fn icon_only_button(ui: &mut Ui, icon: Icon, size: f32, active: bool) -> Response {
     let p = palette(ui.ctx());
-    let tint = if active { p.accent_text } else { p.text_secondary };
+    let tint = if active {
+        p.accent_text
+    } else {
+        p.text_secondary
+    };
     let fill = if active {
         p.soft_chip_bg(p.accent)
     } else {
@@ -471,11 +476,7 @@ pub fn elevated_card<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) ->
 }
 
 /// Calm locally tinted section block without harsh stripes or heavy borders.
-pub fn accent_card<R>(
-    ui: &mut Ui,
-    accent: Color32,
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> R {
+pub fn accent_card<R>(ui: &mut Ui, accent: Color32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     let p = palette(ui.ctx());
     Frame::new()
         .fill(p.soft_surface(accent))
@@ -608,9 +609,12 @@ pub fn titled_card<R>(
                             if let Some(b) = badge {
                                 soft_badge(ui, b, accent);
                             }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                add_right(ui);
-                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    add_right(ui);
+                                },
+                            );
                         });
                     }
                 })
@@ -635,7 +639,12 @@ pub fn section_eyebrow(ui: &mut Ui, label: &str, accent: Color32) {
     ui.horizontal(|ui| {
         let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
         ui.painter().circle_filled(dot_rect.center(), 2.8, accent);
-        ui.label(RichText::new(label).size(12.0).strong().color(p.text_secondary));
+        ui.label(
+            RichText::new(label)
+                .size(12.0)
+                .strong()
+                .color(p.text_secondary),
+        );
     });
 }
 
@@ -771,18 +780,15 @@ pub fn step_indicator(
 
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.label(
-                                RichText::new(*title)
-                                    .size(12.0)
-                                    .strong()
-                                    .color(if is_active {
-                                        accent_fg
-                                    } else if is_done {
-                                        p.text
-                                    } else {
-                                        p.text_secondary
-                                    }),
-                            );
+                            ui.label(RichText::new(*title).size(12.0).strong().color(
+                                if is_active {
+                                    accent_fg
+                                } else if is_done {
+                                    p.text
+                                } else {
+                                    p.text_secondary
+                                },
+                            ));
                             if !sub.is_empty() {
                                 ui.label(RichText::new(*sub).size(10.0).color(p.text_muted));
                             }
@@ -1023,8 +1029,8 @@ impl ToastManager {
         }
         ctx.request_repaint_after(Duration::from_millis(250));
         let p = palette(ctx);
-        let max_toast_w = (ctx.screen_rect().width() - 36.0).clamp(200.0, 420.0);
-        Area::new(egui::Id::new("turna_toast_overlay"))
+        let max_toast_w = (ctx.content_rect().width() - 36.0).clamp(200.0, 420.0);
+        Area::new(egui::Id::unique("turna_toast_overlay"))
             .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -38.0))
             .order(Order::Foreground)
             .show(ctx, |ui| {
@@ -1044,8 +1050,12 @@ impl ToastManager {
                             .inner_margin(Margin::symmetric(12, 8))
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.add(icon.widget(15.0, readable_tint_fg(accent, p.is_dark())));
-                                    ui.label(RichText::new(&toast.message).size(12.5).color(p.text));
+                                    ui.add(
+                                        icon.widget(15.0, readable_tint_fg(accent, p.is_dark())),
+                                    );
+                                    ui.label(
+                                        RichText::new(&toast.message).size(12.5).color(p.text),
+                                    );
                                 });
                             });
                         ui.add_space(6.0);

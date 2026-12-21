@@ -1,6 +1,6 @@
 //! Lesson presets for functional and regular templates.
 //!
-//! Mirrors `retired-python-gui/src/backend/lesson_presets.py`.
+//! Mirrors the retired Python editor.
 
 use std::collections::BTreeMap;
 
@@ -374,18 +374,16 @@ pub fn build_preset_lesson_with_vocab(
                 "Hoşça kal, görüşürüz.".to_string(),
                 "Bir çay lütfen.".to_string(),
             ];
-            let (po1, pi1) =
-                crate::pedagogy::arrange_choice(&p_opts1, 0, &format!("{lid}-pm1"), 1)
-                    .unwrap_or((p_opts1, 0));
+            let (po1, pi1) = crate::pedagogy::arrange_choice(&p_opts1, 0, &format!("{lid}-pm1"), 1)
+                .unwrap_or((p_opts1, 0));
             let p_opts2 = vec![
                 "Bir kahve lütfen.".to_string(),
                 "Hoşça kal.".to_string(),
                 "İyiyim, sen nasılsın?".to_string(),
                 "Günaydın.".to_string(),
             ];
-            let (po2, pi2) =
-                crate::pedagogy::arrange_choice(&p_opts2, 0, &format!("{lid}-pm2"), 2)
-                    .unwrap_or((p_opts2, 0));
+            let (po2, pi2) = crate::pedagogy::arrange_choice(&p_opts2, 0, &format!("{lid}-pm2"), 2)
+                .unwrap_or((p_opts2, 0));
             let practice_items = vec![
                 json!({
                     "id": CourseBundle::next_short_id("mc"),
@@ -610,7 +608,8 @@ pub fn apply_preset_to_lesson_with_vocab(
     preset_id: &str,
     first_word: Option<(&str, &str, &str)>,
 ) -> bool {
-    let Some(sample) = build_preset_lesson_with_vocab(preset_id, Some(&lesson.name), first_word) else {
+    let Some(sample) = build_preset_lesson_with_vocab(preset_id, Some(&lesson.name), first_word)
+    else {
         return false;
     };
     lesson.template = sample.template;

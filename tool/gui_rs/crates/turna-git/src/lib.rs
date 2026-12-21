@@ -66,7 +66,10 @@ mod tests {
         let m1 = post_memo_and_sync(&repo, "alice", "第一条协作留言", None).unwrap();
         assert!(work.join("dirty_draft.txt").is_file());
         let st = repo.status_short().unwrap();
-        assert!(st.contains("dirty_draft.txt"), "unrelated file must remain uncommitted");
+        assert!(
+            st.contains("dirty_draft.txt"),
+            "unrelated file must remain uncommitted"
+        );
 
         // Verify exact Python `.collaboration_memo.json` field names (`text`, `time`, `user`, `parent_id: ""`, `ip`)
         let raw_memo: serde_json::Value =
@@ -182,8 +185,7 @@ mod tests {
                 https_token: Some("lan-secret-42".to_string()),
                 ..Default::default()
             };
-            let client =
-                GitRepo::clone_from_with_config(&url, &client_dir, exec_cfg).unwrap();
+            let client = GitRepo::clone_from_with_config(&url, &client_dir, exec_cfg).unwrap();
             let _ = client.run(&["config", "user.email", "lan@turna.local"]);
             let _ = client.run(&["config", "user.name", "LanTester"]);
 

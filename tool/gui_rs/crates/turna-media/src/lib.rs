@@ -10,9 +10,8 @@ pub use delivery::{
     is_valid_language_code, load_audio_manifest_doc, load_audio_manifest_entries,
     load_media_manifest_doc, load_media_manifest_entries, register_missing_media_entries,
     render_delivery_report_md, render_delivery_report_md_with_meta, repo_course_dir_name,
-    resolve_asset_on_disk,
-    resolve_language_profile, rewrite_turnapack_ids, save_audio_manifest_doc,
-    save_audio_manifest_entries, save_manifests, save_media_manifest_doc,
+    resolve_asset_on_disk, resolve_language_profile, rewrite_turnapack_ids,
+    save_audio_manifest_doc, save_audio_manifest_entries, save_manifests, save_media_manifest_doc,
     save_media_manifest_entries, sounds_lang_dir, upsert_manifest_language, AudioManifestDoc,
     AudioManifestEntry, ContentDiffSummary, CourseMediaRefs, FinalizeDeliveryOptions,
     LanguageProfile, MediaGateIssue, MediaGateReport, MediaManifestDoc, MediaManifestEntry,
@@ -91,7 +90,9 @@ mod tests {
         assert!(reasons.contains(&"unregistered"));
 
         // Create file at assets/sounds/turkish/listening/greet-01.mp3, but generated in manifest -> blocked
-        let mp3_path = tmp.path().join("assets/sounds/turkish/listening/greet-01.mp3");
+        let mp3_path = tmp
+            .path()
+            .join("assets/sounds/turkish/listening/greet-01.mp3");
         fs::create_dir_all(mp3_path.parent().unwrap()).unwrap();
         fs::write(&mp3_path, b"ID3dummy").unwrap();
         fs::write(
@@ -111,7 +112,11 @@ mod tests {
         )
         .unwrap();
         let rep3 = audit_delivery_media_gate(&bundle, tmp.path());
-        assert!(rep3.passed(), "expected gate pass, got {:?}", rep3.blocking_issues);
+        assert!(
+            rep3.passed(),
+            "expected gate pass, got {:?}",
+            rep3.blocking_issues
+        );
     }
 
     #[test]
@@ -137,9 +142,10 @@ mod tests {
         assert_eq!(mdoc.version, 1);
         assert!(mdoc.ota.as_deref().unwrap_or("").contains("json-only"));
         save_media_manifest_entries(tmp.path(), &mdoc.assets).unwrap();
-        let saved_m: Value =
-            serde_json::from_str(&fs::read_to_string(tmp.path().join("media_manifest.json")).unwrap())
-                .unwrap();
+        let saved_m: Value = serde_json::from_str(
+            &fs::read_to_string(tmp.path().join("media_manifest.json")).unwrap(),
+        )
+        .unwrap();
         assert!(saved_m.get("assets").and_then(Value::as_array).is_some());
         assert!(saved_m.get("entries").is_none());
         assert_eq!(saved_m["version"], 1);
@@ -149,9 +155,10 @@ mod tests {
         assert_eq!(adoc.provider.as_deref(), Some("MiniMax"));
         assert!(adoc.assets.iter().any(|a| a.speakers.len() >= 2));
         save_audio_manifest_entries(tmp.path(), &adoc.assets).unwrap();
-        let saved_a: Value =
-            serde_json::from_str(&fs::read_to_string(tmp.path().join("audio_manifest.json")).unwrap())
-                .unwrap();
+        let saved_a: Value = serde_json::from_str(
+            &fs::read_to_string(tmp.path().join("audio_manifest.json")).unwrap(),
+        )
+        .unwrap();
         assert!(saved_a["assets"][0]["speakers"].is_array());
         assert_eq!(saved_a["provider"], "MiniMax");
     }
@@ -237,7 +244,10 @@ mod tests {
         assert_eq!(v1_json["packVersion"], 1);
         assert_eq!(v1_json["language"]["code"], "es");
         assert_eq!(v1_json["license"]["name"], "CC-BY-SA-4.0");
-        assert!(!v1_json["license"]["attribution"].as_str().unwrap().is_empty());
+        assert!(!v1_json["license"]["attribution"]
+            .as_str()
+            .unwrap()
+            .is_empty());
         let first_sec_id = v1_json["files"]["index.json"]["sections"][0]["id"]
             .as_str()
             .unwrap();
@@ -296,12 +306,14 @@ mod tests {
         // Path resolution for media/... vs bare ID
         let tmp = tempfile::tempdir().unwrap();
         let course_dir = tmp.path().join("assets/courses/nt");
-        let p_media = output_path_for_audio(&course_dir, tmp.path(), "turkish", "media/audio/a.mp3");
+        let p_media =
+            output_path_for_audio(&course_dir, tmp.path(), "turkish", "media/audio/a.mp3");
         assert_eq!(p_media, course_dir.join("media/audio/a.mp3"));
         let p_bare = output_path_for_audio(&course_dir, tmp.path(), "turkish", "nt-u1-l1");
         assert_eq!(
             p_bare,
-            tmp.path().join("assets/sounds/turkish/listening/nt-u1-l1.mp3")
+            tmp.path()
+                .join("assets/sounds/turkish/listening/nt-u1-l1.mp3")
         );
 
         // Deduplication & protocol skip
@@ -375,7 +387,11 @@ mod tests {
         assert!(argv.contains(&"BatchMode=yes".to_string()));
         assert!(argv.contains(&"turna-box".to_string()));
         assert!(argv.contains(&"src.backend.course_preview.cli".to_string()));
-        assert!(argv.ends_with(&["publish".to_string(), "--preview-id".to_string(), "abc".to_string()]));
+        assert!(argv.ends_with(&[
+            "publish".to_string(),
+            "--preview-id".to_string(),
+            "abc".to_string()
+        ]));
 
         // Course preview bundle merges vocab words & marks empty section null
         let preview_bundle = build_course_preview_bundle(&bundle, tmp.path(), "", "").unwrap();

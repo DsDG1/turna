@@ -2,7 +2,7 @@
 //! and Command Palette, structured `/why` diagnostics (warnings + 6 quality dimensions),
 //! and detailed `/compare` section diff (Jaccard overlap %, only_a/only_b samples, CEFR, empty lessons).
 //!
-//! Mirrors `retired-python-gui/src/backend/experience/{intent_router.py, intent_llm.py, why.py, compare_sections.py}`.
+//! Mirrors the retired Python editor.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -20,7 +20,10 @@ pub const LLM_INTENT_MIN_CONFIDENCE: f32 = 0.55;
 /// AI editing/generation skills, Editor views, Media, and Git.
 pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/help", "查看全部斜杠命令分类导览"),
-    ("/why", "解释当前校验/Lint 错误、警告与 6 维质量问题的根因与修复步骤"),
+    (
+        "/why",
+        "解释当前校验/Lint 错误、警告与 6 维质量问题的根因与修复步骤",
+    ),
     ("/fix", "启动 AI 自动修正当前章节的校验错误"),
     ("/validate", "执行原生 Schema 校验与 Lint"),
     ("/validate.open_and_fix", "打开校验面板并启动 AI 自动修错"),
@@ -28,7 +31,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/section.edit <要求>", "对当前章节发起 AI 局部编辑"),
     ("/unit.edit <要求>", "对当前单元发起 AI 局部编辑"),
     ("/lesson.fill <要求>", "用 AI 填充当前空课时或扩充题项"),
-    ("/lesson.fill_empty", "用 AI 填充当前空课时（健康体检修复动作）"),
+    (
+        "/lesson.fill_empty",
+        "用 AI 填充当前空课时（健康体检修复动作）",
+    ),
     ("/fill", "用 AI 填充当前空课时（/lesson.fill_empty 别名）"),
     ("/item.rewrite <要求>", "用 AI 改写当前课时的目标题项"),
     ("/ai-edit [要求]", "打开单节点 AI 局部编辑器（/edit 别名）"),
@@ -39,81 +45,171 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/unit-batch-regen [要求]", "批量重生成当前章节多个单元"),
     ("/balance", "用 AI 调整当前课时的题型配比（lesson.balance）"),
     ("/lesson.balance", "调整当前课题型配比以消除题型单一"),
-    ("/batch-template <课型>", "批量切换多节课时模板（单次 Undo）"),
-    ("/lesson.batch_set_template <课型>", "批量切换多节课时模板（单次 Undo）"),
+    (
+        "/batch-template <课型>",
+        "批量切换多节课时模板（单次 Undo）",
+    ),
+    (
+        "/lesson.batch_set_template <课型>",
+        "批量切换多节课时模板（单次 Undo）",
+    ),
     ("/reading-gen", "用 AI 为阅读课生成分级短文与理解题"),
     ("/reading.passages_gen", "生成阅读短文与配套阅读理解题"),
     ("/spiral", "用 AI 为当前单元补充词汇螺旋复现题"),
     ("/unit.spiral_vocab", "为当前单元新词补充后续螺旋复现练习"),
     ("/listening", "用 AI 补齐当前章节的听力音频与字幕缺口"),
-    ("/listening.fill_gaps", "补齐听力阶段缺失的音频配置、文本与题项"),
-    ("/transcript-gap", "用 AI 仅补齐听力阶段缺失的 transcript 文本"),
-    ("/listening.transcript_gap", "补齐听力阶段缺失的听力原文 transcript"),
-    ("/to-listening", "确定性将当前题项转换为听音选图/选词题（零 LLM）"),
-    ("/item.to_listening", "将当前题项转换为 listenAndPick 听力题"),
+    (
+        "/listening.fill_gaps",
+        "补齐听力阶段缺失的音频配置、文本与题项",
+    ),
+    (
+        "/transcript-gap",
+        "用 AI 仅补齐听力阶段缺失的 transcript 文本",
+    ),
+    (
+        "/listening.transcript_gap",
+        "补齐听力阶段缺失的听力原文 transcript",
+    ),
+    (
+        "/to-listening",
+        "确定性将当前题项转换为听音选图/选词题（零 LLM）",
+    ),
+    (
+        "/item.to_listening",
+        "将当前题项转换为 listenAndPick 听力题",
+    ),
     ("/similar", "用 AI 基于当前题项生成一道平行巩固新题"),
     ("/item.similar", "生成当前题项的平行巩固新题"),
     ("/distractors", "用 AI 强化当前选择题干扰项质量与区分度"),
-    ("/item.distractor_boost", "强化当前选择题干扰项（防歧义/长度均衡）"),
+    (
+        "/item.distractor_boost",
+        "强化当前选择题干扰项（防歧义/长度均衡）",
+    ),
     ("/stubs", "批量 AI 补全全部 [待补] 与 needs-review 资源词条"),
-    ("/fill-stubs", "批量补全待补/待审资源词条并清除 needs-review 标签"),
-    ("/resource.fill_stubs_batch", "全课资源池批量补全待补词条并清理标签"),
-    ("/polish", "对选中资源词条运行 AI 批量润色（闭集字段白名单）"),
-    ("/resource.batch_polish", "批量润色选中词汇/表达的释义、读音与词性"),
+    (
+        "/fill-stubs",
+        "批量补全待补/待审资源词条并清除 needs-review 标签",
+    ),
+    (
+        "/resource.fill_stubs_batch",
+        "全课资源池批量补全待补词条并清理标签",
+    ),
+    (
+        "/polish",
+        "对选中资源词条运行 AI 批量润色（闭集字段白名单）",
+    ),
+    (
+        "/resource.batch_polish",
+        "批量润色选中词汇/表达的释义、读音与词性",
+    ),
     ("/dedupe", "扫描并打开重复词条查重合并视图"),
     ("/resource.dedupe_suggest", "查重并建议合并重复词条"),
-    ("/resource.resolve_term_conflicts", "运行同词异译冲突检查与仲裁建议"),
+    (
+        "/resource.resolve_term_conflicts",
+        "运行同词异译冲突检查与仲裁建议",
+    ),
     ("/autopilot", "执行 Soft Autopilot 卫生规范化（支持 Undo）"),
-    ("/autopilot.preview", "预览 Soft Autopilot 逐字段规范化 Diff"),
-    ("/soft", "预览 Soft Autopilot 逐字段规范化 Diff（/autopilot.preview 别名）"),
+    (
+        "/autopilot.preview",
+        "预览 Soft Autopilot 逐字段规范化 Diff",
+    ),
+    (
+        "/soft",
+        "预览 Soft Autopilot 逐字段规范化 Diff（/autopilot.preview 别名）",
+    ),
     ("/health", "运行全课健康体检"),
     ("/campaign", "打开质量专项战役（按 6 维评分治理最差章节）"),
     ("/quality", "查看课程质量专项战役与低分章节"),
     ("/quality.campaign_worst_n", "进入低质章节专项治理战役"),
     ("/goal <目标>", "分解长期目标并在课程沙箱中预演变更"),
     ("/goal-run", "打开 Goal 沙箱预演并合并（/goal 别名）"),
-    ("/goal-expand <目标>", "用 AI 将自然语言目标智能展开为可执行沙箱步骤"),
-    ("/compare [secA] [secB]", "对比两个章节的规模、CEFR 等级、Jaccard 词汇重叠与题型分布"),
-    ("/course.compare [secA] [secB]", "详细对比课程内两个章节结构与词汇差异"),
+    (
+        "/goal-expand <目标>",
+        "用 AI 将自然语言目标智能展开为可执行沙箱步骤",
+    ),
+    (
+        "/compare [secA] [secB]",
+        "对比两个章节的规模、CEFR 等级、Jaccard 词汇重叠与题型分布",
+    ),
+    (
+        "/course.compare [secA] [secB]",
+        "详细对比课程内两个章节结构与词汇差异",
+    ),
     ("/plan", "打开整门课程规划窗口"),
     ("/delivery", "打开定稿检查、版本号 Bump 与 App 交付窗口"),
     ("/publish", "生成发布前就绪简报（/publish.brief 别名）"),
-    ("/publish.brief", "生成发布前就绪简报（错误/空课/音频/冲突）"),
+    (
+        "/publish.brief",
+        "生成发布前就绪简报（错误/空课/音频/冲突）",
+    ),
     ("/save.brief", "生成当前课程保存与状态简报"),
     ("/resources", "切换至语言资源库"),
     ("/vocab", "切换至资源库 → 词汇表"),
     ("/expressions", "切换至资源库 → 表达短语表"),
     ("/grammar", "切换至资源库 → 语法点表"),
     ("/workshop", "切换至 AI 课程工坊"),
-    ("/attachments", "切换至 AI 课程工坊查看教材附件（/workshop 别名）"),
+    (
+        "/attachments",
+        "切换至 AI 课程工坊查看教材附件（/workshop 别名）",
+    ),
     ("/import-draft", "导入 AI 课程工坊未入库章节草稿"),
-    ("/grounded-fill [要求]", "基于教材提取知识池执行有依据章节生成/填充"),
+    (
+        "/grounded-fill [要求]",
+        "基于教材提取知识池执行有依据章节生成/填充",
+    ),
     ("/teacher", "切换至教师试做与内联出题模式"),
     ("/git", "切换至 Git 协作资源库"),
-    ("/git.status", "检查当前课程目录的 Git 分支、领先/落后与变更文件"),
+    (
+        "/git.status",
+        "检查当前课程目录的 Git 分支、领先/落后与变更文件",
+    ),
     ("/git.commit", "根据当前 Git 变更建议规范化提交信息"),
-    ("/commit-message", "用 AI 生成 Conventional Commit 提交信息（/git.commit_message 别名）"),
-    ("/git.commit_message", "用 AI 读取 git diff HEAD 生成 Conventional Commit 提交信息"),
-    ("/explain-diff", "用 AI 解释当前工作树 git diff HEAD 的意图与影响"),
+    (
+        "/commit-message",
+        "用 AI 生成 Conventional Commit 提交信息（/git.commit_message 别名）",
+    ),
+    (
+        "/git.commit_message",
+        "用 AI 读取 git diff HEAD 生成 Conventional Commit 提交信息",
+    ),
+    (
+        "/explain-diff",
+        "用 AI 解释当前工作树 git diff HEAD 的意图与影响",
+    ),
     ("/git.explain_diff", "用 AI 审阅并解释当前 Git 改动"),
     ("/audio", "打开 MiniMax TTS 听力音频批量生成器"),
     ("/manifest", "打开媒体与音频清单审校器"),
     ("/preview", "打开网页预览与审校留言窗口"),
     ("/ocr", "选择本地图片或 PDF 运行离线 Tesseract OCR 识别"),
-    ("/screenshot [问题]", "截取当前界面帧缓冲并交由多模态 AI 只读审校"),
-    ("/screenshot-explain [问题]", "截取当前界面帧缓冲交由多模态 AI 只读审校（/screenshot 别名）"),
+    (
+        "/screenshot [问题]",
+        "截取当前界面帧缓冲并交由多模态 AI 只读审校",
+    ),
+    (
+        "/screenshot-explain [问题]",
+        "截取当前界面帧缓冲交由多模态 AI 只读审校（/screenshot 别名）",
+    ),
     ("/voice", "启动离线语音转写并填入命令输入框（绝不自动提交）"),
     ("/pos", "运行词汇词性对齐检查（POS Skill）"),
     ("/pos-align", "运行词汇词性对齐检查（/pos 别名）"),
     ("/conflicts", "运行同词异译冲突检查与仲裁建议"),
-    ("/outline <大纲>", "将多级列表大纲确定性生成为当前章节的 Unit/Lesson 课壳"),
+    (
+        "/outline <大纲>",
+        "将多级列表大纲确定性生成为当前章节的 Unit/Lesson 课壳",
+    ),
     ("/pin", "钉住当前选中节点到工作焦点"),
     ("/unpin", "取消钉住当前节点"),
     ("/mute", "静音主动建议 4 小时"),
     ("/mute.today", "静音主动建议至今日结束"),
     ("/unmute", "恢复主动建议并清空暂缓列表"),
-    ("/mode <0..3|observer|copilot|active|immersive>", "切换 Experience OS 自主模式"),
-    ("/demote", "紧急降级至 Copilot 模式并锁定危险技能 (Ctrl+Shift+D)"),
+    (
+        "/mode <0..3|observer|copilot|active|immersive>",
+        "切换 Experience OS 自主模式",
+    ),
+    (
+        "/demote",
+        "紧急降级至 Copilot 模式并锁定危险技能 (Ctrl+Shift+D)",
+    ),
     ("/clear-profile", "清除跨项目作者偏好画像（AuthorMemory）"),
     ("/reset-breakers", "手动重置全部技能熔断器状态"),
 ];
@@ -232,9 +328,16 @@ pub struct WhyExplanation {
     pub items: Vec<WhyItem>,
 }
 
-fn classify_problem_rule(path: &str, message: &str) -> (&'static str, &'static str, Option<&'static str>) {
+fn classify_problem_rule(
+    path: &str,
+    message: &str,
+) -> (&'static str, &'static str, Option<&'static str>) {
     let blob = format!("{message} {path}").to_lowercase();
-    if blob.contains("wordid") || blob.contains("word id") || blob.contains("dangling") || blob.contains("missing word") {
+    if blob.contains("wordid")
+        || blob.contains("word id")
+        || blob.contains("dangling")
+        || blob.contains("missing word")
+    {
         (
             "dangling_word",
             "题目引用了词库中不存在的 wordId，请在资源库补词或运行 `/stubs` 补全。",
@@ -264,25 +367,38 @@ fn classify_problem_rule(path: &str, message: &str) -> (&'static str, &'static s
             "先修依赖存在环路或越界引用，请检查同级 prerequisiteIds 并解除循环。",
             Some("validate.open_and_fix"),
         )
-    } else if blob.contains("transcript") || blob.contains("audioasset") || blob.contains("listening") || blob.contains("听力") || blob.contains("音频") {
+    } else if blob.contains("transcript")
+        || blob.contains("audioasset")
+        || blob.contains("listening")
+        || blob.contains("听力")
+        || blob.contains("音频")
+    {
         (
             "missing_transcript",
             "听力阶段缺少 audioAsset 或 transcript，可运行 `/listening` 或 `/transcript-gap` 补齐。",
             Some("listening.fill_gaps"),
         )
-    } else if blob.contains("empty lesson") || blob.contains("no items") || blob.contains("空课") {
+    } else if blob.contains("empty lesson") || blob.contains("no items") || blob.contains("空课")
+    {
         (
             "empty_lesson",
             "课时没有可用题目或内容，可运行 `/lesson.fill_empty` 生成教学内容。",
             Some("lesson.fill_empty"),
         )
-    } else if blob.contains("runtimetype") || blob.contains("unknown interaction") || blob.contains("非法题型") {
+    } else if blob.contains("runtimetype")
+        || blob.contains("unknown interaction")
+        || blob.contains("非法题型")
+    {
         (
             "unknown_runtime",
             "题型 runtimeType 不在课程 Schema 允许列表中，请切换为规范题型或运行 `/fix`。",
             Some("validate.open_and_fix"),
         )
-    } else if blob.contains("[待补]") || blob.contains("needs-review") || blob.contains("needs_review") || blob.contains("待补") {
+    } else if blob.contains("[待补]")
+        || blob.contains("needs-review")
+        || blob.contains("needs_review")
+        || blob.contains("待补")
+    {
         (
             "placeholder",
             "存在待补占位或 needs-review 词条，可运行 `/stubs` 批量补全并清理标签。",
@@ -315,7 +431,14 @@ fn classify_problem_rule(path: &str, message: &str) -> (&'static str, &'static s
     }
 }
 
-fn quality_dimension_rule(dim: &str) -> (&'static str, &'static str, &'static str, Option<&'static str>) {
+fn quality_dimension_rule(
+    dim: &str,
+) -> (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+) {
     match dim {
         "coverage" => (
             "quality_coverage",
@@ -673,13 +796,8 @@ pub fn compare_sections_summary_args(store: &CourseStore, args: &str) -> String 
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let sample = |list: &[String]| -> String {
-        list.iter()
-            .take(8)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let sample =
+        |list: &[String]| -> String { list.iter().take(8).cloned().collect::<Vec<_>>().join(", ") };
 
     let mut lines = vec![
         format!(
@@ -736,15 +854,17 @@ pub fn route_user_intent(input: &str, store: &CourseStore) -> RoutedIntent {
 pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
     let q = input.trim();
 
-    let wrap =
-        |intent: RoutedIntent, confidence: f32, requires_confirm_s04: bool, skill_id: &'static str| {
-            IntentMeta {
-                intent,
-                confidence,
-                requires_confirm_s04,
-                skill_id,
-            }
-        };
+    let wrap = |intent: RoutedIntent,
+                confidence: f32,
+                requires_confirm_s04: bool,
+                skill_id: &'static str| {
+        IntentMeta {
+            intent,
+            confidence,
+            requires_confirm_s04,
+            skill_id,
+        }
+    };
 
     // 1. Slash commands (exact & argument forms — all canonical & health action_ids)
     //    Single-pass token dispatch: zero repeated `to_lowercase()` or `format!("{cmd} ")`.
@@ -759,7 +879,12 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
 
         match cmd.as_str() {
             "/help" | "/?" | "/app.help" if !has_arg => {
-                return wrap(RoutedIntent::ShowHelp(build_help_summary()), 1.0, false, "help");
+                return wrap(
+                    RoutedIntent::ShowHelp(build_help_summary()),
+                    1.0,
+                    false,
+                    "help",
+                );
             }
             "/why" => {
                 return wrap(
@@ -778,10 +903,20 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
                 );
             }
             "/fix" if !has_arg => {
-                return wrap(RoutedIntent::TriggerAiFix, 1.0, true, "validate.open_and_fix");
+                return wrap(
+                    RoutedIntent::TriggerAiFix,
+                    1.0,
+                    true,
+                    "validate.open_and_fix",
+                );
             }
             "/validate.open_and_fix" => {
-                return wrap(RoutedIntent::TriggerAiFix, 1.0, true, "validate.open_and_fix");
+                return wrap(
+                    RoutedIntent::TriggerAiFix,
+                    1.0,
+                    true,
+                    "validate.open_and_fix",
+                );
             }
             "/validate" if !has_arg => {
                 return wrap(RoutedIntent::RunValidate, 1.0, false, "validate");
@@ -795,10 +930,20 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
                 );
             }
             "/lesson.fill_empty" | "/fill" if !has_arg => {
-                return wrap(RoutedIntent::FillEmptyLesson, 1.0, true, "lesson.fill_empty");
+                return wrap(
+                    RoutedIntent::FillEmptyLesson,
+                    1.0,
+                    true,
+                    "lesson.fill_empty",
+                );
             }
             "/unit.spiral_vocab" | "/spiral" if !has_arg => {
-                return wrap(RoutedIntent::SpiralVocabUnit, 1.0, true, "unit.spiral_vocab");
+                return wrap(
+                    RoutedIntent::SpiralVocabUnit,
+                    1.0,
+                    true,
+                    "unit.spiral_vocab",
+                );
             }
             "/quality.campaign_worst_n" if !has_arg => {
                 return wrap(
@@ -902,12 +1047,7 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
                 );
             }
             "/similar" | "/item.similar" if !has_arg => {
-                return wrap(
-                    RoutedIntent::GenerateSimilarItem,
-                    1.0,
-                    true,
-                    "item.similar",
-                );
+                return wrap(RoutedIntent::GenerateSimilarItem, 1.0, true, "item.similar");
             }
             "/distractors" | "/item.distractor_boost" if !has_arg => {
                 return wrap(
@@ -1097,7 +1237,12 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
                 return wrap(RoutedIntent::RunVoiceSkill, 1.0, false, "voice.capture");
             }
             "/pos" | "/pos-align" | "/resource.align_pos_tags" if !has_arg => {
-                return wrap(RoutedIntent::RunPosSkill, 1.0, false, "resource.align_pos_tags");
+                return wrap(
+                    RoutedIntent::RunPosSkill,
+                    1.0,
+                    false,
+                    "resource.align_pos_tags",
+                );
             }
             "/outline" | "/course.outline_shells" => {
                 return wrap(
@@ -1139,12 +1284,7 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
                 );
             }
             "/clear-profile" | "/memory.clear_author" if !has_arg => {
-                return wrap(
-                    RoutedIntent::ClearAuthorProfile,
-                    1.0,
-                    true,
-                    "profile.clear",
-                );
+                return wrap(RoutedIntent::ClearAuthorProfile, 1.0, true, "profile.clear");
             }
             "/reset-breakers" if !has_arg => {
                 return wrap(
@@ -1162,7 +1302,12 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
 
     // 2. Chinese-first natural-language keyword routing
     if lower.contains("帮助") || lower == "help" {
-        return wrap(RoutedIntent::ShowHelp(build_help_summary()), 0.85, false, "help");
+        return wrap(
+            RoutedIntent::ShowHelp(build_help_summary()),
+            0.85,
+            false,
+            "help",
+        );
     }
     if lower.contains("截图") || lower.contains("screenshot") {
         return wrap(
@@ -1179,7 +1324,12 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
         return wrap(RoutedIntent::RunVoiceSkill, 0.85, false, "voice.capture");
     }
     if lower.contains("词性") || lower.contains("pos") {
-        return wrap(RoutedIntent::RunPosSkill, 0.85, false, "resource.align_pos_tags");
+        return wrap(
+            RoutedIntent::RunPosSkill,
+            0.85,
+            false,
+            "resource.align_pos_tags",
+        );
     }
     if lower.contains("冲突") || lower.contains("同词异译") {
         return wrap(
@@ -1209,7 +1359,12 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
         return wrap(RoutedIntent::BalanceLesson, 0.85, true, "lesson.balance");
     }
     if lower.contains("螺旋复现") || lower.contains("螺旋题") {
-        return wrap(RoutedIntent::SpiralVocabUnit, 0.85, true, "unit.spiral_vocab");
+        return wrap(
+            RoutedIntent::SpiralVocabUnit,
+            0.85,
+            true,
+            "unit.spiral_vocab",
+        );
     }
     if lower.contains("阅读短文") || lower.contains("阅读段落") {
         return wrap(
@@ -1251,15 +1406,26 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
             "item.similar",
         );
     }
-    if lower.contains("解释改动") || lower.contains("解释diff") || lower.contains("解释 diff") {
-        return wrap(RoutedIntent::ExplainGitDiff, 0.85, false, "git.explain_diff");
+    if lower.contains("解释改动") || lower.contains("解释diff") || lower.contains("解释 diff")
+    {
+        return wrap(
+            RoutedIntent::ExplainGitDiff,
+            0.85,
+            false,
+            "git.explain_diff",
+        );
     }
     if lower.contains("规范")
         || lower.contains("autopilot")
         || lower.contains("清理")
         || lower.contains("去重")
     {
-        return wrap(RoutedIntent::RunSoftAutopilot, 0.85, false, "autopilot.soft");
+        return wrap(
+            RoutedIntent::RunSoftAutopilot,
+            0.85,
+            false,
+            "autopilot.soft",
+        );
     }
     if lower.contains("战役") || lower.contains("最差") || lower.contains("质量") {
         return wrap(
@@ -1278,10 +1444,20 @@ pub fn route_user_intent_meta(input: &str, store: &CourseStore) -> IntentMeta {
         );
     }
     if lower.contains("目标") || lower.contains("沙箱") || lower.contains("goal") {
-        return wrap(RoutedIntent::PlanGoal(q.to_string()), 0.85, true, "goal.plan");
+        return wrap(
+            RoutedIntent::PlanGoal(q.to_string()),
+            0.85,
+            true,
+            "goal.plan",
+        );
     }
     if lower.contains("修复") || lower.contains("修正") {
-        return wrap(RoutedIntent::TriggerAiFix, 0.80, true, "validate.open_and_fix");
+        return wrap(
+            RoutedIntent::TriggerAiFix,
+            0.80,
+            true,
+            "validate.open_and_fix",
+        );
     }
     if lower.contains("体检")
         || lower.contains("健康")
@@ -1412,7 +1588,11 @@ pub const ALLOWED_LLM_ACTION_IDS: &[&str] = &[
 ];
 
 /// Map a closed-set `action_id` directly to an `IntentMeta` (returns `None` if unknown).
-pub fn route_action_id(action_id: &str, raw_input: &str, store: &CourseStore) -> Option<IntentMeta> {
+pub fn route_action_id(
+    action_id: &str,
+    raw_input: &str,
+    store: &CourseStore,
+) -> Option<IntentMeta> {
     let aid = action_id.trim();
     if !ALLOWED_LLM_ACTION_IDS.contains(&aid) {
         return None;

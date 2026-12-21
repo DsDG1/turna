@@ -1,7 +1,7 @@
 //! Resource exchange: CSV import/export for all 3 tables, duplicate/conflict detection,
 //! and unified JSON Resource Pack export/import.
 //!
-//! Mirrors `retired-python-gui/src/backend/course_exchange.py` and `tool/course_cli.py`.
+//! Mirrors the retired Python editor and `tool/course_cli.py`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -199,7 +199,9 @@ pub fn import_expressions_csv(
     let i_tags = col(&["tags"]);
     let i_level = col(&["level"]);
     if i_term.is_none() && i_id.is_none() {
-        return Err(CourseError::Csv("CSV 缺少必需列 `id` 或 `term`".to_string()));
+        return Err(CourseError::Csv(
+            "CSV 缺少必需列 `id` 或 `term`".to_string(),
+        ));
     }
 
     let mut merged = existing.to_vec();
@@ -367,7 +369,9 @@ pub fn import_grammar_csv(
     let i_ex_sent = col(&["exampleSentenceIds", "example_sentence_ids"]);
     let i_level = col(&["level"]);
     if i_title.is_none() && i_id.is_none() {
-        return Err(CourseError::Csv("CSV 缺少必需列 `id` 或 `title`".to_string()));
+        return Err(CourseError::Csv(
+            "CSV 缺少必需列 `id` 或 `title`".to_string(),
+        ));
     }
 
     let mut merged = existing.to_vec();
@@ -516,11 +520,8 @@ pub fn import_resource_pack(
         }
     }
 
-    let mut existing_g: HashSet<String> = bundle
-        .grammar_points
-        .iter()
-        .map(|g| g.id.clone())
-        .collect();
+    let mut existing_g: HashSet<String> =
+        bundle.grammar_points.iter().map(|g| g.id.clone()).collect();
     for g in pack.grammar_points {
         if !g.id.is_empty() && existing_g.insert(g.id.clone()) {
             bundle.grammar_points.push(g);

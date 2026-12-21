@@ -3,7 +3,7 @@
 //! token budget tracking, and backward-compatible atomic persistent plan store
 //! (`tool/var/course_plans/<plan_id>/plan.json`).
 //!
-//! Mirrors `retired-python-gui/src/backend/ai/course_plan.py`, `course_plan_store.py`, and `syllabus_brief.py`.
+//! Mirrors the retired Python editor, `course_plan_store.py`, and `syllabus_brief.py`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -264,10 +264,7 @@ impl CoursePlan {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string(),
-            token_budget: obj
-                .get("token_budget")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
+            token_budget: obj.get("token_budget").and_then(Value::as_u64).unwrap_or(0),
         };
         params.cefr_range = params.effective_cefr_range();
 
@@ -301,7 +298,11 @@ impl CoursePlan {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string(),
-                    pos: w.get("pos").and_then(Value::as_str).unwrap_or("").to_string(),
+                    pos: w
+                        .get("pos")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
                     introduced_in_section: w
                         .get("introduced_in_section")
                         .or_else(|| w.get("section_id"))
@@ -504,9 +505,8 @@ pub fn parse_syllabus_heuristic(text: &str, base: &CoursePlanParams) -> CoursePl
 
     // 1. CEFR level_from / level_to extraction
     static LVL_RE: OnceLock<Regex> = OnceLock::new();
-    let lvl_re = LVL_RE.get_or_init(|| {
-        Regex::new(r"\b(A1|A2|B1|B2|C1|C2)\b").expect("valid CEFR level regex")
-    });
+    let lvl_re = LVL_RE
+        .get_or_init(|| Regex::new(r"\b(A1|A2|B1|B2|C1|C2)\b").expect("valid CEFR level regex"));
     {
         let mut found_levels: Vec<String> = lvl_re
             .captures_iter(text)
@@ -881,10 +881,7 @@ pub fn validate_course_plan(plan: &CoursePlan) -> Vec<String> {
 
         for rw in &sec.review_word_ids {
             if !introduced_so_far.contains(rw.as_str()) {
-                warnings.push(format!(
-                    "章节 {} 的复习词 `{rw}` 未在前面章节引入",
-                    sec.id
-                ));
+                warnings.push(format!("章节 {} 的复习词 `{rw}` 未在前面章节引入", sec.id));
             }
         }
         for nw in &sec.new_word_ids {
@@ -1216,7 +1213,11 @@ fn parse_course_plan_response(
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
-                pos: v.get("pos").and_then(Value::as_str).unwrap_or("").to_string(),
+                pos: v
+                    .get("pos")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
                 introduced_in_section: v
                     .get("introduced_in_section")
                     .or_else(|| v.get("section_id"))

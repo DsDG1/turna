@@ -285,7 +285,10 @@ pub fn delete_https_token(remote_url: &str) -> Result<(), String> {
         Err(e) => return Err(format!("删除系统凭据失败：{e}")),
     }
     if let Some(host) = extract_http_hostname(remote_url) {
-        for legacy_service in [LEGACY_PYTHON_KEYRING_SERVICE, LEGACY_PREBRAND_KEYRING_SERVICE] {
+        for legacy_service in [
+            LEGACY_PYTHON_KEYRING_SERVICE,
+            LEGACY_PREBRAND_KEYRING_SERVICE,
+        ] {
             if let Ok(legacy_entry) = keyring::Entry::new(legacy_service, &host) {
                 let _ = legacy_entry.delete_credential();
             }

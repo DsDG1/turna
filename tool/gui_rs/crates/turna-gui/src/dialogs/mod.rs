@@ -31,10 +31,7 @@ pub fn pick_course_media_file(
         MediaKind::Audio => "音频文件",
         MediaKind::Any => "媒体文件",
     };
-    let Some(src) = rfd::FileDialog::new()
-        .add_filter(label, &exts)
-        .pick_file()
-    else {
+    let Some(src) = rfd::FileDialog::new().add_filter(label, &exts).pick_file() else {
         return Ok(None);
     };
     copy_into_course_media(dir, &src, kind, subdir).map(Some)
@@ -98,12 +95,15 @@ pub fn show_new_course_dialog(
 
                     ui.label("课程名称:");
                     ui.add(
-                        egui::TextEdit::singleline(&mut state.config.display_name).desired_width(fw),
+                        egui::TextEdit::singleline(&mut state.config.display_name)
+                            .desired_width(fw),
                     );
                     ui.end_row();
 
                     ui.label("目标语言码 (如 tr/en):");
-                    ui.add(egui::TextEdit::singleline(&mut state.config.language).desired_width(fw));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.config.language).desired_width(fw),
+                    );
                     ui.end_row();
 
                     ui.label("源语言 (如 Chinese):");
@@ -121,7 +121,10 @@ pub fn show_new_course_dialog(
                         }
                         ui.label("章 · 每单元");
                         let mut lpu = state.config.lessons_per_unit as u32;
-                        if ui.add(egui::DragValue::new(&mut lpu).range(1..=10)).changed() {
+                        if ui
+                            .add(egui::DragValue::new(&mut lpu).range(1..=10))
+                            .changed()
+                        {
                             state.config.lessons_per_unit = lpu as usize;
                         }
                         ui.label("课");
@@ -147,7 +150,11 @@ pub fn show_new_course_dialog(
                     } else {
                         sub
                     };
-                    Some(base.join(if folder.is_empty() { "new-course" } else { &folder }))
+                    Some(base.join(if folder.is_empty() {
+                        "new-course"
+                    } else {
+                        &folder
+                    }))
                 } else {
                     Some(base)
                 }
@@ -246,7 +253,10 @@ pub enum UnsavedDecision {
     Cancel,
 }
 
-pub fn show_unsaved_dialog(ctx: &Context, pending: Option<&PendingDirtyAction>) -> Option<UnsavedDecision> {
+pub fn show_unsaved_dialog(
+    ctx: &Context,
+    pending: Option<&PendingDirtyAction>,
+) -> Option<UnsavedDecision> {
     let action = pending?;
     let action_desc = match action {
         PendingDirtyAction::OpenDir(_) => "切换课程目录",
@@ -260,7 +270,9 @@ pub fn show_unsaved_dialog(ctx: &Context, pending: Option<&PendingDirtyAction>) 
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.label(format!("当前课程有未保存的更改，是否先保存再{action_desc}？"));
+            ui.label(format!(
+                "当前课程有未保存的更改，是否先保存再{action_desc}？"
+            ));
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 if crate::ui_kit::primary_button(ui, Some(crate::icons::Icon::Save), "保存并继续")

@@ -1,6 +1,6 @@
 //! Pure-Rust answer grading and read-aloud scoring.
 //!
-//! Mirrors `retired-python-gui/src/backend/answer_grading.py` and the Flutter app's
+//! Mirrors the retired Python editor and the Flutter app's
 //! `lib/core/turkish_text.dart`, `course_answer.dart`, `read_aloud_scoring.dart`.
 
 use serde_json::Value;
@@ -386,7 +386,10 @@ pub fn sample_review_pool(
         .iter()
         .enumerate()
         .map(|(i, item)| {
-            let rt = item.get("runtimeType").and_then(Value::as_str).unwrap_or("");
+            let rt = item
+                .get("runtimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let w = raw_weights
                 .and_then(|m| m.get(rt))
                 .and_then(Value::as_f64)

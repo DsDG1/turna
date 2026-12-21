@@ -92,9 +92,7 @@ fn has_edit_input_events(ctx: &egui::Context) -> bool {
 }
 
 fn vocab_haystack(v: &VocabEntry) -> String {
-    let mut s = String::with_capacity(
-        v.id.len() + v.term.len() + v.translation.len() + 32,
-    );
+    let mut s = String::with_capacity(v.id.len() + v.term.len() + v.translation.len() + 32);
     s.push_str(&v.id);
     s.push('\n');
     s.push_str(&v.term);
@@ -122,9 +120,7 @@ fn vocab_haystack(v: &VocabEntry) -> String {
 }
 
 fn expr_haystack(e: &ExpressionEntry) -> String {
-    let mut s = String::with_capacity(
-        e.id.len() + e.term.len() + e.translation.len() + 32,
-    );
+    let mut s = String::with_capacity(e.id.len() + e.term.len() + e.translation.len() + 32);
     s.push_str(&e.id);
     s.push('\n');
     s.push_str(&e.term);
@@ -316,13 +312,23 @@ impl ResourcesState {
             .bundle
             .vocab
             .iter()
-            .map(|v| (v.id.clone(), format!("{} — {} ({})", v.term, v.translation, v.id)))
+            .map(|v| {
+                (
+                    v.id.clone(),
+                    format!("{} — {} ({})", v.term, v.translation, v.id),
+                )
+            })
             .collect();
         self.cached_expr_opts = store
             .bundle
             .expressions
             .iter()
-            .map(|e| (e.id.clone(), format!("{} — {} ({})", e.term, e.translation, e.id)))
+            .map(|e| {
+                (
+                    e.id.clone(),
+                    format!("{} — {} ({})", e.term, e.translation, e.id),
+                )
+            })
             .collect();
         self.cached_grammar_opts = store
             .bundle
@@ -461,276 +467,12 @@ pub fn show_resources_view(
 
     inset_panel(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.add(Icon::Search.widget(14.0, p.text_muted));
-            let sw = clamped_width(ui, 220.0, 120.0);
-            ui.add(
-                TextEdit::singleline(&mut state.search)
-                    .hint_text("按 ID / 词条 / 翻译 / 标签过滤...")
-                    .desired_width(sw),
-            );
-            if primary_button(ui, Some(Icon::Plus), "新增条目").clicked() {
-                undo_pushed = true;
-                store.push_undo();
-                match state.tab {
-                    ResourceTab::Vocab => {
-                        store.bundle.vocab.push(VocabEntry {
-                            id: CourseBundle::next_short_id("w"),
-                            term: "new_word".to_string(),
-                            translation: String::new(),
-                            ..Default::default()
-                        });
-                    }
-                    ResourceTab::Expressions => {
-                        store.bundle.expressions.push(ExpressionEntry {
-                            id: CourseBundle::next_short_id("e"),
-                            term: "new_expression".to_string(),
-                            translation: String::new(),
-                            ..Default::default()
-                        });
-                    }
-                    ResourceTab::Grammar => {
-                        store.bundle.grammar_points.push(GrammarPoint {
-                            id: CourseBundle::next_short_id("g"),
-                            title: "新语法点".to_string(),
-                            ..Default::default()
-                        });
-                    }
-                    ResourceTab::GitLibrary => {}
-                }
-                state.notice = None;
-            }
+            show_resources_search_actions(ui, store, state, &mut undo_pushed);
 
-            if !state.selected_ids.is_empty()
-                && danger_button(
-                    ui,
-                    Some(Icon::Trash),
-                    &format!("批量删除 ({})", state.selected_ids.len()),
-                )
-                .clicked()
-            {
-                let ids: Vec<String> = state.selected_ids.iter().cloned().collect();
-                let mut blocked = Vec::new();
-                let mut deletable = Vec::new();
-                let kind = match state.tab {
-                    ResourceTab::Vocab => ResourceKind::Vocab,
-                    ResourceTab::Expressions => ResourceKind::Expression,
-                    ResourceTab::Grammar => ResourceKind::GrammarPoint,
-                    ResourceTab::GitLibrary => ResourceKind::Vocab,
-                };
-                for id in ids {
-                    let refs = store.bundle.find_resource_references(kind, &id);
-                    if refs.is_empty() {
-                        deletable.push(id);
-                    } else {
-                        blocked.push(id);
-                    }
-                }
-                if !deletable.is_empty() {
-                    undo_pushed = true;
-                    store.push_undo();
-                    match state.tab {
-                        ResourceTab::Vocab => store.bundle.vocab.retain(|v| !deletable.contains(&v.id)),
-                        ResourceTab::Expressions => store
-                            .bundle
-                            .expressions
-                            .retain(|e| !deletable.contains(&e.id)),
-                        ResourceTab::Grammar => store
-                            .bundle
-                            .grammar_points
-                            .retain(|g| !deletable.contains(&g.id)),
-                        ResourceTab::GitLibrary => {}
-                    }
-                }
-                state.selected_ids.clear();
-                if blocked.is_empty() {
-                    state.notice = Some((format!("已批量删除 {} 条资源", deletable.len()), false));
-                } else {
-                    state.notice = Some((
-                        format!(
-                            "已删除 {} 条；{} 条因仍被课时引用而被保护跳过（{}）",
-                            deletable.len(),
-                            blocked.len(),
-                            blocked.join(", ")
-                        ),
-                        true,
-                    ));
-                }
-            }
-
-            ui.separator();
-            match state.tab {
-                ResourceTab::Vocab => {
-                    if secondary_button(ui, Some(Icon::Upload), "导出 CSV").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .set_file_name("vocab.csv")
-                            .add_filter("CSV", &["csv"])
-                            .save_file()
-                        {
-                            match export_vocab_csv(&store.bundle.vocab, &path) {
-                                Ok(()) => {
-                                    state.notice =
-                                        Some((format!("已导出 CSV: {}", path.display()), false));
-                                }
-                                Err(e) => state.notice = Some((format!("导出失败: {e}"), true)),
-                            }
-                        }
-                    }
-                    if secondary_button(ui, Some(Icon::Download), "导入 CSV").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("CSV", &["csv"])
-                            .pick_file()
-                        {
-                            match import_vocab_csv(&path) {
-                                Ok(rows) => {
-                                    undo_pushed = true;
-                                    store.push_undo();
-                                    let (merged, touched) = turna_course_core::merge_vocab_csv_rows(
-                                        &store.bundle.vocab,
-                                        rows,
-                                        false,
-                                    );
-                                    store.bundle.vocab = merged;
-                                    state.notice = Some((
-                                        format!("导入词汇 CSV 成功：合并 {touched} 条（保留扩展字段）"),
-                                        false,
-                                    ));
-                                }
-                                Err(e) => state.notice = Some((format!("导入失败: {e}"), true)),
-                            }
-                        }
-                    }
-                }
-                ResourceTab::Expressions => {
-                    if secondary_button(ui, Some(Icon::Upload), "导出 CSV").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .set_file_name("expressions.csv")
-                            .add_filter("CSV", &["csv"])
-                            .save_file()
-                        {
-                            match export_expressions_csv(&store.bundle.expressions, &path) {
-                                Ok(()) => {
-                                    state.notice =
-                                        Some((format!("已导出 CSV: {}", path.display()), false));
-                                }
-                                Err(e) => state.notice = Some((format!("导出失败: {e}"), true)),
-                            }
-                        }
-                    }
-                    if secondary_button(ui, Some(Icon::Download), "导入 CSV").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("CSV", &["csv"])
-                            .pick_file()
-                        {
-                            match import_expressions_csv(&store.bundle.expressions, &path) {
-                                Ok((merged, count)) => {
-                                    undo_pushed = true;
-                                    store.push_undo();
-                                    store.bundle.expressions = merged;
-                                    state.notice = Some((
-                                        format!("导入表达 CSV 成功：合并 {count} 条"),
-                                        false,
-                                    ));
-                                }
-                                Err(e) => state.notice = Some((format!("导入失败: {e}"), true)),
-                            }
-                        }
-                    }
-                }
-                ResourceTab::Grammar => {
-                    if secondary_button(ui, Some(Icon::Upload), "导出 CSV").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .set_file_name("grammar_points.csv")
-                            .add_filter("CSV", &["csv"])
-                            .save_file()
-                        {
-                            match export_grammar_csv(&store.bundle.grammar_points, &path) {
-                                Ok(()) => {
-                                    state.notice =
-                                        Some((format!("已导出 CSV: {}", path.display()), false));
-                                }
-                                Err(e) => state.notice = Some((format!("导出失败: {e}"), true)),
-                            }
-                        }
-                    }
-                    if secondary_button(ui, Some(Icon::Download), "导入 CSV").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("CSV", &["csv"])
-                            .pick_file()
-                        {
-                            match import_grammar_csv(&store.bundle.grammar_points, &path) {
-                                Ok((merged, count)) => {
-                                    undo_pushed = true;
-                                    store.push_undo();
-                                    store.bundle.grammar_points = merged;
-                                    state.notice = Some((
-                                        format!("导入语法 CSV 成功：合并 {count} 条"),
-                                        false,
-                                    ));
-                                }
-                                Err(e) => state.notice = Some((format!("导入失败: {e}"), true)),
-                            }
-                        }
-                    }
-                }
-                ResourceTab::GitLibrary => {}
-            }
+            show_resources_csv_actions(ui, store, state, &mut undo_pushed);
 
             ui.add_space(4.0);
-            if secondary_button(ui, Some(Icon::Search), "查重与释义冲突").clicked() {
-                state.last_duplicates = detect_duplicates(&store.bundle);
-                state.last_conflicts = detect_term_conflicts(&store.bundle);
-                state.audit_modal_open = true;
-                state.notice = Some((
-                    format!(
-                        "查重 {} 组，释义冲突 {} 组",
-                        state.last_duplicates.len(),
-                        state.last_conflicts.len()
-                    ),
-                    !state.last_duplicates.is_empty() || !state.last_conflicts.is_empty(),
-                ));
-            }
-
-            if secondary_button(ui, Some(Icon::Package), "导出资源包").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("turna_resources.json")
-                    .add_filter("JSON", &["json"])
-                    .save_file()
-                {
-                    match export_resource_pack(&store.bundle, &path) {
-                        Ok(()) => {
-                            state.notice =
-                                Some((format!("已导出资源包: {}", path.display()), false));
-                        }
-                        Err(e) => state.notice = Some((format!("导出资源包失败: {e}"), true)),
-                    }
-                }
-            }
-            ui.checkbox(&mut state.pack_replace_mode, "替换模式");
-            if secondary_button(ui, Some(Icon::Download), "导入资源包").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("JSON", &["json"])
-                    .pick_file()
-                {
-                    undo_pushed = true;
-                    store.push_undo();
-                    match import_resource_pack(&mut store.bundle, &path, state.pack_replace_mode) {
-                        Ok(c) => {
-                            let mode_lbl = if state.pack_replace_mode { "完全替换" } else { "合并" };
-                            state.notice = Some((
-                                format!(
-                                    "导入资源包（{mode_lbl}）：词汇 {}，表达 {}，语法 {}",
-                                    c.vocab, c.expressions, c.grammar_points
-                                ),
-                                false,
-                            ));
-                        }
-                        Err(e) => {
-                            store.undo();
-                            state.notice = Some((format!("导入资源包失败: {e}"), true));
-                        }
-                    }
-                }
-            }
+            show_resources_pack_actions(ui, store, state, &mut undo_pushed);
         });
     });
 
@@ -755,397 +497,712 @@ pub fn show_resources_view(
     }
 
     // Grammar Point PracticeItems full 17-type editor modal (Esc closes)
-    if let Some(gp_id) = state.practice_editor_grammar_id.clone() {
-        let mut open = true;
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            open = false;
-        }
-        state.ensure_opts_cache(store);
-        let vocab_opts = &state.cached_vocab_opts;
-        let expr_opts = &state.cached_expr_opts;
-        let grammar_opts = &state.cached_grammar_opts;
-        let cdir = store.course_dir.clone();
-        let mut media_err: Option<String> = None;
-        let mut practice_changed = false;
-
-        responsive_window(
-            format!("语法点配套练习 ({gp_id})"),
-            ui.ctx(),
-            [760.0, 520.0],
-        )
-        .open(&mut open)
-        .resizable(true)
-        .show(ui.ctx(), |ui| {
-            let p_gp = palette(ui.ctx());
-            if let Some(gp) = store
-                .bundle
-                .grammar_points
-                .iter_mut()
-                .find(|g| g.id == gp_id)
-            {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(format!("语法点：{}", gp.title));
-                    let cw = clamped_width(ui, 200.0, 120.0);
-                    ComboBox::from_id_salt("gp_practice_add_type")
-                        .selected_text(format!(
-                            "{} ({})",
-                            state.practice_add_type.label(),
-                            state.practice_add_type.as_str()
-                        ))
-                        .width(cw)
-                        .show_ui(ui, |ui| {
-                            for it in InteractionType::ALL {
-                                ui.selectable_value(
-                                    &mut state.practice_add_type,
-                                    *it,
-                                    format!("{} ({})", it.label(), it.as_str()),
-                                );
-                            }
-                        });
-                    if ui.small_button("+ 新增题项").clicked() {
-                        gp.practice_items.push(state.practice_add_type.default_item_json());
-                        practice_changed = true;
-                    }
-                });
-                ui.separator();
-                ScrollArea::vertical()
-                    .id_salt("gp_practice_scroll")
-                    .show(ui, |ui| {
-                        let list = &mut gp.practice_items;
-                        let len = list.len();
-                        if !list.is_empty() {
-                            let mut rm = None;
-                            let mut swap_pair = None;
-                            for (idx, item) in list.iter_mut().enumerate() {
-                                let rt = item
-                                    .get("runtimeType")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("item")
-                                    .to_string();
-                                let rt_lbl = InteractionType::from_str_opt(&rt)
-                                    .map(|t| t.label())
-                                    .unwrap_or(rt.as_str());
-                                inset_panel(ui, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        soft_badge(ui, &format!("#{} · {rt_lbl}", idx + 1), p_gp.accent_text);
-                                        if idx > 0 && ui.small_button("↑").clicked() {
-                                            swap_pair = Some((idx - 1, idx));
-                                        }
-                                        if idx + 1 < len && ui.small_button("↓").clicked() {
-                                            swap_pair = Some((idx, idx + 1));
-                                        }
-                                        if ui.small_button("删").clicked() {
-                                            rm = Some(idx);
-                                        }
-                                    });
-                                    if show_interaction_item_editor(
-                                        ui,
-                                        item,
-                                        vocab_opts,
-                                        expr_opts,
-                                        grammar_opts,
-                                        &format!("gp_{gp_id}_{idx}"),
-                                        cdir.as_deref(),
-                                        &mut media_err,
-                                    ) {
-                                        practice_changed = true;
-                                    }
-                                });
-                                ui.add_space(5.0);
-                            }
-                            if let Some((a, b)) = swap_pair {
-                                list.swap(a, b);
-                                practice_changed = true;
-                            } else if let Some(i) = rm {
-                                list.remove(i);
-                                practice_changed = true;
-                            }
-                        } else {
-                            ui.weak("暂无配套练习题，点击上方选择 17 种题型新增。");
-                        }
-                    });
-            }
-        });
-        if practice_changed {
-            store.mark_resources_mutated();
-        }
-        if let Some(err) = media_err {
-            state.notice = Some((err, true));
-        }
-        if !open {
-            state.practice_editor_grammar_id = None;
-        }
-    }
+    show_gp_practice_modal(ui, store, state);
 
     // Reference-Replacement Delete Wizard Modal
-    if let Some(mut wiz) = state.pending_replace_delete.take() {
-        let mut open = true;
-        let mut close_now = false;
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            open = false;
-        }
-        state.ensure_opts_cache(store);
-        let all_opts: &[(String, String)] = match wiz.kind {
-            ResourceKind::Vocab => &state.cached_vocab_opts,
-            ResourceKind::Expression => &state.cached_expr_opts,
-            ResourceKind::GrammarPoint => &state.cached_grammar_opts,
-        };
-        if wiz.replacement_id.is_empty() {
-            if let Some((first_id, _)) = all_opts.iter().find(|(id, _)| id != &wiz.target_id) {
-                wiz.replacement_id = first_id.clone();
-            }
-        }
-        let picker_q = state.replace_picker_search.trim().to_lowercase();
-        let filtered_opts: Vec<usize> = all_opts
-            .iter()
-            .enumerate()
-            .filter(|(_, (id, lbl))| {
-                id != &wiz.target_id
-                    && (picker_q.is_empty() || lbl.to_lowercase().contains(&picker_q))
-            })
-            .map(|(i, _)| i)
-            .collect();
-
-        responsive_window("替换引用并删除资源", ui.ctx(), [540.0, 420.0])
-            .open(&mut open)
-            .resizable(true)
-            .show(ui.ctx(), |ui| {
-                let p_rd = palette(ui.ctx());
-                ui.colored_label(
-                    p_rd.warn,
-                    format!(
-                        "资源 `{}` 仍被 {} 处引用，无法直接删除：",
-                        wiz.target_id,
-                        wiz.references.len()
-                    ),
-                );
-                ScrollArea::vertical()
-                    .id_salt("ref_del_list")
-                    .max_height(100.0)
-                    .show(ui, |ui| {
-                        for r in wiz.references.iter().take(20) {
-                            ui.monospace(r);
-                        }
-                    });
-                ui.separator();
-                let cur_lbl = all_opts
-                    .iter()
-                    .find(|(id, _)| id == &wiz.replacement_id)
-                    .map(|(_, l)| l.as_str())
-                    .unwrap_or("(无可用替换项)");
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("替换为:");
-                    ui.strong(cur_lbl);
-                });
-                ui.add(
-                    TextEdit::singleline(&mut state.replace_picker_search)
-                        .hint_text("搜索替换词条 / ID...")
-                        .desired_width(clamped_width(ui, 320.0, 140.0)),
-                );
-                ScrollArea::vertical()
-                    .id_salt("replace_res_picker_scroll")
-                    .max_height(130.0)
-                    .show_rows(ui, 22.0, filtered_opts.len(), |ui, range| {
-                        for row_i in range {
-                            let opt_idx = filtered_opts[row_i];
-                            let (ref id, ref lbl) = all_opts[opt_idx];
-                            ui.push_id(opt_idx, |ui| {
-                                let selected = wiz.replacement_id == *id;
-                                if ui.selectable_label(selected, lbl).clicked() {
-                                    wiz.replacement_id = id.clone();
-                                }
-                            });
-                        }
-                    });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            !wiz.replacement_id.is_empty(),
-                            egui::Button::new("替换全部引用并删除 (支持 Undo)"),
-                        )
-                        .clicked()
-                    {
-                        undo_pushed = true;
-                        store.push_undo();
-                        let replaced = rewrite_resource_id_across_bundle(
-                            &mut store.bundle,
-                            wiz.kind,
-                            &wiz.target_id,
-                            &wiz.replacement_id,
-                        );
-                        match wiz.kind {
-                            ResourceKind::Vocab => {
-                                store.bundle.vocab.retain(|v| v.id != wiz.target_id);
-                            }
-                            ResourceKind::Expression => {
-                                store.bundle.expressions.retain(|e| e.id != wiz.target_id);
-                            }
-                            ResourceKind::GrammarPoint => {
-                                store.bundle.grammar_points.retain(|g| g.id != wiz.target_id);
-                            }
-                        }
-                        state.notice = Some((
-                            format!(
-                                "已将 {} 处引用由 `{}` 替换为 `{}` 并删除原资源",
-                                replaced, wiz.target_id, wiz.replacement_id
-                            ),
-                            false,
-                        ));
-                        close_now = true;
-                    }
-                    if ui.button("取消").clicked() {
-                        close_now = true;
-                    }
-                });
-            });
-        if close_now || !open {
-            state.replace_picker_search.clear();
-        } else {
-            state.pending_replace_delete = Some(wiz);
-        }
-    }
+    show_replace_delete_wizard(ui, store, state, &mut undo_pushed);
 
     // Interactive Duplicate & Term Conflict Audit Modal
-    if state.audit_modal_open {
-        let mut open = true;
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            open = false;
-        }
-        enum AuditAction {
-            MergeDup(usize),
-            UseVocabTrans(usize),
-            UseExprTrans(usize),
-        }
-        let mut audit_action: Option<AuditAction> = None;
-        egui::Window::new("重复词条与同词异译交互式处理")
-            .open(&mut open)
-            .default_size([660.0, 440.0])
-            .resizable(true)
-            .show(ui.ctx(), |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "重复词条 {} 组 · 释义冲突 {} 组",
-                        state.last_duplicates.len(),
-                        state.last_conflicts.len()
-                    ))
-                    .strong()
-                    .color(BRAND_TEAL),
-                );
-                ui.separator();
-                ScrollArea::vertical()
-                    .id_salt("resource_audit_modal_scroll")
-                    .show(ui, |ui| {
-                        if state.last_duplicates.is_empty() && state.last_conflicts.is_empty() {
-                            ui.colored_label(SUCCESS_GREEN, "✓ 未检测到重复词条或释义冲突！");
-                        }
-                        if !state.last_duplicates.is_empty() {
-                            ui.strong("重复词条:");
-                            for (i, d) in state.last_duplicates.iter().enumerate() {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.colored_label(WARN_AMBER, format!("[{}] {}", d.table, d.term));
-                                    ui.monospace(&d.id);
-                                    ui.weak(format!("与 {} 重复", d.duplicate_in));
-                                    if let Some(keep_id) = d.duplicate_in.split(':').nth(1) {
-                                        if ui
-                                            .small_button(format!("合并至 {keep_id} 并删除"))
-                                            .clicked()
-                                        {
-                                            audit_action = Some(AuditAction::MergeDup(i));
-                                        }
-                                    }
-                                });
-                            }
-                            ui.add_space(8.0);
-                        }
-                        if !state.last_conflicts.is_empty() {
-                            ui.strong("同词异译冲突:");
-                            for (i, c) in state.last_conflicts.iter().enumerate() {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.colored_label(DANGER_RED, &c.term);
-                                    ui.label(format!(
-                                        "词汇({})={} vs 表达({})={}",
-                                        c.vocab_id, c.vocab_translation, c.expr_id, c.expr_translation
-                                    ));
-                                    if ui.small_button("以词汇释义为准").clicked() {
-                                        audit_action = Some(AuditAction::UseVocabTrans(i));
-                                    }
-                                    if ui.small_button("以表达释义为准").clicked() {
-                                        audit_action = Some(AuditAction::UseExprTrans(i));
-                                    }
-                                });
-                            }
-                        }
-                    });
-            });
-        if let Some(act) = audit_action {
-            match act {
-                AuditAction::MergeDup(i) => {
-                    if let Some(d) = state.last_duplicates.get(i) {
-                        if let Some(keep_id) = d.duplicate_in.split(':').nth(1) {
-                            undo_pushed = true;
-                            store.push_undo();
-                            let kind = if d.table == "vocab" {
-                                ResourceKind::Vocab
-                            } else {
-                                ResourceKind::Expression
-                            };
-                            rewrite_resource_id_across_bundle(&mut store.bundle, kind, &d.id, keep_id);
-                            if d.table == "vocab" {
-                                store.bundle.vocab.retain(|v| v.id != d.id);
-                            } else {
-                                store.bundle.expressions.retain(|e| e.id != d.id);
-                            }
-                        }
-                    }
-                }
-                AuditAction::UseVocabTrans(i) => {
-                    if let Some(c) = state.last_conflicts.get(i) {
-                        undo_pushed = true;
-                        store.push_undo();
-                        if let Some(e) = store
-                            .bundle
-                            .expressions
-                            .iter_mut()
-                            .find(|e| e.id == c.expr_id)
-                        {
-                            e.translation = c.vocab_translation.clone();
-                        }
-                    }
-                }
-                AuditAction::UseExprTrans(i) => {
-                    if let Some(c) = state.last_conflicts.get(i) {
-                        undo_pushed = true;
-                        store.push_undo();
-                        if let Some(v) = store
-                            .bundle
-                            .vocab
-                            .iter_mut()
-                            .find(|v| v.id == c.vocab_id)
-                        {
-                            v.translation = c.expr_translation.clone();
-                        }
-                    }
-                }
-            }
-            state.last_duplicates = detect_duplicates(&store.bundle);
-            state.last_conflicts = detect_term_conflicts(&store.bundle);
-        }
-        if !open {
-            state.audit_modal_open = false;
-        }
-    }
+    show_resource_audit_modal(ui, store, state, &mut undo_pushed);
 
     if undo_pushed {
         state.pending_row_undo = None;
         state.undo_last_touch = None;
         state.filter_cache_valid = false;
     } else if let Some(last) = state.undo_last_touch {
-        if !ui.ctx().wants_keyboard_input() || last.elapsed() >= Duration::from_millis(800) {
+        if !ui.ctx().egui_wants_keyboard_input() || last.elapsed() >= Duration::from_millis(800) {
             state.flush_pending_row_undo(store);
         }
     }
     GitLibraryAction::None
+}
+
+fn show_resources_search_actions(
+    ui: &mut Ui,
+    store: &mut CourseStore,
+    state: &mut ResourcesState,
+    undo_pushed: &mut bool,
+) {
+    let p = palette(ui.ctx());
+    ui.add(Icon::Search.widget(14.0, p.text_muted));
+    let sw = clamped_width(ui, 220.0, 120.0);
+    ui.add(
+        TextEdit::singleline(&mut state.search)
+            .hint_text("按 ID / 词条 / 翻译 / 标签过滤...")
+            .desired_width(sw),
+    );
+    if primary_button(ui, Some(Icon::Plus), "新增条目").clicked() {
+        *undo_pushed = true;
+        store.push_undo();
+        match state.tab {
+            ResourceTab::Vocab => {
+                store.bundle.vocab.push(VocabEntry {
+                    id: CourseBundle::next_short_id("w"),
+                    term: "new_word".to_string(),
+                    translation: String::new(),
+                    ..Default::default()
+                });
+            }
+            ResourceTab::Expressions => {
+                store.bundle.expressions.push(ExpressionEntry {
+                    id: CourseBundle::next_short_id("e"),
+                    term: "new_expression".to_string(),
+                    translation: String::new(),
+                    ..Default::default()
+                });
+            }
+            ResourceTab::Grammar => {
+                store.bundle.grammar_points.push(GrammarPoint {
+                    id: CourseBundle::next_short_id("g"),
+                    title: "新语法点".to_string(),
+                    ..Default::default()
+                });
+            }
+            ResourceTab::GitLibrary => {}
+        }
+        state.notice = None;
+    }
+
+    if !state.selected_ids.is_empty()
+        && danger_button(
+            ui,
+            Some(Icon::Trash),
+            &format!("批量删除 ({})", state.selected_ids.len()),
+        )
+        .clicked()
+    {
+        let ids: Vec<String> = state.selected_ids.iter().cloned().collect();
+        let mut blocked = Vec::new();
+        let mut deletable = Vec::new();
+        let kind = match state.tab {
+            ResourceTab::Vocab => ResourceKind::Vocab,
+            ResourceTab::Expressions => ResourceKind::Expression,
+            ResourceTab::Grammar => ResourceKind::GrammarPoint,
+            ResourceTab::GitLibrary => ResourceKind::Vocab,
+        };
+        for id in ids {
+            let refs = store.bundle.find_resource_references(kind, &id);
+            if refs.is_empty() {
+                deletable.push(id);
+            } else {
+                blocked.push(id);
+            }
+        }
+        if !deletable.is_empty() {
+            *undo_pushed = true;
+            store.push_undo();
+            match state.tab {
+                ResourceTab::Vocab => store.bundle.vocab.retain(|v| !deletable.contains(&v.id)),
+                ResourceTab::Expressions => store
+                    .bundle
+                    .expressions
+                    .retain(|e| !deletable.contains(&e.id)),
+                ResourceTab::Grammar => store
+                    .bundle
+                    .grammar_points
+                    .retain(|g| !deletable.contains(&g.id)),
+                ResourceTab::GitLibrary => {}
+            }
+        }
+        state.selected_ids.clear();
+        if blocked.is_empty() {
+            state.notice = Some((format!("已批量删除 {} 条资源", deletable.len()), false));
+        } else {
+            state.notice = Some((
+                format!(
+                    "已删除 {} 条；{} 条因仍被课时引用而被保护跳过（{}）",
+                    deletable.len(),
+                    blocked.len(),
+                    blocked.join(", ")
+                ),
+                true,
+            ));
+        }
+    }
+}
+
+fn show_resources_csv_actions(
+    ui: &mut Ui,
+    store: &mut CourseStore,
+    state: &mut ResourcesState,
+    undo_pushed: &mut bool,
+) {
+    ui.separator();
+    match state.tab {
+        ResourceTab::Vocab => {
+            if secondary_button(ui, Some(Icon::Upload), "导出 CSV").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("vocab.csv")
+                    .add_filter("CSV", &["csv"])
+                    .save_file()
+                {
+                    match export_vocab_csv(&store.bundle.vocab, &path) {
+                        Ok(()) => {
+                            state.notice = Some((format!("已导出 CSV: {}", path.display()), false));
+                        }
+                        Err(e) => state.notice = Some((format!("导出失败: {e}"), true)),
+                    }
+                }
+            }
+            if secondary_button(ui, Some(Icon::Download), "导入 CSV").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("CSV", &["csv"])
+                    .pick_file()
+                {
+                    match import_vocab_csv(&path) {
+                        Ok(rows) => {
+                            *undo_pushed = true;
+                            store.push_undo();
+                            let (merged, touched) = turna_course_core::merge_vocab_csv_rows(
+                                &store.bundle.vocab,
+                                rows,
+                                false,
+                            );
+                            store.bundle.vocab = merged;
+                            state.notice = Some((
+                                format!("导入词汇 CSV 成功：合并 {touched} 条（保留扩展字段）"),
+                                false,
+                            ));
+                        }
+                        Err(e) => state.notice = Some((format!("导入失败: {e}"), true)),
+                    }
+                }
+            }
+        }
+        ResourceTab::Expressions => {
+            if secondary_button(ui, Some(Icon::Upload), "导出 CSV").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("expressions.csv")
+                    .add_filter("CSV", &["csv"])
+                    .save_file()
+                {
+                    match export_expressions_csv(&store.bundle.expressions, &path) {
+                        Ok(()) => {
+                            state.notice = Some((format!("已导出 CSV: {}", path.display()), false));
+                        }
+                        Err(e) => state.notice = Some((format!("导出失败: {e}"), true)),
+                    }
+                }
+            }
+            if secondary_button(ui, Some(Icon::Download), "导入 CSV").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("CSV", &["csv"])
+                    .pick_file()
+                {
+                    match import_expressions_csv(&store.bundle.expressions, &path) {
+                        Ok((merged, count)) => {
+                            *undo_pushed = true;
+                            store.push_undo();
+                            store.bundle.expressions = merged;
+                            state.notice =
+                                Some((format!("导入表达 CSV 成功：合并 {count} 条"), false));
+                        }
+                        Err(e) => state.notice = Some((format!("导入失败: {e}"), true)),
+                    }
+                }
+            }
+        }
+        ResourceTab::Grammar => {
+            if secondary_button(ui, Some(Icon::Upload), "导出 CSV").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("grammar_points.csv")
+                    .add_filter("CSV", &["csv"])
+                    .save_file()
+                {
+                    match export_grammar_csv(&store.bundle.grammar_points, &path) {
+                        Ok(()) => {
+                            state.notice = Some((format!("已导出 CSV: {}", path.display()), false));
+                        }
+                        Err(e) => state.notice = Some((format!("导出失败: {e}"), true)),
+                    }
+                }
+            }
+            if secondary_button(ui, Some(Icon::Download), "导入 CSV").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("CSV", &["csv"])
+                    .pick_file()
+                {
+                    match import_grammar_csv(&store.bundle.grammar_points, &path) {
+                        Ok((merged, count)) => {
+                            *undo_pushed = true;
+                            store.push_undo();
+                            store.bundle.grammar_points = merged;
+                            state.notice =
+                                Some((format!("导入语法 CSV 成功：合并 {count} 条"), false));
+                        }
+                        Err(e) => state.notice = Some((format!("导入失败: {e}"), true)),
+                    }
+                }
+            }
+        }
+        ResourceTab::GitLibrary => {}
+    }
+}
+
+fn show_resources_pack_actions(
+    ui: &mut Ui,
+    store: &mut CourseStore,
+    state: &mut ResourcesState,
+    undo_pushed: &mut bool,
+) {
+    if secondary_button(ui, Some(Icon::Search), "查重与释义冲突").clicked() {
+        state.last_duplicates = detect_duplicates(&store.bundle);
+        state.last_conflicts = detect_term_conflicts(&store.bundle);
+        state.audit_modal_open = true;
+        state.notice = Some((
+            format!(
+                "查重 {} 组，释义冲突 {} 组",
+                state.last_duplicates.len(),
+                state.last_conflicts.len()
+            ),
+            !state.last_duplicates.is_empty() || !state.last_conflicts.is_empty(),
+        ));
+    }
+
+    if secondary_button(ui, Some(Icon::Package), "导出资源包").clicked() {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name("turna_resources.json")
+            .add_filter("JSON", &["json"])
+            .save_file()
+        {
+            match export_resource_pack(&store.bundle, &path) {
+                Ok(()) => {
+                    state.notice = Some((format!("已导出资源包: {}", path.display()), false));
+                }
+                Err(e) => state.notice = Some((format!("导出资源包失败: {e}"), true)),
+            }
+        }
+    }
+    ui.checkbox(&mut state.pack_replace_mode, "替换模式");
+    if secondary_button(ui, Some(Icon::Download), "导入资源包").clicked() {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("JSON", &["json"])
+            .pick_file()
+        {
+            *undo_pushed = true;
+            store.push_undo();
+            match import_resource_pack(&mut store.bundle, &path, state.pack_replace_mode) {
+                Ok(c) => {
+                    let mode_lbl = if state.pack_replace_mode {
+                        "完全替换"
+                    } else {
+                        "合并"
+                    };
+                    state.notice = Some((
+                        format!(
+                            "导入资源包（{mode_lbl}）：词汇 {}，表达 {}，语法 {}",
+                            c.vocab, c.expressions, c.grammar_points
+                        ),
+                        false,
+                    ));
+                }
+                Err(e) => {
+                    store.undo();
+                    state.notice = Some((format!("导入资源包失败: {e}"), true));
+                }
+            }
+        }
+    }
+}
+
+fn show_gp_practice_modal(ui: &mut Ui, store: &mut CourseStore, state: &mut ResourcesState) {
+    let Some(gp_id) = state.practice_editor_grammar_id.clone() else {
+        return;
+    };
+    let mut open = true;
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        open = false;
+    }
+    state.ensure_opts_cache(store);
+    let vocab_opts = &state.cached_vocab_opts;
+    let expr_opts = &state.cached_expr_opts;
+    let grammar_opts = &state.cached_grammar_opts;
+    let cdir = store.course_dir.clone();
+    let mut media_err: Option<String> = None;
+    let mut practice_changed = false;
+
+    responsive_window(
+        format!("语法点配套练习 ({gp_id})"),
+        ui.ctx(),
+        [760.0, 520.0],
+    )
+    .open(&mut open)
+    .resizable(true)
+    .show(ui.ctx(), |ui| {
+        let p_gp = palette(ui.ctx());
+        if let Some(gp) = store
+            .bundle
+            .grammar_points
+            .iter_mut()
+            .find(|g| g.id == gp_id)
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("语法点：{}", gp.title));
+                let cw = clamped_width(ui, 200.0, 120.0);
+                ComboBox::from_id_salt("gp_practice_add_type")
+                    .selected_text(format!(
+                        "{} ({})",
+                        state.practice_add_type.label(),
+                        state.practice_add_type.as_str()
+                    ))
+                    .width(cw)
+                    .show_ui(ui, |ui| {
+                        for it in InteractionType::ALL {
+                            ui.selectable_value(
+                                &mut state.practice_add_type,
+                                *it,
+                                format!("{} ({})", it.label(), it.as_str()),
+                            );
+                        }
+                    });
+                if ui.small_button("+ 新增题项").clicked() {
+                    gp.practice_items
+                        .push(state.practice_add_type.default_item_json());
+                    practice_changed = true;
+                }
+            });
+            ui.separator();
+            ScrollArea::vertical()
+                .id_salt("gp_practice_scroll")
+                .show(ui, |ui| {
+                    let list = &mut gp.practice_items;
+                    let len = list.len();
+                    if !list.is_empty() {
+                        let mut rm = None;
+                        let mut swap_pair = None;
+                        for (idx, item) in list.iter_mut().enumerate() {
+                            let rt = item
+                                .get("runtimeType")
+                                .and_then(Value::as_str)
+                                .unwrap_or("item")
+                                .to_string();
+                            let rt_lbl = InteractionType::from_str_opt(&rt)
+                                .map(|t| t.label())
+                                .unwrap_or(rt.as_str());
+                            inset_panel(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    soft_badge(
+                                        ui,
+                                        &format!("#{} · {rt_lbl}", idx + 1),
+                                        p_gp.accent_text,
+                                    );
+                                    if idx > 0 && ui.small_button("↑").clicked() {
+                                        swap_pair = Some((idx - 1, idx));
+                                    }
+                                    if idx + 1 < len && ui.small_button("↓").clicked() {
+                                        swap_pair = Some((idx, idx + 1));
+                                    }
+                                    if ui.small_button("删").clicked() {
+                                        rm = Some(idx);
+                                    }
+                                });
+                                if show_interaction_item_editor(
+                                    ui,
+                                    item,
+                                    vocab_opts,
+                                    expr_opts,
+                                    grammar_opts,
+                                    &format!("gp_{gp_id}_{idx}"),
+                                    cdir.as_deref(),
+                                    &mut media_err,
+                                ) {
+                                    practice_changed = true;
+                                }
+                            });
+                            ui.add_space(5.0);
+                        }
+                        if let Some((a, b)) = swap_pair {
+                            list.swap(a, b);
+                            practice_changed = true;
+                        } else if let Some(i) = rm {
+                            list.remove(i);
+                            practice_changed = true;
+                        }
+                    } else {
+                        ui.weak("暂无配套练习题，点击上方选择 17 种题型新增。");
+                    }
+                });
+        }
+    });
+    if practice_changed {
+        store.mark_resources_mutated();
+    }
+    if let Some(err) = media_err {
+        state.notice = Some((err, true));
+    }
+    if !open {
+        state.practice_editor_grammar_id = None;
+    }
+}
+
+fn show_replace_delete_wizard(
+    ui: &mut Ui,
+    store: &mut CourseStore,
+    state: &mut ResourcesState,
+    undo_pushed: &mut bool,
+) {
+    let Some(mut wiz) = state.pending_replace_delete.take() else {
+        return;
+    };
+    let mut open = true;
+    let mut close_now = false;
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        open = false;
+    }
+    state.ensure_opts_cache(store);
+    let all_opts: &[(String, String)] = match wiz.kind {
+        ResourceKind::Vocab => &state.cached_vocab_opts,
+        ResourceKind::Expression => &state.cached_expr_opts,
+        ResourceKind::GrammarPoint => &state.cached_grammar_opts,
+    };
+    if wiz.replacement_id.is_empty() {
+        if let Some((first_id, _)) = all_opts.iter().find(|(id, _)| id != &wiz.target_id) {
+            wiz.replacement_id = first_id.clone();
+        }
+    }
+    let picker_q = state.replace_picker_search.trim().to_lowercase();
+    let filtered_opts: Vec<usize> = all_opts
+        .iter()
+        .enumerate()
+        .filter(|(_, (id, lbl))| {
+            id != &wiz.target_id && (picker_q.is_empty() || lbl.to_lowercase().contains(&picker_q))
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    responsive_window("替换引用并删除资源", ui.ctx(), [540.0, 420.0])
+        .open(&mut open)
+        .resizable(true)
+        .show(ui.ctx(), |ui| {
+            let p_rd = palette(ui.ctx());
+            ui.colored_label(
+                p_rd.warn,
+                format!(
+                    "资源 `{}` 仍被 {} 处引用，无法直接删除：",
+                    wiz.target_id,
+                    wiz.references.len()
+                ),
+            );
+            ScrollArea::vertical()
+                .id_salt("ref_del_list")
+                .max_height(100.0)
+                .show(ui, |ui| {
+                    for r in wiz.references.iter().take(20) {
+                        ui.monospace(r);
+                    }
+                });
+            ui.separator();
+            let cur_lbl = all_opts
+                .iter()
+                .find(|(id, _)| id == &wiz.replacement_id)
+                .map(|(_, l)| l.as_str())
+                .unwrap_or("(无可用替换项)");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("替换为:");
+                ui.strong(cur_lbl);
+            });
+            ui.add(
+                TextEdit::singleline(&mut state.replace_picker_search)
+                    .hint_text("搜索替换词条 / ID...")
+                    .desired_width(clamped_width(ui, 320.0, 140.0)),
+            );
+            ScrollArea::vertical()
+                .id_salt("replace_res_picker_scroll")
+                .max_height(130.0)
+                .show_rows(ui, 22.0, filtered_opts.len(), |ui, range| {
+                    for row_i in range {
+                        let opt_idx = filtered_opts[row_i];
+                        let (ref id, ref lbl) = all_opts[opt_idx];
+                        ui.push_id(opt_idx, |ui| {
+                            let selected = wiz.replacement_id == *id;
+                            if ui.selectable_label(selected, lbl).clicked() {
+                                wiz.replacement_id = id.clone();
+                            }
+                        });
+                    }
+                });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !wiz.replacement_id.is_empty(),
+                        egui::Button::new("替换全部引用并删除 (支持 Undo)"),
+                    )
+                    .clicked()
+                {
+                    *undo_pushed = true;
+                    store.push_undo();
+                    let replaced = rewrite_resource_id_across_bundle(
+                        &mut store.bundle,
+                        wiz.kind,
+                        &wiz.target_id,
+                        &wiz.replacement_id,
+                    );
+                    match wiz.kind {
+                        ResourceKind::Vocab => {
+                            store.bundle.vocab.retain(|v| v.id != wiz.target_id);
+                        }
+                        ResourceKind::Expression => {
+                            store.bundle.expressions.retain(|e| e.id != wiz.target_id);
+                        }
+                        ResourceKind::GrammarPoint => {
+                            store
+                                .bundle
+                                .grammar_points
+                                .retain(|g| g.id != wiz.target_id);
+                        }
+                    }
+                    state.notice = Some((
+                        format!(
+                            "已将 {} 处引用由 `{}` 替换为 `{}` 并删除原资源",
+                            replaced, wiz.target_id, wiz.replacement_id
+                        ),
+                        false,
+                    ));
+                    close_now = true;
+                }
+                if ui.button("取消").clicked() {
+                    close_now = true;
+                }
+            });
+        });
+    if close_now || !open {
+        state.replace_picker_search.clear();
+    } else {
+        state.pending_replace_delete = Some(wiz);
+    }
+}
+
+fn show_resource_audit_modal(
+    ui: &mut Ui,
+    store: &mut CourseStore,
+    state: &mut ResourcesState,
+    undo_pushed: &mut bool,
+) {
+    if !state.audit_modal_open {
+        return;
+    }
+    let mut open = true;
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        open = false;
+    }
+    enum AuditAction {
+        MergeDup(usize),
+        UseVocabTrans(usize),
+        UseExprTrans(usize),
+    }
+    let mut audit_action: Option<AuditAction> = None;
+    egui::Window::new("重复词条与同词异译交互式处理")
+        .open(&mut open)
+        .default_size([660.0, 440.0])
+        .resizable(true)
+        .show(ui.ctx(), |ui| {
+            ui.label(
+                RichText::new(format!(
+                    "重复词条 {} 组 · 释义冲突 {} 组",
+                    state.last_duplicates.len(),
+                    state.last_conflicts.len()
+                ))
+                .strong()
+                .color(BRAND_TEAL),
+            );
+            ui.separator();
+            ScrollArea::vertical()
+                .id_salt("resource_audit_modal_scroll")
+                .show(ui, |ui| {
+                    if state.last_duplicates.is_empty() && state.last_conflicts.is_empty() {
+                        ui.colored_label(SUCCESS_GREEN, "✓ 未检测到重复词条或释义冲突！");
+                    }
+                    if !state.last_duplicates.is_empty() {
+                        ui.strong("重复词条:");
+                        for (i, d) in state.last_duplicates.iter().enumerate() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.colored_label(WARN_AMBER, format!("[{}] {}", d.table, d.term));
+                                ui.monospace(&d.id);
+                                ui.weak(format!("与 {} 重复", d.duplicate_in));
+                                if let Some(keep_id) = d.duplicate_in.split(':').nth(1) {
+                                    if ui
+                                        .small_button(format!("合并至 {keep_id} 并删除"))
+                                        .clicked()
+                                    {
+                                        audit_action = Some(AuditAction::MergeDup(i));
+                                    }
+                                }
+                            });
+                        }
+                        ui.add_space(8.0);
+                    }
+                    if !state.last_conflicts.is_empty() {
+                        ui.strong("同词异译冲突:");
+                        for (i, c) in state.last_conflicts.iter().enumerate() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.colored_label(DANGER_RED, &c.term);
+                                ui.label(format!(
+                                    "词汇({})={} vs 表达({})={}",
+                                    c.vocab_id, c.vocab_translation, c.expr_id, c.expr_translation
+                                ));
+                                if ui.small_button("以词汇释义为准").clicked() {
+                                    audit_action = Some(AuditAction::UseVocabTrans(i));
+                                }
+                                if ui.small_button("以表达释义为准").clicked() {
+                                    audit_action = Some(AuditAction::UseExprTrans(i));
+                                }
+                            });
+                        }
+                    }
+                });
+        });
+    if let Some(act) = audit_action {
+        match act {
+            AuditAction::MergeDup(i) => {
+                if let Some(d) = state.last_duplicates.get(i) {
+                    if let Some(keep_id) = d.duplicate_in.split(':').nth(1) {
+                        *undo_pushed = true;
+                        store.push_undo();
+                        let kind = if d.table == "vocab" {
+                            ResourceKind::Vocab
+                        } else {
+                            ResourceKind::Expression
+                        };
+                        rewrite_resource_id_across_bundle(&mut store.bundle, kind, &d.id, keep_id);
+                        if d.table == "vocab" {
+                            store.bundle.vocab.retain(|v| v.id != d.id);
+                        } else {
+                            store.bundle.expressions.retain(|e| e.id != d.id);
+                        }
+                    }
+                }
+            }
+            AuditAction::UseVocabTrans(i) => {
+                if let Some(c) = state.last_conflicts.get(i) {
+                    *undo_pushed = true;
+                    store.push_undo();
+                    if let Some(e) = store
+                        .bundle
+                        .expressions
+                        .iter_mut()
+                        .find(|e| e.id == c.expr_id)
+                    {
+                        e.translation = c.vocab_translation.clone();
+                    }
+                }
+            }
+            AuditAction::UseExprTrans(i) => {
+                if let Some(c) = state.last_conflicts.get(i) {
+                    *undo_pushed = true;
+                    store.push_undo();
+                    if let Some(v) = store.bundle.vocab.iter_mut().find(|v| v.id == c.vocab_id) {
+                        v.translation = c.expr_translation.clone();
+                    }
+                }
+            }
+        }
+        state.last_duplicates = detect_duplicates(&store.bundle);
+        state.last_conflicts = detect_term_conflicts(&store.bundle);
+    }
+    if !open {
+        state.audit_modal_open = false;
+    }
 }
 
 const RESOURCE_ROW_H: f32 = 26.0;
@@ -1248,247 +1305,24 @@ fn show_vocab_table(
                                 |ui| {
                                     ui.spacing_mut().item_spacing.x = RESOURCE_COL_GAP;
 
-                                    fixed_cell(ui, COLS[0].1, RESOURCE_ROW_H, |ui| {
-                                        let mut sel = state.selected_ids.contains(&v.id);
-                                        if ui.checkbox(&mut sel, "").changed() {
-                                            if sel {
-                                                state.selected_ids.insert(v.id.clone());
-                                            } else {
-                                                state.selected_ids.remove(&v.id);
-                                            }
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[1].1, RESOURCE_ROW_H, |ui| {
-                                        ui.monospace(&v.id);
-                                    });
-                                    fixed_cell(ui, COLS[2].1, RESOURCE_ROW_H, |ui| {
-                                        if ui
-                                            .add(TextEdit::singleline(&mut v.term).desired_width(115.0))
-                                            .changed()
-                                        {
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[3].1, RESOURCE_ROW_H, |ui| {
-                                        if ui
-                                            .add(
-                                                TextEdit::singleline(&mut v.translation)
-                                                    .desired_width(125.0),
-                                            )
-                                            .changed()
-                                        {
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[4].1, RESOURCE_ROW_H, |ui| {
-                                        let mut pron = v.pronunciation.clone().unwrap_or_default();
-                                        if ui
-                                            .add(
-                                                TextEdit::singleline(&mut pron)
-                                                    .hint_text("音标/读音")
-                                                    .desired_width(90.0),
-                                            )
-                                            .changed()
-                                        {
-                                            v.pronunciation = if pron.trim().is_empty() {
-                                                None
-                                            } else {
-                                                Some(pron)
-                                            };
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[5].1, RESOURCE_ROW_H, |ui| {
-                                        let mut cur_pos = v
-                                            .extra
-                                            .get("pos")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("")
-                                            .to_string();
-                                        let pos_label = POS_CHOICES
-                                            .iter()
-                                            .find(|(k, _)| *k == cur_pos.as_str())
-                                            .map(|(_, l)| *l)
-                                            .unwrap_or(cur_pos.as_str());
-                                        let prev_pos = cur_pos.clone();
-                                        ComboBox::from_id_salt(("v_pos", idx))
-                                            .selected_text(pos_label)
-                                            .width(105.0)
-                                            .show_ui(ui, |ui| {
-                                                for (k, l) in POS_CHOICES {
-                                                    ui.selectable_value(
-                                                        &mut cur_pos,
-                                                        (*k).to_string(),
-                                                        *l,
-                                                    );
-                                                }
-                                            });
-                                        if cur_pos != prev_pos {
-                                            if cur_pos.is_empty() {
-                                                v.extra.remove("pos");
-                                            } else {
-                                                v.extra.insert(
-                                                    "pos".to_string(),
-                                                    Value::String(cur_pos),
-                                                );
-                                            }
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[6].1, RESOURCE_ROW_H, |ui| {
-                                        let mut lvl = v.level.clone().unwrap_or_default();
-                                        if ui
-                                            .add(TextEdit::singleline(&mut lvl).desired_width(48.0))
-                                            .changed()
-                                        {
-                                            v.level = if lvl.trim().is_empty() {
-                                                None
-                                            } else {
-                                                Some(lvl)
-                                            };
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[7].1, RESOURCE_ROW_H, |ui| {
-                                        let mut tags_edit = v.tags.join(", ");
-                                        if ui
-                                            .add(
-                                                TextEdit::singleline(&mut tags_edit)
-                                                    .desired_width(110.0),
-                                            )
-                                            .changed()
-                                        {
-                                            v.tags = tags_edit
-                                                .split(',')
-                                                .map(str::trim)
-                                                .filter(|s| !s.is_empty())
-                                                .map(ToString::to_string)
-                                                .collect();
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[8].1, RESOURCE_ROW_H, |ui| {
-                                        let mut audio = v
-                                            .extra
-                                            .get("audioAsset")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("")
-                                            .to_string();
-                                        if ui
-                                            .add(
-                                                TextEdit::singleline(&mut audio)
-                                                    .desired_width(96.0),
-                                            )
-                                            .changed()
-                                        {
-                                            if audio.trim().is_empty() {
-                                                v.extra.remove("audioAsset");
-                                            } else {
-                                                v.extra.insert(
-                                                    "audioAsset".to_string(),
-                                                    Value::String(audio.clone()),
-                                                );
-                                            }
-                                            row_changed = true;
-                                        }
-                                        if ui.small_button("📁").on_hover_text("选择音频").clicked()
-                                        {
-                                            if let Ok(Some(rel)) = pick_course_media_file(
-                                                course_dir,
-                                                MediaKind::Audio,
-                                                Some("audio"),
-                                            ) {
-                                                v.extra.insert(
-                                                    "audioAsset".to_string(),
-                                                    Value::String(rel),
-                                                );
-                                                row_changed = true;
-                                            }
-                                        }
-                                        if let Some(a) =
-                                            v.extra.get("audioAsset").and_then(Value::as_str)
-                                        {
-                                            if !a.is_empty() {
-                                                show_audio_preview_bar_for_lang(
-                                                    ui, course_dir, &lang, a,
-                                                );
-                                            }
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[9].1, RESOURCE_ROW_H, |ui| {
-                                        let mut intro = v
-                                            .extra
-                                            .get("introducedInLessonId")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("")
-                                            .to_string();
-                                        if ui
-                                            .add(
-                                                TextEdit::singleline(&mut intro)
-                                                    .hint_text("引入课 ID")
-                                                    .desired_width(88.0),
-                                            )
-                                            .changed()
-                                        {
-                                            if intro.trim().is_empty() {
-                                                v.extra.remove("introducedInLessonId");
-                                            } else {
-                                                v.extra.insert(
-                                                    "introducedInLessonId".to_string(),
-                                                    Value::String(intro),
-                                                );
-                                            }
-                                            row_changed = true;
-                                        }
-                                        let mut goal = v
-                                            .extra
-                                            .get("learningGoal")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("")
-                                            .to_string();
-                                        let prev_goal = goal.clone();
-                                        ComboBox::from_id_salt(("vocab_goal", idx))
-                                            .selected_text(match goal.as_str() {
-                                                "recognition" => "认读 (recognition)",
-                                                "production" => "产出 (production)",
-                                                "" => "（默认）",
-                                                other => other,
-                                            })
-                                            .width(104.0)
-                                            .show_ui(ui, |ui| {
-                                                ui.selectable_value(
-                                                    &mut goal,
-                                                    String::new(),
-                                                    "（默认）",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut goal,
-                                                    "recognition".to_string(),
-                                                    "认读 (recognition)",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut goal,
-                                                    "production".to_string(),
-                                                    "产出 (production)",
-                                                );
-                                            });
-                                        if goal != prev_goal {
-                                            if goal.is_empty() {
-                                                v.extra.remove("learningGoal");
-                                            } else {
-                                                v.extra.insert(
-                                                    "learningGoal".to_string(),
-                                                    Value::String(goal),
-                                                );
-                                            }
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[10].1, RESOURCE_ROW_H, |ui| {
-                                        if ui.small_button("🗑").clicked() {
-                                            delete_idx = Some(idx);
-                                        }
-                                    });
+                                    show_vocab_basic_cells(
+                                        ui,
+                                        v,
+                                        idx,
+                                        COLS,
+                                        &mut state.selected_ids,
+                                        &mut row_changed,
+                                    );
+                                    show_vocab_extra_cells(
+                                        ui,
+                                        v,
+                                        idx,
+                                        COLS,
+                                        course_dir,
+                                        &lang,
+                                        &mut delete_idx,
+                                        &mut row_changed,
+                                    );
                                 },
                             );
                         });
@@ -1530,7 +1364,9 @@ fn show_vocab_table(
     if let Some(idx) = delete_idx {
         state.flush_pending_row_undo(store);
         let id = store.bundle.vocab[idx].id.clone();
-        let refs = store.bundle.find_resource_references(ResourceKind::Vocab, &id);
+        let refs = store
+            .bundle
+            .find_resource_references(ResourceKind::Vocab, &id);
         if !refs.is_empty() {
             state.pending_replace_delete = Some(PendingReplaceDelete {
                 kind: ResourceKind::Vocab,
@@ -1545,6 +1381,226 @@ fn show_vocab_table(
             state.notice = Some((format!("已删除词汇 `{id}`"), false));
         }
     }
+}
+
+fn show_vocab_basic_cells(
+    ui: &mut Ui,
+    v: &mut VocabEntry,
+    idx: usize,
+    cols: &[(&str, f32)],
+    selected_ids: &mut BTreeSet<String>,
+    row_changed: &mut bool,
+) {
+    fixed_cell(ui, cols[0].1, RESOURCE_ROW_H, |ui| {
+        let mut sel = selected_ids.contains(&v.id);
+        if ui.checkbox(&mut sel, "").changed() {
+            if sel {
+                selected_ids.insert(v.id.clone());
+            } else {
+                selected_ids.remove(&v.id);
+            }
+        }
+    });
+    fixed_cell(ui, cols[1].1, RESOURCE_ROW_H, |ui| {
+        ui.monospace(&v.id);
+    });
+    fixed_cell(ui, cols[2].1, RESOURCE_ROW_H, |ui| {
+        if ui
+            .add(TextEdit::singleline(&mut v.term).desired_width(115.0))
+            .changed()
+        {
+            *row_changed = true;
+        }
+    });
+    fixed_cell(ui, cols[3].1, RESOURCE_ROW_H, |ui| {
+        if ui
+            .add(TextEdit::singleline(&mut v.translation).desired_width(125.0))
+            .changed()
+        {
+            *row_changed = true;
+        }
+    });
+    fixed_cell(ui, cols[4].1, RESOURCE_ROW_H, |ui| {
+        let mut pron = v.pronunciation.clone().unwrap_or_default();
+        if ui
+            .add(
+                TextEdit::singleline(&mut pron)
+                    .hint_text("音标/读音")
+                    .desired_width(90.0),
+            )
+            .changed()
+        {
+            v.pronunciation = if pron.trim().is_empty() {
+                None
+            } else {
+                Some(pron)
+            };
+            *row_changed = true;
+        }
+    });
+    fixed_cell(ui, cols[5].1, RESOURCE_ROW_H, |ui| {
+        let mut cur_pos = v
+            .extra
+            .get("pos")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let pos_label = POS_CHOICES
+            .iter()
+            .find(|(k, _)| *k == cur_pos.as_str())
+            .map(|(_, l)| *l)
+            .unwrap_or(cur_pos.as_str());
+        let prev_pos = cur_pos.clone();
+        ComboBox::from_id_salt(("v_pos", idx))
+            .selected_text(pos_label)
+            .width(105.0)
+            .show_ui(ui, |ui| {
+                for (k, l) in POS_CHOICES {
+                    ui.selectable_value(&mut cur_pos, (*k).to_string(), *l);
+                }
+            });
+        if cur_pos != prev_pos {
+            if cur_pos.is_empty() {
+                v.extra.remove("pos");
+            } else {
+                v.extra.insert("pos".to_string(), Value::String(cur_pos));
+            }
+            *row_changed = true;
+        }
+    });
+    fixed_cell(ui, cols[6].1, RESOURCE_ROW_H, |ui| {
+        let mut lvl = v.level.clone().unwrap_or_default();
+        if ui
+            .add(TextEdit::singleline(&mut lvl).desired_width(48.0))
+            .changed()
+        {
+            v.level = if lvl.trim().is_empty() {
+                None
+            } else {
+                Some(lvl)
+            };
+            *row_changed = true;
+        }
+    });
+    fixed_cell(ui, cols[7].1, RESOURCE_ROW_H, |ui| {
+        let mut tags_edit = v.tags.join(", ");
+        if ui
+            .add(TextEdit::singleline(&mut tags_edit).desired_width(110.0))
+            .changed()
+        {
+            v.tags = tags_edit
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            *row_changed = true;
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_vocab_extra_cells(
+    ui: &mut Ui,
+    v: &mut VocabEntry,
+    idx: usize,
+    cols: &[(&str, f32)],
+    course_dir: Option<&std::path::Path>,
+    lang: &str,
+    delete_idx: &mut Option<usize>,
+    row_changed: &mut bool,
+) {
+    fixed_cell(ui, cols[8].1, RESOURCE_ROW_H, |ui| {
+        let mut audio = v
+            .extra
+            .get("audioAsset")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if ui
+            .add(TextEdit::singleline(&mut audio).desired_width(96.0))
+            .changed()
+        {
+            if audio.trim().is_empty() {
+                v.extra.remove("audioAsset");
+            } else {
+                v.extra
+                    .insert("audioAsset".to_string(), Value::String(audio.clone()));
+            }
+            *row_changed = true;
+        }
+        if ui.small_button("📁").on_hover_text("选择音频").clicked() {
+            if let Ok(Some(rel)) =
+                pick_course_media_file(course_dir, MediaKind::Audio, Some("audio"))
+            {
+                v.extra.insert("audioAsset".to_string(), Value::String(rel));
+                *row_changed = true;
+            }
+        }
+        if let Some(a) = v.extra.get("audioAsset").and_then(Value::as_str) {
+            if !a.is_empty() {
+                show_audio_preview_bar_for_lang(ui, course_dir, lang, a);
+            }
+        }
+    });
+    fixed_cell(ui, cols[9].1, RESOURCE_ROW_H, |ui| {
+        let mut intro = v
+            .extra
+            .get("introducedInLessonId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if ui
+            .add(
+                TextEdit::singleline(&mut intro)
+                    .hint_text("引入课 ID")
+                    .desired_width(88.0),
+            )
+            .changed()
+        {
+            if intro.trim().is_empty() {
+                v.extra.remove("introducedInLessonId");
+            } else {
+                v.extra
+                    .insert("introducedInLessonId".to_string(), Value::String(intro));
+            }
+            *row_changed = true;
+        }
+        let mut goal = v
+            .extra
+            .get("learningGoal")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let prev_goal = goal.clone();
+        ComboBox::from_id_salt(("vocab_goal", idx))
+            .selected_text(match goal.as_str() {
+                "recognition" => "认读 (recognition)",
+                "production" => "产出 (production)",
+                "" => "（默认）",
+                other => other,
+            })
+            .width(104.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut goal, String::new(), "（默认）");
+                ui.selectable_value(&mut goal, "recognition".to_string(), "认读 (recognition)");
+                ui.selectable_value(&mut goal, "production".to_string(), "产出 (production)");
+            });
+        if goal != prev_goal {
+            if goal.is_empty() {
+                v.extra.remove("learningGoal");
+            } else {
+                v.extra
+                    .insert("learningGoal".to_string(), Value::String(goal));
+            }
+            *row_changed = true;
+        }
+    });
+    fixed_cell(ui, cols[10].1, RESOURCE_ROW_H, |ui| {
+        if ui.small_button("🗑").clicked() {
+            *delete_idx = Some(idx);
+        }
+    });
 }
 
 fn show_expressions_table(
@@ -1620,210 +1676,23 @@ fn show_expressions_table(
                                 |ui| {
                                     ui.spacing_mut().item_spacing.x = RESOURCE_COL_GAP;
 
-                                    fixed_cell(ui, COLS[0].1, RESOURCE_ROW_H, |ui| {
-                                        let mut sel = state.selected_ids.contains(&e.id);
-                                        if ui.checkbox(&mut sel, "").changed() {
-                                            if sel {
-                                                state.selected_ids.insert(e.id.clone());
-                                            } else {
-                                                state.selected_ids.remove(&e.id);
-                                            }
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[1].1, RESOURCE_ROW_H, |ui| {
-                                        ui.monospace(&e.id);
-                                    });
-                                    fixed_cell(ui, COLS[2].1, RESOURCE_ROW_H, |ui| {
-                                        if ui
-                                            .add(TextEdit::singleline(&mut e.term).desired_width(160.0))
-                                            .changed()
-                                        {
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[3].1, RESOURCE_ROW_H, |ui| {
-                                        if ui
-                                            .add(
-                                                TextEdit::singleline(&mut e.translation)
-                                                    .desired_width(160.0),
-                                            )
-                                            .changed()
-                                        {
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[4].1, RESOURCE_ROW_H, |ui| {
-                                        let mut pron = e.pronunciation.clone().unwrap_or_default();
-                                        if ui
-                                            .add(
-                                                TextEdit::singleline(&mut pron)
-                                                    .hint_text("读音")
-                                                    .desired_width(90.0),
-                                            )
-                                            .changed()
-                                        {
-                                            e.pronunciation = if pron.trim().is_empty() {
-                                                None
-                                            } else {
-                                                Some(pron)
-                                            };
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[5].1, RESOURCE_ROW_H, |ui| {
-                                        let mut lvl = e.level.clone().unwrap_or_default();
-                                        if ui
-                                            .add(TextEdit::singleline(&mut lvl).desired_width(48.0))
-                                            .changed()
-                                        {
-                                            e.level = if lvl.trim().is_empty() {
-                                                None
-                                            } else {
-                                                Some(lvl)
-                                            };
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[6].1, RESOURCE_ROW_H, |ui| {
-                                        let mut tags_edit = e.tags.join(", ");
-                                        if ui
-                                            .add(
-                                                TextEdit::singleline(&mut tags_edit)
-                                                    .desired_width(100.0),
-                                            )
-                                            .changed()
-                                        {
-                                            e.tags = tags_edit
-                                                .split(',')
-                                                .map(str::trim)
-                                                .filter(|s| !s.is_empty())
-                                                .map(ToString::to_string)
-                                                .collect();
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[7].1, RESOURCE_ROW_H, |ui| {
-                                        let mut audio = e
-                                            .extra
-                                            .get("audioAsset")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("")
-                                            .to_string();
-                                        if ui
-                                            .add(
-                                                TextEdit::singleline(&mut audio)
-                                                    .desired_width(95.0),
-                                            )
-                                            .changed()
-                                        {
-                                            if audio.trim().is_empty() {
-                                                e.extra.remove("audioAsset");
-                                            } else {
-                                                e.extra.insert(
-                                                    "audioAsset".to_string(),
-                                                    Value::String(audio),
-                                                );
-                                            }
-                                            row_changed = true;
-                                        }
-                                        if ui.small_button("选音频").clicked() {
-                                            if let Ok(Some(rel)) = pick_course_media_file(
-                                                course_dir,
-                                                MediaKind::Audio,
-                                                Some("audio"),
-                                            ) {
-                                                e.extra.insert(
-                                                    "audioAsset".to_string(),
-                                                    Value::String(rel),
-                                                );
-                                                row_changed = true;
-                                            }
-                                        }
-                                        if let Some(a) =
-                                            e.extra.get("audioAsset").and_then(Value::as_str)
-                                        {
-                                            if !a.is_empty() {
-                                                show_audio_preview_bar_for_lang(
-                                                    ui, course_dir, &lang, a,
-                                                );
-                                            }
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[8].1, RESOURCE_ROW_H, |ui| {
-                                        let mut intro = e
-                                            .extra
-                                            .get("introducedInLessonId")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("")
-                                            .to_string();
-                                        if ui
-                                            .add(
-                                                TextEdit::singleline(&mut intro)
-                                                    .hint_text("引入课 ID")
-                                                    .desired_width(90.0),
-                                            )
-                                            .changed()
-                                        {
-                                            if intro.trim().is_empty() {
-                                                e.extra.remove("introducedInLessonId");
-                                            } else {
-                                                e.extra.insert(
-                                                    "introducedInLessonId".to_string(),
-                                                    Value::String(intro),
-                                                );
-                                            }
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[9].1, RESOURCE_ROW_H, |ui| {
-                                        let mut goal = e
-                                            .extra
-                                            .get("learningGoal")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("")
-                                            .to_string();
-                                        let prev_goal = goal.clone();
-                                        ComboBox::from_id_salt(("expr_goal", idx))
-                                            .selected_text(match goal.as_str() {
-                                                "recognition" => "认读 (recognition)",
-                                                "production" => "产出 (production)",
-                                                _ => "（默认）",
-                                            })
-                                            .width(105.0)
-                                            .show_ui(ui, |ui| {
-                                                ui.selectable_value(
-                                                    &mut goal,
-                                                    String::new(),
-                                                    "（默认）",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut goal,
-                                                    "recognition".to_string(),
-                                                    "认读 (recognition)",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut goal,
-                                                    "production".to_string(),
-                                                    "产出 (production)",
-                                                );
-                                            });
-                                        if goal != prev_goal {
-                                            if goal.is_empty() {
-                                                e.extra.remove("learningGoal");
-                                            } else {
-                                                e.extra.insert(
-                                                    "learningGoal".to_string(),
-                                                    Value::String(goal),
-                                                );
-                                            }
-                                            row_changed = true;
-                                        }
-                                    });
-                                    fixed_cell(ui, COLS[10].1, RESOURCE_ROW_H, |ui| {
-                                        if ui.small_button("删").clicked() {
-                                            delete_idx = Some(idx);
-                                        }
-                                    });
+                                    show_expression_basic_cells(
+                                        ui,
+                                        e,
+                                        COLS,
+                                        &mut state.selected_ids,
+                                        &mut row_changed,
+                                    );
+                                    show_expression_extra_cells(
+                                        ui,
+                                        e,
+                                        idx,
+                                        COLS,
+                                        course_dir,
+                                        &lang,
+                                        &mut delete_idx,
+                                        &mut row_changed,
+                                    );
                                 },
                             );
                         });
@@ -1882,6 +1751,196 @@ fn show_expressions_table(
             state.notice = Some((format!("已删除表达 `{id}`"), false));
         }
     }
+}
+
+fn show_expression_basic_cells(
+    ui: &mut Ui,
+    e: &mut ExpressionEntry,
+    cols: &[(&str, f32)],
+    selected_ids: &mut BTreeSet<String>,
+    row_changed: &mut bool,
+) {
+    fixed_cell(ui, cols[0].1, RESOURCE_ROW_H, |ui| {
+        let mut sel = selected_ids.contains(&e.id);
+        if ui.checkbox(&mut sel, "").changed() {
+            if sel {
+                selected_ids.insert(e.id.clone());
+            } else {
+                selected_ids.remove(&e.id);
+            }
+        }
+    });
+    fixed_cell(ui, cols[1].1, RESOURCE_ROW_H, |ui| {
+        ui.monospace(&e.id);
+    });
+    fixed_cell(ui, cols[2].1, RESOURCE_ROW_H, |ui| {
+        if ui
+            .add(TextEdit::singleline(&mut e.term).desired_width(160.0))
+            .changed()
+        {
+            *row_changed = true;
+        }
+    });
+    fixed_cell(ui, cols[3].1, RESOURCE_ROW_H, |ui| {
+        if ui
+            .add(TextEdit::singleline(&mut e.translation).desired_width(160.0))
+            .changed()
+        {
+            *row_changed = true;
+        }
+    });
+    fixed_cell(ui, cols[4].1, RESOURCE_ROW_H, |ui| {
+        let mut pron = e.pronunciation.clone().unwrap_or_default();
+        if ui
+            .add(
+                TextEdit::singleline(&mut pron)
+                    .hint_text("读音")
+                    .desired_width(90.0),
+            )
+            .changed()
+        {
+            e.pronunciation = if pron.trim().is_empty() {
+                None
+            } else {
+                Some(pron)
+            };
+            *row_changed = true;
+        }
+    });
+    fixed_cell(ui, cols[5].1, RESOURCE_ROW_H, |ui| {
+        let mut lvl = e.level.clone().unwrap_or_default();
+        if ui
+            .add(TextEdit::singleline(&mut lvl).desired_width(48.0))
+            .changed()
+        {
+            e.level = if lvl.trim().is_empty() {
+                None
+            } else {
+                Some(lvl)
+            };
+            *row_changed = true;
+        }
+    });
+    fixed_cell(ui, cols[6].1, RESOURCE_ROW_H, |ui| {
+        let mut tags_edit = e.tags.join(", ");
+        if ui
+            .add(TextEdit::singleline(&mut tags_edit).desired_width(100.0))
+            .changed()
+        {
+            e.tags = tags_edit
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            *row_changed = true;
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_expression_extra_cells(
+    ui: &mut Ui,
+    e: &mut ExpressionEntry,
+    idx: usize,
+    cols: &[(&str, f32)],
+    course_dir: Option<&std::path::Path>,
+    lang: &str,
+    delete_idx: &mut Option<usize>,
+    row_changed: &mut bool,
+) {
+    fixed_cell(ui, cols[7].1, RESOURCE_ROW_H, |ui| {
+        let mut audio = e
+            .extra
+            .get("audioAsset")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if ui
+            .add(TextEdit::singleline(&mut audio).desired_width(95.0))
+            .changed()
+        {
+            if audio.trim().is_empty() {
+                e.extra.remove("audioAsset");
+            } else {
+                e.extra
+                    .insert("audioAsset".to_string(), Value::String(audio));
+            }
+            *row_changed = true;
+        }
+        if ui.small_button("选音频").clicked() {
+            if let Ok(Some(rel)) =
+                pick_course_media_file(course_dir, MediaKind::Audio, Some("audio"))
+            {
+                e.extra.insert("audioAsset".to_string(), Value::String(rel));
+                *row_changed = true;
+            }
+        }
+        if let Some(a) = e.extra.get("audioAsset").and_then(Value::as_str) {
+            if !a.is_empty() {
+                show_audio_preview_bar_for_lang(ui, course_dir, lang, a);
+            }
+        }
+    });
+    fixed_cell(ui, cols[8].1, RESOURCE_ROW_H, |ui| {
+        let mut intro = e
+            .extra
+            .get("introducedInLessonId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if ui
+            .add(
+                TextEdit::singleline(&mut intro)
+                    .hint_text("引入课 ID")
+                    .desired_width(90.0),
+            )
+            .changed()
+        {
+            if intro.trim().is_empty() {
+                e.extra.remove("introducedInLessonId");
+            } else {
+                e.extra
+                    .insert("introducedInLessonId".to_string(), Value::String(intro));
+            }
+            *row_changed = true;
+        }
+    });
+    fixed_cell(ui, cols[9].1, RESOURCE_ROW_H, |ui| {
+        let mut goal = e
+            .extra
+            .get("learningGoal")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let prev_goal = goal.clone();
+        ComboBox::from_id_salt(("expr_goal", idx))
+            .selected_text(match goal.as_str() {
+                "recognition" => "认读 (recognition)",
+                "production" => "产出 (production)",
+                _ => "（默认）",
+            })
+            .width(105.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut goal, String::new(), "（默认）");
+                ui.selectable_value(&mut goal, "recognition".to_string(), "认读 (recognition)");
+                ui.selectable_value(&mut goal, "production".to_string(), "产出 (production)");
+            });
+        if goal != prev_goal {
+            if goal.is_empty() {
+                e.extra.remove("learningGoal");
+            } else {
+                e.extra
+                    .insert("learningGoal".to_string(), Value::String(goal));
+            }
+            *row_changed = true;
+        }
+    });
+    fixed_cell(ui, cols[10].1, RESOURCE_ROW_H, |ui| {
+        if ui.small_button("删").clicked() {
+            *delete_idx = Some(idx);
+        }
+    });
 }
 
 fn show_grammar_table(
@@ -1968,7 +2027,10 @@ fn show_grammar_table(
                                     });
                                     fixed_cell(ui, COLS[2].1, RESOURCE_ROW_H, |ui| {
                                         if ui
-                                            .add(TextEdit::singleline(&mut g.title).desired_width(150.0))
+                                            .add(
+                                                TextEdit::singleline(&mut g.title)
+                                                    .desired_width(150.0),
+                                            )
                                             .changed()
                                         {
                                             row_changed = true;
@@ -2119,9 +2181,11 @@ fn rewrite_resource_id_across_bundle(
     let keys: &[&str] = match kind {
         ResourceKind::Vocab => &["wordId", "linkedWordIds", "targetWordIds"],
         ResourceKind::Expression => &["expressionId", "linkedExpressionIds", "targetExpressionIds"],
-        ResourceKind::GrammarPoint => {
-            &["grammarPointId", "linkedGrammarPointIds", "targetGrammarPointIds"]
-        }
+        ResourceKind::GrammarPoint => &[
+            "grammarPointId",
+            "linkedGrammarPointIds",
+            "targetGrammarPointIds",
+        ],
     };
     fn rewrite_val(val: &mut Value, keys: &[&str], old_id: &str, new_id: &str, count: &mut usize) {
         match val {

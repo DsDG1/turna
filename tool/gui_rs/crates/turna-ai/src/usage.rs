@@ -1,6 +1,6 @@
 //! Persistent JSONL token usage & dual-currency (USD/CNY) estimated cost tracker.
 //!
-//! Mirrors `retired-python-gui/src/backend/ai_usage.py`:
+//! Mirrors the retired Python editor:
 //! tracks Today vs Total, success vs fail counts, CNY & USD pricing, and JSONL persistence.
 
 use std::fs::{self, File, OpenOptions};
@@ -506,7 +506,11 @@ pub fn pricing_for_model(model: &str) -> Option<ModelPricing> {
 }
 
 /// Native cost estimate `(amount, currency)` for a request, returning `None` for unknown models.
-pub fn estimate_cost(model: &str, prompt_tokens: u64, completion_tokens: u64) -> Option<(f64, &'static str)> {
+pub fn estimate_cost(
+    model: &str,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+) -> Option<(f64, &'static str)> {
     let p = pricing_for_model(model)?;
     let amount = (prompt_tokens as f64 / 1_000_000.0) * p.input_per_million
         + (completion_tokens as f64 / 1_000_000.0) * p.output_per_million;
@@ -514,7 +518,11 @@ pub fn estimate_cost(model: &str, prompt_tokens: u64, completion_tokens: u64) ->
 }
 
 /// Estimated cost as `(cny, usd)` returning `None` when the model has no known pricing.
-pub fn estimate_cost_cny_usd(model: &str, prompt_tokens: u64, completion_tokens: u64) -> Option<(f64, f64)> {
+pub fn estimate_cost_cny_usd(
+    model: &str,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+) -> Option<(f64, f64)> {
     let (amount, currency) = estimate_cost(model, prompt_tokens, completion_tokens)?;
     if currency == "CNY" {
         Some((amount, amount / USD_TO_CNY))
@@ -530,7 +538,10 @@ pub fn price_per_million_cny(model: &str) -> Option<(f64, f64)> {
     if p.currency == "CNY" {
         Some((p.input_per_million, p.output_per_million))
     } else {
-        Some((p.input_per_million * USD_TO_CNY, p.output_per_million * USD_TO_CNY))
+        Some((
+            p.input_per_million * USD_TO_CNY,
+            p.output_per_million * USD_TO_CNY,
+        ))
     }
 }
 

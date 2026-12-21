@@ -1,6 +1,6 @@
 //! In-process LRU(128) response cache keyed by SHA-256 of `(model, messages, response_format)`.
 //!
-//! Mirrors `retired-python-gui/src/backend/ai_cache.py`. Never stores or hashes API keys.
+//! Mirrors the retired Python editor. Never stores or hashes API keys.
 
 use std::fs;
 use std::num::NonZeroUsize;

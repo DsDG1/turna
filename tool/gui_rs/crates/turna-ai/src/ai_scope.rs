@@ -1,6 +1,6 @@
 //! Natural-language edit scope resolution (rule-based, zero-LLM).
 //!
-//! Mirrors `retired-python-gui/src/backend/ai_scope.py`. Maps Chinese/English instructions
+//! Mirrors the retired Python editor. Maps Chinese/English instructions
 //! (`"第2课"`, `"第1单元"`, `"所有选择题"`, explicit node IDs) against a `CourseBundle`
 //! or `Section` into structured `ResolvedScope` targets with confidence & confirmation flags.
 
@@ -336,65 +336,65 @@ fn resolve_against_sections(instruction: &str, sections: &[&Section]) -> Resolve
     // 2. Lesson ordinal (`第2课` / `lesson 2`) when no explicit target matched yet
     if targets.is_empty() {
         if let Some(cap) = lesson_ord_re().captures(text) {
-                let raw_ord = cap
-                    .get(1)
-                    .or_else(|| cap.get(2))
-                    .map(|m| m.as_str())
-                    .unwrap_or("");
-                if let Some(n) = parse_ordinal(raw_ord) {
-                    if (1..=all_lessons.len()).contains(&n) {
-                        let fl = &all_lessons[n - 1];
-                        targets.push(ScopeTarget {
-                            kind: "lesson".to_string(),
-                            id: fl.lesson.id.clone(),
-                            label: if fl.lesson.name.is_empty() {
-                                fl.lesson.id.clone()
-                            } else {
-                                fl.lesson.name.clone()
-                            },
-                            section_id: Some(fl.section_id.to_string()),
-                            unit_id: Some(fl.unit_id.to_string()),
-                            lesson_id: Some(fl.lesson.id.clone()),
-                        });
-                        confidence = confidence.max(0.85);
-                        note_parts.push(format!("按序第 {n} 课"));
-                    }
+            let raw_ord = cap
+                .get(1)
+                .or_else(|| cap.get(2))
+                .map(|m| m.as_str())
+                .unwrap_or("");
+            if let Some(n) = parse_ordinal(raw_ord) {
+                if (1..=all_lessons.len()).contains(&n) {
+                    let fl = &all_lessons[n - 1];
+                    targets.push(ScopeTarget {
+                        kind: "lesson".to_string(),
+                        id: fl.lesson.id.clone(),
+                        label: if fl.lesson.name.is_empty() {
+                            fl.lesson.id.clone()
+                        } else {
+                            fl.lesson.name.clone()
+                        },
+                        section_id: Some(fl.section_id.to_string()),
+                        unit_id: Some(fl.unit_id.to_string()),
+                        lesson_id: Some(fl.lesson.id.clone()),
+                    });
+                    confidence = confidence.max(0.85);
+                    note_parts.push(format!("按序第 {n} 课"));
                 }
+            }
         }
     }
 
     // 3. Unit ordinal (`第1单元` / `unit 1`) before runtime filter so `"第1单元所有选择题"` narrows cleanly
     if targets.is_empty() {
         if let Some(cap) = unit_ord_re().captures(text) {
-                let raw_ord = cap
-                    .get(1)
-                    .or_else(|| cap.get(2))
-                    .map(|m| m.as_str())
-                    .unwrap_or("");
-                let flat_units: Vec<(&str, &turna_course_core::Unit)> = sections
-                    .iter()
-                    .copied()
-                    .flat_map(|s| s.units.iter().map(move |u| (s.id.as_str(), u)))
-                    .collect();
-                if let Some(n) = parse_ordinal(raw_ord) {
-                    if (1..=flat_units.len()).contains(&n) {
-                        let (sid, unit) = flat_units[n - 1];
-                        targets.push(ScopeTarget {
-                            kind: "unit".to_string(),
-                            id: unit.id.clone(),
-                            label: if unit.name.is_empty() {
-                                unit.id.clone()
-                            } else {
-                                unit.name.clone()
-                            },
-                            section_id: Some(sid.to_string()),
-                            unit_id: Some(unit.id.clone()),
-                            lesson_id: None,
-                        });
-                        confidence = confidence.max(0.75);
-                        note_parts.push(format!("第 {n} 单元"));
-                    }
+            let raw_ord = cap
+                .get(1)
+                .or_else(|| cap.get(2))
+                .map(|m| m.as_str())
+                .unwrap_or("");
+            let flat_units: Vec<(&str, &turna_course_core::Unit)> = sections
+                .iter()
+                .copied()
+                .flat_map(|s| s.units.iter().map(move |u| (s.id.as_str(), u)))
+                .collect();
+            if let Some(n) = parse_ordinal(raw_ord) {
+                if (1..=flat_units.len()).contains(&n) {
+                    let (sid, unit) = flat_units[n - 1];
+                    targets.push(ScopeTarget {
+                        kind: "unit".to_string(),
+                        id: unit.id.clone(),
+                        label: if unit.name.is_empty() {
+                            unit.id.clone()
+                        } else {
+                            unit.name.clone()
+                        },
+                        section_id: Some(sid.to_string()),
+                        unit_id: Some(unit.id.clone()),
+                        lesson_id: None,
+                    });
+                    confidence = confidence.max(0.75);
+                    note_parts.push(format!("第 {n} 单元"));
                 }
+            }
         }
     }
 
@@ -465,30 +465,30 @@ fn resolve_against_sections(instruction: &str, sections: &[&Section]) -> Resolve
     // 5. Section ordinal (`第1章` / `section 2`)
     if targets.is_empty() {
         if let Some(cap) = section_ord_re().captures(text) {
-                let raw_ord = cap
-                    .get(1)
-                    .or_else(|| cap.get(2))
-                    .map(|m| m.as_str())
-                    .unwrap_or("");
-                if let Some(n) = parse_ordinal(raw_ord) {
-                    if (1..=sections.len()).contains(&n) {
-                        let sec = sections[n - 1];
-                        targets.push(ScopeTarget {
-                            kind: "section".to_string(),
-                            id: sec.id.clone(),
-                            label: if sec.name.is_empty() {
-                                sec.id.clone()
-                            } else {
-                                sec.name.clone()
-                            },
-                            section_id: Some(sec.id.clone()),
-                            unit_id: None,
-                            lesson_id: None,
-                        });
-                        confidence = confidence.max(0.70);
-                        note_parts.push(format!("第 {n} 章"));
-                    }
+            let raw_ord = cap
+                .get(1)
+                .or_else(|| cap.get(2))
+                .map(|m| m.as_str())
+                .unwrap_or("");
+            if let Some(n) = parse_ordinal(raw_ord) {
+                if (1..=sections.len()).contains(&n) {
+                    let sec = sections[n - 1];
+                    targets.push(ScopeTarget {
+                        kind: "section".to_string(),
+                        id: sec.id.clone(),
+                        label: if sec.name.is_empty() {
+                            sec.id.clone()
+                        } else {
+                            sec.name.clone()
+                        },
+                        section_id: Some(sec.id.clone()),
+                        unit_id: None,
+                        lesson_id: None,
+                    });
+                    confidence = confidence.max(0.70);
+                    note_parts.push(format!("第 {n} 章"));
                 }
+            }
         }
     }
 
@@ -539,7 +539,11 @@ fn try_resolve_ordinals_and_filters(
 
     if has_lesson_ord {
         if let Some(cap) = lesson_ord_re().captures(text) {
-            let raw = cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str()).unwrap_or("");
+            let raw = cap
+                .get(1)
+                .or_else(|| cap.get(2))
+                .map(|m| m.as_str())
+                .unwrap_or("");
             if let Some(n) = parse_ordinal(raw) {
                 if (1..=lessons.len()).contains(&n) {
                     let fl = &lessons[n - 1];
@@ -562,7 +566,11 @@ fn try_resolve_ordinals_and_filters(
         }
     } else if has_unit_ord {
         if let Some(cap) = unit_ord_re().captures(text) {
-            let raw = cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str()).unwrap_or("");
+            let raw = cap
+                .get(1)
+                .or_else(|| cap.get(2))
+                .map(|m| m.as_str())
+                .unwrap_or("");
             let flat_units: Vec<(&str, &turna_course_core::Unit)> = sections
                 .iter()
                 .copied()
@@ -574,7 +582,11 @@ fn try_resolve_ordinals_and_filters(
                     targets.push(ScopeTarget {
                         kind: "unit".to_string(),
                         id: u.id.clone(),
-                        label: if u.name.is_empty() { u.id.clone() } else { u.name.clone() },
+                        label: if u.name.is_empty() {
+                            u.id.clone()
+                        } else {
+                            u.name.clone()
+                        },
                         section_id: Some(sid.to_string()),
                         unit_id: Some(u.id.clone()),
                         lesson_id: None,

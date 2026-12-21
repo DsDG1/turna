@@ -2,7 +2,7 @@
 //! live bundle updates & chunk-safe reviewer feedback collection, persistent preview state,
 //! and SSH preview RPC publisher.
 //!
-//! Mirrors `retired-python-gui/src/backend/course_preview/*` & `application/course_preview_service.py`.
+//! Mirrors the retired Python editor & `application/course_preview_service.py`.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -187,7 +187,9 @@ pub fn append_preview_feedback_ext(
     let resolved_key = if item_key.trim().is_empty() {
         format!(
             "section:{section_id}/lesson:{lesson_id}/item:{}",
-            item_index.map(|i| i.to_string()).unwrap_or_else(|| "0".to_string())
+            item_index
+                .map(|i| i.to_string())
+                .unwrap_or_else(|| "0".to_string())
         )
     } else {
         item_key.trim().to_string()
@@ -302,10 +304,7 @@ pub fn load_preview_state(course_dir: &Path) -> CoursePreviewStateFile {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
-pub fn save_preview_state(
-    course_dir: &Path,
-    state: &CoursePreviewStateFile,
-) -> Result<(), String> {
+pub fn save_preview_state(course_dir: &Path, state: &CoursePreviewStateFile) -> Result<(), String> {
     let path = course_dir.join(".preview_state.json");
     write_json_atomic(&path, state).map_err(|e| format!("保存预览状态失败: {e}"))
 }
@@ -334,7 +333,10 @@ pub fn build_feedback_revision_prompt(
             fb.id,
             fb.category
         ));
-        prompt.push_str(&format!("定位 path/lesson: {}/{}\n", fb.section_id, fb.lesson_id));
+        prompt.push_str(&format!(
+            "定位 path/lesson: {}/{}\n",
+            fb.section_id, fb.lesson_id
+        ));
         if !fb.location.is_empty() {
             prompt.push_str(&format!("定位 location: {}\n", fb.location));
         }
@@ -434,9 +436,7 @@ pub fn run_process_with_timeout(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("无法启动子进程：{e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("无法启动子进程：{e}"))?;
 
     let stdin_handle = if let Some(bytes) = stdin_bytes {
         let owned = bytes.to_vec();
@@ -797,10 +797,9 @@ impl SshPreviewClient {
         cmd.args(&argv[1..]);
 
         let bytes_opt = match payload {
-            Some(body) => Some(
-                serde_json::to_vec(body)
-                    .map_err(|e| format!("序列化预览载荷失败: {e}"))?,
-            ),
+            Some(body) => {
+                Some(serde_json::to_vec(body).map_err(|e| format!("序列化预览载荷失败: {e}"))?)
+            }
             None => None,
         };
         let timeout = Duration::from_secs(self.config.timeout_secs.max(1));
@@ -1171,8 +1170,9 @@ fn format_guide_block_html(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("block-{block_idx}"));
-    let item_key =
-        format!("section:{sec_id}/unit:{unit_id}/lesson:{lesson_id}/pages:{page_id}/block:{block_token}");
+    let item_key = format!(
+        "section:{sec_id}/unit:{unit_id}/lesson:{lesson_id}/pages:{page_id}/block:{block_token}"
+    );
     let block_prompt = if !title.trim().is_empty() {
         title.trim()
     } else if !page_title.trim().is_empty() {
@@ -1504,7 +1504,10 @@ fn format_interaction_html(
     item_key: &str,
     interactive_feedback: bool,
 ) -> String {
-    let rt = it.get("runtimeType").and_then(Value::as_str).unwrap_or("item");
+    let rt = it
+        .get("runtimeType")
+        .and_then(Value::as_str)
+        .unwrap_or("item");
     let rt_label = InteractionType::from_str_opt(rt)
         .map(|t| t.label())
         .unwrap_or(rt);
@@ -1631,7 +1634,10 @@ fn format_interaction_html(
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
-            let cidx = it.get("correctIndex").and_then(Value::as_u64).map(|n| n as usize);
+            let cidx = it
+                .get("correctIndex")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
             let plain = cidx
                 .and_then(|i| opts.get(i).copied())
                 .unwrap_or("答案配置无效")
@@ -1660,7 +1666,12 @@ fn format_interaction_html(
             let idxs: Vec<usize> = it
                 .get("correctIndices")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_u64).map(|n| n as usize).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_u64)
+                        .map(|n| n as usize)
+                        .collect()
+                })
                 .unwrap_or_default();
             let plain = idxs
                 .iter()
@@ -1689,7 +1700,12 @@ fn format_interaction_html(
                 it.get("correct")
                     .or_else(|| it.get("tokens"))
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
                     .unwrap_or_default()
             };
             let html = format!("正确语序: {}", html_escape(&correct));
@@ -1890,8 +1906,14 @@ pub fn render_section_preview_html_with_vocab(
                         body.push_str(&format!("<h4>📖 {}</h4>", html_escape(title)));
                     }
                 }
-                let img = passage.get("imageAsset").and_then(Value::as_str).unwrap_or("");
-                let alt = passage.get("imageAlt").and_then(Value::as_str).unwrap_or("");
+                let img = passage
+                    .get("imageAsset")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let alt = passage
+                    .get("imageAlt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 if !img.is_empty() || !alt.is_empty() {
                     body.push_str(&format!(
                         "<div class='media-note'>[插图: {} {}]</div>",
@@ -2152,8 +2174,12 @@ pub fn export_course_preview_site(
     let mut index_links = String::new();
     for sec in &bundle.sections {
         let fname = format!("{}.html", sec.id);
-        let html =
-            render_section_preview_html_with_vocab(sec, &bundle.index.language, &bundle.vocab, false);
+        let html = render_section_preview_html_with_vocab(
+            sec,
+            &bundle.index.language,
+            &bundle.vocab,
+            false,
+        );
         fs::write(dir.join(&fname), html)?;
         let badge = if sec.units.is_empty() {
             " <span style='color:#888'>[待施工]</span>"
@@ -2229,9 +2255,10 @@ pub fn percent_decode_path_segment(input: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) =
-                (decode_hex_nibble(bytes[i + 1]), decode_hex_nibble(bytes[i + 2]))
-            {
+            if let (Some(hi), Some(lo)) = (
+                decode_hex_nibble(bytes[i + 1]),
+                decode_hex_nibble(bytes[i + 2]),
+            ) {
                 out.push((hi << 4) | lo);
                 i += 3;
                 continue;
@@ -2314,7 +2341,10 @@ async fn read_full_http_request(stream: &mut tokio::net::TcpStream) -> Option<(S
 
         if header_end.is_none() {
             let search_start = scanned_offset.saturating_sub(3);
-            if let Some(rel) = raw[search_start..].windows(4).position(|w| w == b"\r\n\r\n") {
+            if let Some(rel) = raw[search_start..]
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+            {
                 let pos = search_start + rel;
                 header_end = Some(pos + 4);
                 let hdr_str = String::from_utf8_lossy(&raw[..pos]);

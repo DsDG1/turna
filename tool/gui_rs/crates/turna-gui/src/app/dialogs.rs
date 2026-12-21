@@ -74,7 +74,6 @@ impl TurnaEditorApp {
         }
     }
 
-
     pub(super) fn render_dialogs(&mut self, ctx: &Context, today_spend_usd: f64) {
         // Modals: Delivery, Audio TTS, Web Preview, Course Plan, Settings, Command Palette, New Course, New Lesson, Unsaved
         match show_new_lesson_dialog(ctx, &mut self.store, &mut self.dialogs.new_lesson_dialog) {
@@ -151,10 +150,7 @@ impl TurnaEditorApp {
                     feedback_ids,
                     expected_section_hash,
                 );
-                self.set_status(
-                    format!("已载入 {fb_cnt} 条审校批注至 AI 局部编辑器"),
-                    false,
-                );
+                self.set_status(format!("已载入 {fb_cnt} 条审校批注至 AI 局部编辑器"), false);
             }
         }
 
@@ -179,11 +175,13 @@ impl TurnaEditorApp {
             } => {
                 self.set_status(message, false);
                 self.copilot_state.refresh(&self.store);
-                self.dialogs.preview_dialog.on_course_updated_after_ai_apply(
-                    &self.store,
-                    section_id.as_deref(),
-                    &feedback_ids,
-                );
+                self.dialogs
+                    .preview_dialog
+                    .on_course_updated_after_ai_apply(
+                        &self.store,
+                        section_id.as_deref(),
+                        &feedback_ids,
+                    );
             }
         }
         match show_course_plan_window(
@@ -200,7 +198,8 @@ impl TurnaEditorApp {
                 self.workspace.focus_or_open(Pane::Editor);
             }
             CoursePlanAction::OpenWebPreview(sec_id) => {
-                self.dialogs.preview_dialog
+                self.dialogs
+                    .preview_dialog
                     .open_for_section(&self.store, &self.settings, &sec_id);
             }
         }
@@ -304,8 +303,7 @@ impl TurnaEditorApp {
                                 "已恢复未保存草稿，请检查内容后按 Ctrl+S 正式保存",
                                 false,
                             );
-                            self.op_log
-                                .record("恢复草稿", prompt.meta.saved_at.clone());
+                            self.op_log.record("恢复草稿", prompt.meta.saved_at.clone());
                         }
                         Err(e) => {
                             self.recovery.discard_prompt();
@@ -320,7 +318,8 @@ impl TurnaEditorApp {
             }
         }
 
-        if let Some(decision) = show_unsaved_dialog(ctx, self.dialogs.pending_dirty_action.as_ref()) {
+        if let Some(decision) = show_unsaved_dialog(ctx, self.dialogs.pending_dirty_action.as_ref())
+        {
             let pending = self.dialogs.pending_dirty_action.take();
             match decision {
                 UnsavedDecision::Cancel => {}

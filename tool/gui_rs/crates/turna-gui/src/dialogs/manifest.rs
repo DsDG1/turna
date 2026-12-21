@@ -1,6 +1,6 @@
 //! Visual Media & Audio Manifest Review/Edit Dialog.
 //!
-//! Mirrors `retired-python-gui/src/widgets/manifest_dialog.py`.
+//! Mirrors the retired Python editor.
 
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -8,9 +8,8 @@ use std::time::Duration;
 use egui::{ComboBox, RichText, ScrollArea, TextEdit, Vec2};
 use turna_course_core::CourseStore;
 use turna_media::{
-    audit_delivery_media_gate, load_audio_manifest_doc, load_media_manifest_doc,
-    save_manifests, AudioManifestDoc, MediaManifestDoc, AUDIO_REVIEW_STATUSES,
-    MEDIA_REVIEW_STATUSES,
+    audit_delivery_media_gate, load_audio_manifest_doc, load_media_manifest_doc, save_manifests,
+    AudioManifestDoc, MediaManifestDoc, AUDIO_REVIEW_STATUSES, MEDIA_REVIEW_STATUSES,
 };
 
 use crate::media_player::{show_audio_preview_bar_for_lang, show_image_preview_for_lang};
@@ -235,8 +234,14 @@ pub fn show_manifest_dialog(
                             .show_rows(ui, row_h, total, |ui, row_range| {
                                 let start = row_range.start.min(total);
                                 let end = row_range.end.min(total);
-                                for idx in start..end {
-                                    let entry = &mut state.media_doc.assets[idx];
+                                for (idx, entry) in state
+                                    .media_doc
+                                    .assets
+                                    .iter_mut()
+                                    .enumerate()
+                                    .skip(start)
+                                    .take(end.saturating_sub(start))
+                                {
                                     ui.push_id(idx, |ui| {
                                         ui.allocate_ui_with_layout(
                                             Vec2::new(ui.available_width(), row_h),
@@ -307,8 +312,14 @@ pub fn show_manifest_dialog(
                             .show_rows(ui, row_h, total, |ui, row_range| {
                                 let start = row_range.start.min(total);
                                 let end = row_range.end.min(total);
-                                for idx in start..end {
-                                    let entry = &mut state.audio_doc.assets[idx];
+                                for (idx, entry) in state
+                                    .audio_doc
+                                    .assets
+                                    .iter_mut()
+                                    .enumerate()
+                                    .skip(start)
+                                    .take(end.saturating_sub(start))
+                                {
                                     ui.push_id(idx, |ui| {
                                         ui.allocate_ui_with_layout(
                                             Vec2::new(ui.available_width(), row_h),

@@ -166,9 +166,11 @@ fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
         if n.len() > h.len() {
             return false;
         }
-        return h
-            .windows(n.len())
-            .any(|w| w.iter().zip(n.iter()).all(|(a, b)| a.to_ascii_lowercase() == *b));
+        return h.windows(n.len()).any(|w| {
+            w.iter()
+                .zip(n.iter())
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+        });
     }
     haystack.to_lowercase().contains(needle_lower)
 }
@@ -446,7 +448,6 @@ pub(super) enum TreeAction {
     StartRename(SelectedNode, String),
 }
 
-
 pub fn show_course_tree(
     ui: &mut Ui,
     store: &mut CourseStore,
@@ -495,7 +496,6 @@ pub fn show_course_tree(
             *selected = state.cached_rows[0].to_selected();
         }
     }
-
 
     toolbar::show_tree_toolbar(ui, store, selected, state, &p, &mut ext_action);
     let mut action = rows::show_tree_rows(ui, store, selected, state, &p, is_dark, &mut ext_action);

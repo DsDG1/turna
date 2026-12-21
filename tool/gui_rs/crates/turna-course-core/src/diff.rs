@@ -1,6 +1,6 @@
 //! Structural three-color Diff engine for Sections and CourseBundles.
 //!
-//! Mirrors `retired-python-gui/src/widgets/diff_view.py` & `backend/ai/section_ops.py:structural_diff`.
+//! Mirrors the retired Python editor & `backend/ai/section_ops.py:structural_diff`.
 
 use std::collections::BTreeMap;
 
@@ -222,8 +222,11 @@ pub fn diff_sections(before: &Section, after: &Section) -> StructuralDiffReport 
             });
         }
 
-        let b_lessons: BTreeMap<&str, &Lesson> =
-            before_u.lessons.iter().map(|l| (l.id.as_str(), l)).collect();
+        let b_lessons: BTreeMap<&str, &Lesson> = before_u
+            .lessons
+            .iter()
+            .map(|l| (l.id.as_str(), l))
+            .collect();
         let a_lessons: BTreeMap<&str, &Lesson> =
             after_u.lessons.iter().map(|l| (l.id.as_str(), l)).collect();
 

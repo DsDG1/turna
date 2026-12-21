@@ -126,7 +126,10 @@ pub struct Lesson {
     pub lesson_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
-    #[serde(rename = "prerequisiteLessonIds", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        rename = "prerequisiteLessonIds",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub prerequisite_lesson_ids: Vec<String>,
     pub content: Map<String, Value>,
     #[serde(flatten)]
@@ -342,11 +345,18 @@ impl Lesson {
     fn is_empty_without_items(&self) -> bool {
         match self.template_type() {
             TemplateType::Reading => {
-                if let Some(rp) = self.content.get("readingPassage").and_then(Value::as_object) {
-                    let has_paras = rp
-                        .get("paragraphs")
-                        .and_then(Value::as_array)
-                        .is_some_and(|a| a.iter().any(|p| p.as_str().is_some_and(|s| !s.trim().is_empty())));
+                if let Some(rp) = self
+                    .content
+                    .get("readingPassage")
+                    .and_then(Value::as_object)
+                {
+                    let has_paras =
+                        rp.get("paragraphs")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| {
+                                a.iter()
+                                    .any(|p| p.as_str().is_some_and(|s| !s.trim().is_empty()))
+                            });
                     let has_links = rp
                         .get("linkedWordIds")
                         .and_then(Value::as_array)
@@ -362,7 +372,11 @@ impl Lesson {
                 true
             }
             TemplateType::Listening => {
-                if let Some(phases) = self.content.get("listeningPhases").and_then(Value::as_array) {
+                if let Some(phases) = self
+                    .content
+                    .get("listeningPhases")
+                    .and_then(Value::as_array)
+                {
                     // Summary-only listening phases with audio or transcript count as non-empty.
                     if phases.iter().any(|ph| {
                         ph.get("type").and_then(Value::as_str) == Some("summary")
@@ -418,7 +432,11 @@ impl Lesson {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        let new_id = CourseBundle::next_short_id(if prefix.is_empty() { "it" } else { &prefix });
+                        let new_id = CourseBundle::next_short_id(if prefix.is_empty() {
+                            "it"
+                        } else {
+                            &prefix
+                        });
                         obj.insert("id".to_string(), Value::String(new_id.clone()));
                         if !old_id.is_empty() {
                             id_map.insert(old_id, new_id);
@@ -428,15 +446,27 @@ impl Lesson {
             }
         }
 
-        if let Some(subs) = cloned.content.get_mut("subLessons").and_then(Value::as_array_mut) {
+        if let Some(subs) = cloned
+            .content
+            .get_mut("subLessons")
+            .and_then(Value::as_array_mut)
+        {
             for sl in subs {
                 if let Some(sl_obj) = sl.as_object_mut() {
-                    sl_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("sl")));
+                    sl_obj.insert(
+                        "id".to_string(),
+                        Value::String(CourseBundle::next_short_id("sl")),
+                    );
                     if let Some(stages) = sl_obj.get_mut("stages").and_then(Value::as_array_mut) {
                         for st in stages {
                             if let Some(st_obj) = st.as_object_mut() {
-                                st_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("st")));
-                                if let Some(items) = st_obj.get_mut("items").and_then(Value::as_array_mut) {
+                                st_obj.insert(
+                                    "id".to_string(),
+                                    Value::String(CourseBundle::next_short_id("st")),
+                                );
+                                if let Some(items) =
+                                    st_obj.get_mut("items").and_then(Value::as_array_mut)
+                                {
                                     renew_items(items, &mut interaction_id_map);
                                 }
                             }
@@ -446,10 +476,17 @@ impl Lesson {
             }
         }
 
-        if let Some(stages) = cloned.content.get_mut("stages").and_then(Value::as_array_mut) {
+        if let Some(stages) = cloned
+            .content
+            .get_mut("stages")
+            .and_then(Value::as_array_mut)
+        {
             for st in stages {
                 if let Some(st_obj) = st.as_object_mut() {
-                    st_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("st")));
+                    st_obj.insert(
+                        "id".to_string(),
+                        Value::String(CourseBundle::next_short_id("st")),
+                    );
                     if let Some(items) = st_obj.get_mut("items").and_then(Value::as_array_mut) {
                         renew_items(items, &mut interaction_id_map);
                     }
@@ -457,10 +494,17 @@ impl Lesson {
             }
         }
 
-        if let Some(phases) = cloned.content.get_mut("listeningPhases").and_then(Value::as_array_mut) {
+        if let Some(phases) = cloned
+            .content
+            .get_mut("listeningPhases")
+            .and_then(Value::as_array_mut)
+        {
             for ph in phases {
                 if let Some(ph_obj) = ph.as_object_mut() {
-                    ph_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("lp")));
+                    ph_obj.insert(
+                        "id".to_string(),
+                        Value::String(CourseBundle::next_short_id("lp")),
+                    );
                     if let Some(items) = ph_obj.get_mut("items").and_then(Value::as_array_mut) {
                         renew_items(items, &mut interaction_id_map);
                     }
@@ -468,19 +512,32 @@ impl Lesson {
             }
         }
 
-        if let Some(scene) = cloned.content.get_mut("dialogueScene").and_then(Value::as_object_mut) {
-            scene.insert("id".to_string(), Value::String(CourseBundle::next_short_id("scene")));
+        if let Some(scene) = cloned
+            .content
+            .get_mut("dialogueScene")
+            .and_then(Value::as_object_mut)
+        {
+            scene.insert(
+                "id".to_string(),
+                Value::String(CourseBundle::next_short_id("scene")),
+            );
             if let Some(turns) = scene.get_mut("turns").and_then(Value::as_array_mut) {
                 for turn in turns {
                     if let Some(t_obj) = turn.as_object_mut() {
-                        t_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("turn")));
+                        t_obj.insert(
+                            "id".to_string(),
+                            Value::String(CourseBundle::next_short_id("turn")),
+                        );
                         if let Some(old_iid) = t_obj
                             .get("interactionId")
                             .and_then(Value::as_str)
                             .map(str::to_string)
                         {
                             if let Some(new_iid) = interaction_id_map.get(&old_iid) {
-                                t_obj.insert("interactionId".to_string(), Value::String(new_iid.clone()));
+                                t_obj.insert(
+                                    "interactionId".to_string(),
+                                    Value::String(new_iid.clone()),
+                                );
                             }
                         }
                     }
@@ -488,14 +545,24 @@ impl Lesson {
             }
         }
 
-        if let Some(pages) = cloned.content.get_mut("pages").and_then(Value::as_array_mut) {
+        if let Some(pages) = cloned
+            .content
+            .get_mut("pages")
+            .and_then(Value::as_array_mut)
+        {
             for page in pages {
                 if let Some(p_obj) = page.as_object_mut() {
-                    p_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("gp")));
+                    p_obj.insert(
+                        "id".to_string(),
+                        Value::String(CourseBundle::next_short_id("gp")),
+                    );
                     if let Some(blocks) = p_obj.get_mut("blocks").and_then(Value::as_array_mut) {
                         for block in blocks {
                             if let Some(b_obj) = block.as_object_mut() {
-                                b_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("gb")));
+                                b_obj.insert(
+                                    "id".to_string(),
+                                    Value::String(CourseBundle::next_short_id("gb")),
+                                );
                                 let rt = b_obj
                                     .get("runtimeType")
                                     .and_then(Value::as_str)
@@ -503,7 +570,9 @@ impl Lesson {
                                     .to_string();
                                 if rt == "classification" {
                                     let mut cat_map = HashMap::new();
-                                    if let Some(cats) = b_obj.get_mut("categories").and_then(Value::as_array_mut) {
+                                    if let Some(cats) =
+                                        b_obj.get_mut("categories").and_then(Value::as_array_mut)
+                                    {
                                         for cat in cats {
                                             if let Some(c_obj) = cat.as_object_mut() {
                                                 let old_c = c_obj
@@ -512,42 +581,69 @@ impl Lesson {
                                                     .unwrap_or("")
                                                     .to_string();
                                                 let new_c = CourseBundle::next_short_id("gc");
-                                                c_obj.insert("id".to_string(), Value::String(new_c.clone()));
+                                                c_obj.insert(
+                                                    "id".to_string(),
+                                                    Value::String(new_c.clone()),
+                                                );
                                                 if !old_c.is_empty() {
                                                     cat_map.insert(old_c, new_c);
                                                 }
                                             }
                                         }
                                     }
-                                    if let Some(cards) = b_obj.get_mut("cards").and_then(Value::as_array_mut) {
+                                    if let Some(cards) =
+                                        b_obj.get_mut("cards").and_then(Value::as_array_mut)
+                                    {
                                         for card in cards {
                                             if let Some(card_obj) = card.as_object_mut() {
-                                                card_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("gcard")));
+                                                card_obj.insert(
+                                                    "id".to_string(),
+                                                    Value::String(CourseBundle::next_short_id(
+                                                        "gcard",
+                                                    )),
+                                                );
                                                 if let Some(old_ref) = card_obj
                                                     .get("categoryId")
                                                     .and_then(Value::as_str)
                                                     .map(str::to_string)
                                                 {
                                                     if let Some(new_ref) = cat_map.get(&old_ref) {
-                                                        card_obj.insert("categoryId".to_string(), Value::String(new_ref.clone()));
+                                                        card_obj.insert(
+                                                            "categoryId".to_string(),
+                                                            Value::String(new_ref.clone()),
+                                                        );
                                                     }
                                                 }
                                             }
                                         }
                                     }
                                 } else if rt == "suffixBuilder" {
-                                    if let Some(examples) = b_obj.get_mut("examples").and_then(Value::as_array_mut) {
+                                    if let Some(examples) =
+                                        b_obj.get_mut("examples").and_then(Value::as_array_mut)
+                                    {
                                         for ex in examples {
                                             if let Some(e_obj) = ex.as_object_mut() {
-                                                e_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("gex")));
+                                                e_obj.insert(
+                                                    "id".to_string(),
+                                                    Value::String(CourseBundle::next_short_id(
+                                                        "gex",
+                                                    )),
+                                                );
                                             }
                                         }
                                     }
                                 } else if rt == "wordOrder" {
-                                    if let Some(tokens) = b_obj.get_mut("tokens").and_then(Value::as_array_mut) {
+                                    if let Some(tokens) =
+                                        b_obj.get_mut("tokens").and_then(Value::as_array_mut)
+                                    {
                                         for tok in tokens {
                                             if let Some(t_obj) = tok.as_object_mut() {
-                                                t_obj.insert("id".to_string(), Value::String(CourseBundle::next_short_id("gtok")));
+                                                t_obj.insert(
+                                                    "id".to_string(),
+                                                    Value::String(CourseBundle::next_short_id(
+                                                        "gtok",
+                                                    )),
+                                                );
                                             }
                                         }
                                     }
@@ -586,9 +682,7 @@ impl Lesson {
 
     /// Borrowed zero-clone check for whether any string leaf in `self.content` contains `needle`.
     pub fn content_contains_str(&self, needle: &str) -> bool {
-        self.content
-            .values()
-            .any(|v| value_contains_str(v, needle))
+        self.content.values().any(|v| value_contains_str(v, needle))
     }
 }
 
@@ -654,7 +748,8 @@ impl CourseBundle {
                                 for (sti, st) in stages.iter().enumerate() {
                                     if let Some(items) = st.get("items").and_then(Value::as_array) {
                                         for (ii, it) in items.iter().enumerate() {
-                                            if it.get("id").and_then(Value::as_str) == Some(needle) {
+                                            if it.get("id").and_then(Value::as_str) == Some(needle)
+                                            {
                                                 return Some(ItemLocation {
                                                     section_id: sec.id.clone(),
                                                     unit_id: unit.id.clone(),
@@ -690,8 +785,10 @@ impl CourseBundle {
                             }
                         }
                     }
-                    if let Some(phases) =
-                        lesson.content.get("listeningPhases").and_then(Value::as_array)
+                    if let Some(phases) = lesson
+                        .content
+                        .get("listeningPhases")
+                        .and_then(Value::as_array)
                     {
                         for (pi, ph) in phases.iter().enumerate() {
                             if let Some(items) = ph.get("items").and_then(Value::as_array) {

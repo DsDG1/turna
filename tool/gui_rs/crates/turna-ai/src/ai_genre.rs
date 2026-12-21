@@ -1,6 +1,6 @@
 //! Genre tag mapping and multi-template generation batch planner.
 //!
-//! Mirrors `retired-python-gui/src/backend/ai_genre.py`: maps `[intro]`, `[practice]`, `[review]`,
+//! Mirrors the retired Python editor: maps `[intro]`, `[practice]`, `[review]`,
 //! `[listening]`, `[dialogue]`, `[guide]`, `[reading]`, `[mastery]`, `[mixed]` directives
 //! from prompts to Turna lesson templates and plans multi-template generation batches.
 
@@ -173,9 +173,8 @@ pub fn genre_tags_in_text(text: &str) -> Vec<String> {
 
 /// Prompt block explaining available `[genre]` tags to the model.
 pub fn genre_prompt_block() -> String {
-    let mut lines = vec![
-        "可用 genre 标签（用户可在主题或额外指令中插入这些标签来指定模板）：".to_string(),
-    ];
+    let mut lines =
+        vec!["可用 genre 标签（用户可在主题或额外指令中插入这些标签来指定模板）：".to_string()];
     for meta in GENRE_TEMPLATES {
         let pk = if meta.primary_key.is_empty() {
             "混合"

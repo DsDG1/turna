@@ -4,7 +4,7 @@
 //! Also accepts legacy read aliases (`content`, `created_at`, `author`, `null` `parent_id`)
 //! and fallback migration from `memos.json`.
 //!
-//! Mirrors `retired-python-gui/src/dialogs/git_library/memo.py`.
+//! Mirrors the retired Python editor.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -135,7 +135,12 @@ pub fn build_memo_threads(entries: &[MemoEntry]) -> Vec<MemoThreadNode> {
                 if !kid.id.is_empty() && visited.contains(&kid.id) {
                     continue;
                 }
-                replies.push(build_node(kid.clone(), depth + 1, children_by_parent, visited));
+                replies.push(build_node(
+                    kid.clone(),
+                    depth + 1,
+                    children_by_parent,
+                    visited,
+                ));
             }
         }
         MemoThreadNode {
@@ -315,11 +320,7 @@ pub fn edit_memo_and_sync(
 }
 
 /// Delete memo & sync ONLY `.collaboration_memo.json` to remote.
-pub fn delete_memo_and_sync(
-    repo: &GitRepo,
-    memo_id: &str,
-    actor: &str,
-) -> Result<bool, GitError> {
+pub fn delete_memo_and_sync(repo: &GitRepo, memo_id: &str, actor: &str) -> Result<bool, GitError> {
     if repo.remote_origin_url().is_some() {
         repo.pull_rebase()?;
     }

@@ -119,12 +119,16 @@ fn grounded_stats_counts_pool_kinds_and_coverage() {
 #[test]
 fn slugify_preserves_turkish_diacritics_as_ascii() {
     assert_eq!(slugify("Ünite 1: Çay ve Kahve"), "unite-1-cay-ve-kahve");
-    assert_eq!(slugify("İstanbul Şehirleri — Öğrenme"), "istanbul-sehirleri-ogrenme");
+    assert_eq!(
+        slugify("İstanbul Şehirleri — Öğrenme"),
+        "istanbul-sehirleri-ogrenme"
+    );
 }
 
 #[test]
 fn redact_local_paths_scrubs_windows_both_slash_styles_and_unix() {
-    let raw = r"Error in C:\Users\Alice\proj\file.rs and C:/Users/Bob/repo/a.json and /home/carol/app";
+    let raw =
+        r"Error in C:\Users\Alice\proj\file.rs and C:/Users/Bob/repo/a.json and /home/carol/app";
     let clean = redact_local_paths(raw);
     assert!(!clean.contains("Alice"));
     assert!(!clean.contains("Bob"));
@@ -524,12 +528,18 @@ fn chat_message_multimodal_parts_serialization_and_api_value() {
     assert_eq!(wire["role"], "user");
     assert_eq!(wire["content"][0]["type"], "text");
     assert_eq!(wire["content"][1]["type"], "image_url");
-    assert_eq!(wire["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
+    assert_eq!(
+        wire["content"][1]["image_url"]["url"],
+        "data:image/png;base64,AAAA"
+    );
 }
 
 #[test]
 fn native_cny_pricing_and_ascii_non_ascii_token_estimation() {
-    assert_eq!(price_per_million_cny("deepseek-v4.1-flash"), Some((0.5, 2.0)));
+    assert_eq!(
+        price_per_million_cny("deepseek-v4.1-flash"),
+        Some((0.5, 2.0))
+    );
     assert_eq!(price_per_million_cny("deepseek-v4.1-pro"), Some((2.0, 8.0)));
     assert_eq!(price_per_million_cny("mimo-v2.6-pro"), Some((1.0, 4.0)));
     assert_eq!(price_per_million_cny("mimo-v2.6"), Some((0.5, 2.0)));
@@ -574,7 +584,9 @@ fn deepseek_reasoning_sends_both_fields_and_schema_off_sends_json_object() {
 
     assert!(looks_like_sse("data: {\"choices\":[]}"));
     assert!(looks_like_sse("  data: [DONE]"));
-    assert!(!looks_like_sse("{\"choices\":[{\"message\":{\"content\":\"hi\"}}]}"));
+    assert!(!looks_like_sse(
+        "{\"choices\":[{\"message\":{\"content\":\"hi\"}}]}"
+    ));
 }
 
 #[tokio::test]
@@ -916,9 +928,10 @@ fn score_section_quality_parity_and_unit_spiral_and_deleted_node_ids() {
     assert!(llm_edit_deleted_nodes(&sec, &swapped_lesson_id));
 
     let mut dropped_word = sec.clone();
-    dropped_word
-        .extra
-        .insert("words".to_string(), json!([{ "id": "w1", "term": "merhaba", "translation": "你好" }]));
+    dropped_word.extra.insert(
+        "words".to_string(),
+        json!([{ "id": "w1", "term": "merhaba", "translation": "你好" }]),
+    );
     assert!(llm_edit_deleted_nodes(&sec, &dropped_word));
     let del = find_deleted_node_ids(&sec, &dropped_word);
     assert_eq!(del.words, vec!["w2".to_string()]);
@@ -1175,7 +1188,10 @@ async fn resumable_pipeline_preserves_outline_and_skip_fix_skips_step4_and_step6
 
     // Check captured prompts: outline called only once, pedagogy injected, no "3-5 道"!
     let reqs = captured.lock().unwrap();
-    let outline_calls = reqs.iter().filter(|r| r.contains("规划章节教学大纲")).count();
+    let outline_calls = reqs
+        .iter()
+        .filter(|r| r.contains("规划章节教学大纲"))
+        .count();
     assert_eq!(outline_calls, 1);
     assert!(reqs.iter().any(|r| r.contains("教学法与质量约束")));
     assert!(!reqs.iter().any(|r| r.contains("3-5 道")));
@@ -1353,7 +1369,10 @@ fn textbook_project_loads_legacy_python_and_rust_formats_and_converts_sections()
     assert_eq!(sections.len(), 1);
     assert_eq!(sections[0].id, "ch-unite-1-selam-1");
     let errs = validate_section_with_native(&sections[0], "tr");
-    assert!(errs.is_empty(), "converted section failed validation: {errs:?}");
+    assert!(
+        errs.is_empty(),
+        "converted section failed validation: {errs:?}"
+    );
 }
 
 #[tokio::test]
@@ -1526,7 +1545,10 @@ fn course_plan_store_loads_legacy_python_plan_and_syllabus_heuristic_parity() {
     assert!(loaded.sections[0].generated);
     assert!(!loaded.sections[1].generated);
     assert_eq!(loaded.sections[1].review_word_ids, vec!["w-merhaba-001"]);
-    assert_eq!(loaded.sections[1].template_mix, vec!["dialogue", "listening"]);
+    assert_eq!(
+        loaded.sections[1].template_mix,
+        vec!["dialogue", "listening"]
+    );
     assert_eq!(store.load_all().len(), 1);
 
     // Heuristic syllabus extraction: CEFR range, can_do, lessons_per_section, word_budget
@@ -1615,9 +1637,15 @@ async fn ai_refine_syllabus_params_and_plan_validation_retry_loop() {
     let client = AiClient::new();
     let cfg = mock_cfg(base_url);
 
-    let refined = ai_refine_syllabus_params(&client, &cfg, "大纲原文", &CoursePlanParams::default(), None)
-        .await
-        .unwrap();
+    let refined = ai_refine_syllabus_params(
+        &client,
+        &cfg,
+        "大纲原文",
+        &CoursePlanParams::default(),
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(refined.title, "伊斯坦布尔旅行实用语");
     assert_eq!(refined.section_count, 4);
     assert_eq!(refined.lessons_per_section, 5);
@@ -1628,7 +1656,11 @@ async fn ai_refine_syllabus_params_and_plan_validation_retry_loop() {
         .unwrap();
     assert_eq!(plan.sections[0].level, "A1");
     assert_eq!(plan.sections[1].level, "A2");
-    assert!(plan.warnings.is_empty(), "expected clean plan after retry: {:?}", plan.warnings);
+    assert!(
+        plan.warnings.is_empty(),
+        "expected clean plan after retry: {:?}",
+        plan.warnings
+    );
 
     let reqs = captured.lock().unwrap();
     assert_eq!(reqs.len(), 3);
@@ -1756,17 +1788,10 @@ async fn node_ops_grouping_hints_rewrite_normalization_and_unit_regen() {
         .iter()
         .map(|l| l.id.clone())
         .collect();
-    let regen_sec = regenerate_unit_in_section(
-        &client,
-        &cfg,
-        orig_sec,
-        &u1,
-        "提高例句地道性",
-        "tr",
-        None,
-    )
-    .await
-    .unwrap();
+    let regen_sec =
+        regenerate_unit_in_section(&client, &cfg, orig_sec, &u1, "提高例句地道性", "tr", None)
+            .await
+            .unwrap();
     let regen_lesson_ids: Vec<String> = regen_sec.units[0]
         .lessons
         .iter()
@@ -1855,7 +1880,12 @@ async fn batch4_strict_schema_pricing_delete_plan_streaming_and_prompt_contract(
     });
     let tpl = KnowledgePromptTemplates::from_json_compat(&py_blocks, "tr", "Chinese");
     assert_eq!(tpl.system_role, "PY_SYS");
-    assert_eq!(tpl.to_python_blocks().get("rules_block").map(String::as_str), Some("PY_GRAMMAR"));
+    assert_eq!(
+        tpl.to_python_blocks()
+            .get("rules_block")
+            .map(String::as_str),
+        Some("PY_GRAMMAR")
+    );
 
     // 6. extract_chapters_concurrent_with_progress streams completion events
     let (base_url, _) = spawn_mock_server(|_req_idx, _req_body| {
@@ -1872,8 +1902,20 @@ async fn batch4_strict_schema_pricing_delete_plan_streaming_and_prompt_contract(
     let client = AiClient::new();
     let cfg = mock_cfg(base_url);
     let chs = vec![
-        Chapter { idx: 1, title: "Ch1".to_string(), markdown: "ev".to_string(), level: 1, slug: "ch1".to_string() },
-        Chapter { idx: 2, title: "Ch2".to_string(), markdown: "su".to_string(), level: 1, slug: "ch2".to_string() },
+        Chapter {
+            idx: 1,
+            title: "Ch1".to_string(),
+            markdown: "ev".to_string(),
+            level: 1,
+            slug: "ch1".to_string(),
+        },
+        Chapter {
+            idx: 2,
+            title: "Ch2".to_string(),
+            markdown: "su".to_string(),
+            level: 1,
+            slug: "ch2".to_string(),
+        },
     ];
     let ectx = ExtractionContext {
         target_lang: "tr",
