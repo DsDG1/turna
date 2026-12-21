@@ -5,7 +5,7 @@
 //! - Aborts generation if pre-generation save fails
 //! - Automatic disk-existence refresh after completion + inline local playback preview
 //!
-//! Mirrors `tool/gui/src/dialogs/generate_audio_dialog.py` & `audio_controller.py`.
+//! Mirrors `retired-python-gui/src/dialogs/generate_audio_dialog.py` & `audio_controller.py`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

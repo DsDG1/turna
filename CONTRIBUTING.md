@@ -16,8 +16,7 @@
   `make gen`.
 - **Python**: ruff rules `E,W,F,I,UP,B,C4,SIM,C90,RUF` (plus `N` naming rules
   for root tools); `snake_case` functions/variables, `PascalCase` classes and
-  exception classes. Format root tools with `ruff format`. `tool/gui/src/backend`
-  must stay Qt-free; architecture checks enforce layering in `tool/gui/tool/`.
+  exception classes. Format root tools with `ruff format`.
 - **Rust**: `cargo fmt --check` and `cargo clippy -- -D warnings` in both Rust
   workspaces; `snake_case` functions/modules, `UpperCamelCase` types.
 - **Tests**: Python `test_*.py` / `*_test.py` using `unittest`/`pytest`; Dart
@@ -32,7 +31,7 @@
 ## Dependencies and supply chain
 
 - All project dependencies are pinned (`pubspec.lock`, `Cargo.lock`,
-  `tool/gui/requirements.lock`, `requirements-tools.txt`,
+  `requirements-tools.txt`, `requirements-dev.txt`,
   `requirements-docs.txt`).
 - **Minimum release age**: dependency updates must wait at least 14 days after
   a release before being adopted (security advisories may be fast-tracked after

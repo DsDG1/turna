@@ -1,6 +1,6 @@
 FROM mcr.microsoft.com/devcontainers/base:ubuntu-24.04
 
-# System libraries needed by Flutter Linux desktop, Qt (PySide6), and Rust GUI.
+# System libraries needed by Flutter Linux desktop and Rust GUI.
 RUN sudo apt-get update \
     && sudo apt-get install -y --no-install-recommends \
         ca-certificates curl git unzip xz-utils zip \

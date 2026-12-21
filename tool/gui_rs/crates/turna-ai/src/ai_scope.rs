@@ -1,6 +1,6 @@
 //! Natural-language edit scope resolution (rule-based, zero-LLM).
 //!
-//! Mirrors `tool/gui/src/backend/ai_scope.py`. Maps Chinese/English instructions
+//! Mirrors `retired-python-gui/src/backend/ai_scope.py`. Maps Chinese/English instructions
 //! (`"第2课"`, `"第1单元"`, `"所有选择题"`, explicit node IDs) against a `CourseBundle`
 //! or `Section` into structured `ResolvedScope` targets with confidence & confirmation flags.
 

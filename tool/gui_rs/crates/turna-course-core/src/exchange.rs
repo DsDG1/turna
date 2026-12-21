@@ -1,7 +1,7 @@
 //! Resource exchange: CSV import/export for all 3 tables, duplicate/conflict detection,
 //! and unified JSON Resource Pack export/import.
 //!
-//! Mirrors `tool/gui/src/backend/course_exchange.py` and `tool/course_cli.py`.
+//! Mirrors `retired-python-gui/src/backend/course_exchange.py` and `tool/course_cli.py`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;

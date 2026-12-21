@@ -1,9 +1,9 @@
 # Repository-level Python tooling configuration.
 #
 # Covers the standalone automation scripts under `tool/` and the root test
-# suite. The Qt editor lives in `tool/gui/` and keeps its own pyproject.toml
-# (ruff/pytest) because it has a separate dependency set and stricter layout
-# rules.
+# suite. The course preview service in `tool/course_preview_service/` is
+# excluded because it keeps its own import path (`src.backend.course_preview`)
+# for remote deployment.
 
 [project]
 name = "turna-tools"
@@ -27,7 +27,7 @@ anki = [
 target-version = "py311"
 line-length = 100
 src = ["tool"]
-extend-exclude = ["tool/gui", "native", "third_party", "dist", "test/fixtures"]
+extend-exclude = ["tool/course_preview_service", "native", "third_party", "dist", "test/fixtures"]
 
 [tool.ruff.lint]
 select = [
@@ -61,7 +61,7 @@ python_version = "3.11"
 strict = true
 warn_unused_ignores = true
 warn_redundant_casts = true
-exclude = ["^tool/gui/", "^native/", "^third_party/", "^dist/", "^test/"]
+exclude = ["^tool/course_preview_service/", "^native/", "^third_party/", "^dist/", "^test/"]
 
 [[tool.mypy.overrides]]
 module = ["PIL.*", "pydub.*", "yaml.*"]
@@ -70,19 +70,17 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["test", "openwiki/tests"]
 python_files = ["*_test.py", "test_*.py"]
-# gui_round_trip_test.py drives the Qt editor and is skipped by the unittest
-# discovery used in CI; ignore it so plain `pytest` stays headless-safe.
-addopts = "-q --durations=15 --ignore=test/tool/gui_round_trip_test.py"
+addopts = "-q --durations=15"
 
 [tool.coverage.run]
 source = ["tool"]
-omit = ["tool/gui/*"]
+omit = ["tool/course_preview_service/*"]
 
 [tool.coverage.report]
 show_missing = true
 
 [tool.deptry]
-extend_exclude = ["tool/gui", "native", "third_party", "dist", "test", "openwiki"]
+extend_exclude = ["tool/course_preview_service", "native", "third_party", "dist", "test", "openwiki"]
 known_first_party = [
   "course_cli",
   "course_pedagogy",
@@ -100,5 +98,5 @@ pycryptodome = "Crypto"
 
 [tool.vulture]
 paths = ["tool"]
-exclude = ["tool/gui", "tool/var", "tool/workbuddy"]
+exclude = ["tool/course_preview_service", "tool/var", "tool/workbuddy"]
 min_confidence = 80

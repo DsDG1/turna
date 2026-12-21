@@ -1,6 +1,6 @@
 //! Lesson presets for functional and regular templates.
 //!
-//! Mirrors `tool/gui/src/backend/lesson_presets.py`.
+//! Mirrors `retired-python-gui/src/backend/lesson_presets.py`.
 
 use std::collections::BTreeMap;
 

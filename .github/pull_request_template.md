@@ -11,8 +11,8 @@ Link issues or context (e.g., `Closes #123`).
 List the exact commands run and their result:
 
 - [ ] `make analyze` / `make format-check` (Dart)
-- [ ] `make lint-python` / `make lint-gui` / `make guard-gui`
-- [ ] `make test` / `make test-python` / `make test-gui`
+- [ ] `make lint-python`
+- [ ] `make test` / `make test-python`
 - [ ] `make lint-gui-rs` / `make test-gui-rs`
 - [ ] `make test-openwiki` / `make docs-build`
 - [ ] `make quality`

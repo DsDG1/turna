@@ -1,6 +1,6 @@
 //! Native Rust MiniMax TTS (`t2a_v2`) audio generator.
 //!
-//! Mirrors `tool/generate_audio.py` & `tool/gui/src/backend/generate_audio_client.py`.
+//! Mirrors `tool/generate_audio.py` & `retired-python-gui/src/backend/generate_audio_client.py`.
 //! API Key is read ONLY from session memory or `MINIMAX_API_KEY` env var — never written to disk.
 
 use std::collections::BTreeSet;

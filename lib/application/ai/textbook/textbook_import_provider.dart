@@ -63,7 +63,7 @@ enum TextbookImportStep {
 }
 
 /// Orchestrates the textbook import pipeline. Mirrors
-/// `tool/gui/src/dialogs/textbook_import_controller.py`.
+/// `retired-python-gui/src/dialogs/textbook_import_controller.py`.
 class TextbookImportProvider extends AiRequestSessionBase {
   TextbookImportProvider({
     AiEngine? engine,

@@ -10,7 +10,7 @@ import 'package:turna/domain/ai/ai_course.dart';
 /// Prompt blocks for AI practice / course generation.
 ///
 /// Mirrors the semantics of tool-gui's authoring prompts
-/// (`tool/gui/src/backend/ai/prompts.py`, `ai_phased.py`, `ai_pedagogy.py`)
+/// (`retired-python-gui/src/backend/ai/prompts.py`, `ai_phased.py`, `ai_pedagogy.py`)
 /// without importing Python code: one section contract
 /// (`docs/authoring/course-layout.md`), phased generation (outline → lesson
 /// fill), design brief / resource grounding, and the full pedagogy block.

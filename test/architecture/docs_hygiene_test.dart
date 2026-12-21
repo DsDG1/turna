@@ -26,8 +26,6 @@ void main() {
       for (final path in [
         '.claude/agents',
         'docs',
-        'tool/gui/docs',
-        'tool/gui/tests/BASELINE.md',
         'test/BASELINE.md',
         'WHITEBOARD.md',
         'research/README.md',

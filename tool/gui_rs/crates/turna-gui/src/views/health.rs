@@ -1,7 +1,7 @@
 //! Read-only Course Health Audit & Repair Worklist panel with Experience OS action dispatch,
 //! completion percentage, and estimated AI call count.
 //!
-//! Mirrors `tool/gui/src/widgets/course_health_panel.py`.
+//! Mirrors `retired-python-gui/src/widgets/course_health_panel.py`.
 
 use egui::{RichText, ScrollArea, Ui};
 use turna_course_core::{

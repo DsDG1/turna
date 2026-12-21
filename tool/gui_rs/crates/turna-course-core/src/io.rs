@@ -1,6 +1,6 @@
 //! Course JSON IO, shell projection, crash-durable atomic staging, backup, and CSV exchange.
 //!
-//! Mirrors `tool/gui/src/backend/course_io.py` and `tool/course_cli.py` CSV exchange.
+//! Mirrors `retired-python-gui/src/backend/course_io.py` and `tool/course_cli.py` CSV exchange.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

@@ -1,6 +1,6 @@
 //! Pure-Rust overview statistics and hierarchical Markdown export.
 //!
-//! Mirrors `tool/gui/src/backend/overview_stats.py`.
+//! Mirrors `retired-python-gui/src/backend/overview_stats.py`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;

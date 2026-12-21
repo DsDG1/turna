@@ -1,6 +1,6 @@
 //! Pure-Rust answer grading and read-aloud scoring.
 //!
-//! Mirrors `tool/gui/src/backend/answer_grading.py` and the Flutter app's
+//! Mirrors `retired-python-gui/src/backend/answer_grading.py` and the Flutter app's
 //! `lib/core/turkish_text.dart`, `course_answer.dart`, `read_aloud_scoring.dart`.
 
 use serde_json::Value;

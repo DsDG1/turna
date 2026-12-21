@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:5842fd45edc946d0dec1cfee7f73d8ace4ea435ea49f99a6a135dbcf0d7069b6",
+  "pageVersion": "sha256:e21ff7a14c20faa758c688431121cecda836e4c33ed361414f2e038e06ff3fdd",
   "claims": [
     {
       "id": "claim_9e745a5ce53c42a7a3ac0f6ff8e72815",
@@ -50,19 +50,19 @@
     },
     {
       "id": "claim_e9cc23d4863a489bbb27de297128c12d",
-      "statement": "Python authoring validation uses separate Python and GUI test entry points plus architecture boundary guards, distinct from Flutter tests.",
+      "statement": "Python authoring validation uses tool/run_python_tests.py, the Rust desktop editor workspace has separate cargo fmt/clippy/test gates, and Flutter tests remain distinct.",
       "evidence": [
         {
-          "resource": "repo://tool/gui/run_gui_tests.py",
-          "version": "repo-file-v1:sha256:b41fb6419103566f1d12986093e42f4f4b942c3ac37c764d1b927061f4e75411"
-        },
-        {
-          "resource": "repo://tool/gui/tool/check_ai_boundaries.py",
-          "version": "repo-file-v1:sha256:461928ab981e01913df6488f4ee7624597bb009c3fa1ed0276129617cade5228"
-        },
-        {
           "resource": "repo://tool/run_python_tests.py",
-          "version": "repo-file-v1:sha256:c7b6c5235edfaacc8f83c2adb6bb88820d6049310e44dd2e125dd8e55b5609f4"
+          "version": "repo-file-v1:sha256:e656825d13c2380aedb607cd7349a45ae86aff36d8cbfd093af40e5cc87177e0"
+        },
+        {
+          "resource": "repo://.github/workflows/gui_rs_ci.yml",
+          "version": "repo-file-v1:sha256:785341f9d36979388cde0f957599a7d94f4ec6c9fe72ec5d4bbc96e5e2d2537a"
+        },
+        {
+          "resource": "repo://.github/workflows/flutter_ci.yml",
+          "version": "repo-file-v1:sha256:4443c9e1800ced08c9b8a51cf9db3e2720e12fec6e8341bbe2aaaef47d348a57"
         }
       ]
     },

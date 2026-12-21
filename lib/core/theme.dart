@@ -15,7 +15,7 @@ import 'package:flutter/services.dart';
 /// **Primary CTA:** always teal ([buttonGradient] = teal → tealLight).
 /// Clay is secondary brand only — markers, chips, brand strips; never main CTA fill.
 ///
-/// **Single source of truth** with GUI `tool/gui/src/theme_tokens.py` (BRAND_*).
+/// **Single source of truth** synced with `tool/gui_rs/crates/turna-gui/src/theme.rs` (BRAND_*).
 /// Scheme A locked: brandTeal = `#1F727E`. Brand tokens only — no legacy color aliases.
 ///
 /// **Dark mode is neutral black, not tinted.** The night background stack is a

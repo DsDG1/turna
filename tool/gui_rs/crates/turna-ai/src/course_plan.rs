@@ -3,7 +3,7 @@
 //! token budget tracking, and backward-compatible atomic persistent plan store
 //! (`tool/var/course_plans/<plan_id>/plan.json`).
 //!
-//! Mirrors `tool/gui/src/backend/ai/course_plan.py`, `course_plan_store.py`, and `syllabus_brief.py`.
+//! Mirrors `retired-python-gui/src/backend/ai/course_plan.py`, `course_plan_store.py`, and `syllabus_brief.py`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;

@@ -1,6 +1,6 @@
 //! Grounded knowledge pool counters & draft coverage analytics.
 //!
-//! Mirrors `tool/gui/src/backend/grounded_stats.py`: computes both pool recall
+//! Mirrors `retired-python-gui/src/backend/grounded_stats.py`: computes both pool recall
 //! (`covered_count / pool_total`) and draft precision (`in_pool / draft_total`,
 //! `outside_pool`, and `new_tagged` outside pool without double-counting pool items).
 

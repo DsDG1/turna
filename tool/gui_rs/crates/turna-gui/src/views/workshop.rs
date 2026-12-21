@@ -1,6 +1,6 @@
 //! AI Course Workshop: Project Library <-> 4-Stage Canvas (Materials / Knowledge / Draft / Import).
 //!
-//! Full parity with `tool/gui/src/dialogs/workshop_window.py` & `widgets/workshop_canvas.py`:
+//! Full parity with `retired-python-gui/src/dialogs/workshop_window.py` & `widgets/workshop_canvas.py`:
 //! - `tool/var/textbooks/` default storage + `last_project_id` auto-resume
 //! - MD/TXT/DOCX/PDF source loading + batch concurrent chapter extraction with ETA
 //! - Custom `extraction_prompts` overrides wired (7-block Turkish<->Chinese pack)

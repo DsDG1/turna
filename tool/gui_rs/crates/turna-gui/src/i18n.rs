@@ -1,6 +1,6 @@
 //! Teacher-facing Chinese field & layer label mapping.
 //!
-//! Mirrors `tool/gui/src/i18n/labels.py` 1:1 so raw engineering JSON keys
+//! Mirrors `retired-python-gui/src/i18n/labels.py` 1:1 so raw engineering JSON keys
 //! (`frontHtml`, `correctIndex`, `wordFormMap`, etc.) never leak into the UI.
 
 /// Map an engineering JSON field key to its teacher-facing Chinese display label.

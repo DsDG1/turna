@@ -43,13 +43,10 @@ fn main() -> eframe::Result<()> {
     install_panic_hook();
 
     let mut initial_dir: Option<PathBuf> = None;
-    let mut use_cli_validator = false;
     let mut gallery_mode = false;
     let mut perf_hud_mode = false;
     for arg in std::env::args().skip(1) {
-        if arg == "--cli-validator" {
-            use_cli_validator = true;
-        } else if arg == "--gallery" {
+        if arg == "--gallery" {
             gallery_mode = true;
         } else if arg == "--perf-hud" {
             perf_hud_mode = true;
@@ -97,7 +94,7 @@ fn main() -> eframe::Result<()> {
                 saved_settings.is_compact(),
             );
             theme::apply_ui_scale(&cc.egui_ctx, saved_settings.ui_scale);
-            let mut app = TurnaEditorApp::new(initial_dir, saved_settings, use_cli_validator);
+            let mut app = TurnaEditorApp::new(initial_dir, saved_settings);
             if gallery_mode {
                 app.enable_gallery_mode();
             }

@@ -6,7 +6,7 @@
 //! - Auto-republish after AI revision; marks feedback handled ONLY after republish succeeds
 //! - Static HTML export & SCP publish
 //!
-//! Mirrors `tool/gui/src/widgets/course_preview_dialog.py`.
+//! Mirrors `retired-python-gui/src/widgets/course_preview_dialog.py`.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;

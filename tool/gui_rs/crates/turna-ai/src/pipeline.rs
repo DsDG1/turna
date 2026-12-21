@@ -4,7 +4,7 @@
 //! `ai_fill_listening_gaps`, ID-deletion rollback guard, real-time progress reporting), and
 //! `NativeCourseValidator` validate-and-retry loop.
 //!
-//! Mirrors `tool/gui/src/backend/content_quality.py`, `ai_pipeline.py`, `ai_phased.py`,
+//! Mirrors `retired-python-gui/src/backend/content_quality.py`, `ai_pipeline.py`, `ai_phased.py`,
 //! `backend/ai/resource_fix.py`, `backend/ai/section_ops.py`, and `backend/ai/validate_loop.py`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -625,7 +625,7 @@ fn is_listening_runtime_type(rt: &str) -> bool {
 }
 
 /// 6-dimension + `pedagogy.rs` + `ai_bench.rs` deterministic quality scorer (0.0 ..= 1.0),
-/// matching `tool/gui/src/backend/content_quality.py`.
+/// matching `retired-python-gui/src/backend/content_quality.py`.
 pub fn score_section_quality(section: &Section) -> QualityReport {
     score_section_quality_with_errors(section, &[])
 }

@@ -1,7 +1,7 @@
 //! Turna Desktop IDE Design System: semantic palettes, typography ramp, spacing grid,
 //! elevation, and CJK + Monospace font bootstrap.
 //!
-//! Aligned with `tool/gui/src/theme_tokens.py` (ADR 0033).
+//! Aligned with Flutter `lib/core/theme.dart` (ADR 0033).
 
 use std::fs;
 use std::path::Path;

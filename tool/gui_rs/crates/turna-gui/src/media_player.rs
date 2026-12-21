@@ -1,6 +1,6 @@
 //! Lightweight cross-platform local audio preview player & course image preview helper.
 //!
-//! Mirrors `tool/gui/src/teacher/preview_media.py` (`PreviewAudioBar` & `PreviewImageWidget`).
+//! Mirrors `retired-python-gui/src/teacher/preview_media.py` (`PreviewAudioBar` & `PreviewImageWidget`).
 
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;

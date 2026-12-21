@@ -1,6 +1,6 @@
 //! Visual Media & Audio Manifest Review/Edit Dialog.
 //!
-//! Mirrors `tool/gui/src/widgets/manifest_dialog.py`.
+//! Mirrors `retired-python-gui/src/widgets/manifest_dialog.py`.
 
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:95aecb4b4624ba368296d4f00810b62e01c8051bdcd53266a36d704bad7b388c",
+  "pageVersion": "sha256:7cdf1444cd1df9d20e4a1a3a5606863162256d9497e01ee26a117ed3c8ddc289",
   "claims": [
     {
       "id": "claim_86344af7deba430a8bb58a0bf6340a79",
@@ -76,19 +76,23 @@
     },
     {
       "id": "claim_89ffb58e9c2e414586522f87f5b7bc77",
-      "statement": "tool/ is production-relevant authoring and build automation, including codegen orchestration, course validation/authoring CLIs, release/OHOS scripts, and the PySide6 GUI with its own tests and guards.",
+      "statement": "tool/ is production-relevant authoring and build automation, including codegen orchestration, course validation/authoring CLIs, release/OHOS scripts, the standalone course preview service, and the Rust GUI workspace with its own tests and CI.",
       "evidence": [
         {
           "resource": "repo://tool/course_cli.py",
-          "version": "repo-file-v1:sha256:70946b1ec93067f971b5919a9c6c838c79c20dc0588265fe916efeceec20002b"
+          "version": "repo-file-v1:sha256:9883fcbdb72a576a5207899dca0f58facba0b46d1e366d65677d47eaaaf3b898"
         },
         {
-          "resource": "repo://tool/gui/README.md",
-          "version": "repo-file-v1:sha256:9e0b3d3c9186deaf173ca34fd33a5f93711fcc9106cdac5c8ddaf5ffab45cfb0"
+          "resource": "repo://tool/course_preview_service/deploy_course_preview.py",
+          "version": "repo-file-v1:sha256:959e6c7c2d7b598364335dacbffbc0c28df40e0bd38badea0e9e2747ed83dc72"
         },
         {
           "resource": "repo://tool/run_codegen.py",
-          "version": "repo-file-v1:sha256:3f37801a3699ac0224d53b9fb158523d9c0c92b01468917bd676eb8f067e67be"
+          "version": "repo-file-v1:sha256:6e92cd9b79ff0d89d9b1f76e4d065dcd339f8a724b8907a261cf45c5b02c9ebe"
+        },
+        {
+          "resource": "repo://tool/gui_rs/Cargo.toml",
+          "version": "repo-file-v1:sha256:c92d1afc2a4732b9bda6e31e527f47d84557cd71bd23127586ccf73c19e690be"
         }
       ]
     },

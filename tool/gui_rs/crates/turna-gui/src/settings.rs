@@ -2,7 +2,7 @@
 //! OperationLog (8 MB rotate / 7-day retention / secret & path redaction), and complete
 //! transactional OK/Apply/Cancel 8-tab Settings dialog (`Ctrl+,`).
 //!
-//! Mirrors `tool/gui/src/dialogs/settings/*` (8 tabs) & `infrastructure/operations_log.py`.
+//! Mirrors `retired-python-gui/src/dialogs/settings/*` (8 tabs) & `infrastructure/operations_log.py`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
@@ -263,16 +263,10 @@ impl AppSettings {
                         Local::now().format("%Y%m%d-%H%M%S")
                     ));
                     let _ = fs::rename(path, backup);
-                    let mut migrated = Self::default();
-                    migrated.try_import_legacy_qsettings();
-                    migrated
+                    Self::default()
                 }
             },
-            Err(_) => {
-                let mut migrated = Self::default();
-                migrated.try_import_legacy_qsettings();
-                migrated
-            }
+            Err(_) => Self::default(),
         };
         settings.migrate_deprecated_fields();
         settings
@@ -289,50 +283,6 @@ impl AppSettings {
         let json_mig = migrate_deprecated_model(&self.ai_model_json);
         if json_mig != self.ai_model_json {
             self.ai_model_json = json_mig;
-        }
-    }
-
-    /// Best-effort one-time non-destructive migration of non-secret preferences from legacy
-    /// Python PySide6 QSettings (`HKCU\Software\Turna\CourseEditor` on Windows or INI on Unix).
-    /// API keys are NEVER imported from legacy plaintext storage.
-    fn try_import_legacy_qsettings(&mut self) {
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let out = std::process::Command::new("reg")
-                .args(["query", r"HKCU\Software\Turna\CourseEditor", "/s"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            if let Ok(o) = out {
-                if o.status.success() {
-                    let stdout = String::from_utf8_lossy(&o.stdout);
-                    for line in stdout.lines() {
-                        let trimmed = line.trim();
-                        if let Some((key, rest)) = trimmed.split_once("REG_SZ") {
-                            let k = key.trim().to_ascii_lowercase();
-                            let v = rest.trim();
-                            if v.is_empty() || k.contains("key") || k.contains("token") {
-                                continue;
-                            }
-                            match k.as_str() {
-                                "theme" | "theme_id" => self.theme_id = v.to_string(),
-                                "ai_provider" | "provider" => self.ai_provider = v.to_string(),
-                                "ai_base_url" | "base_url" => self.ai_base_url = v.to_string(),
-                                "ai_model_chat" | "model_chat" => self.ai_model_chat = v.to_string(),
-                                "ai_model_json" | "model_json" => self.ai_model_json = v.to_string(),
-                                "git_bin" => self.git_bin = v.to_string(),
-                                "git_clone_root" => self.git_clone_root = v.to_string(),
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = self;
         }
     }
 
@@ -2097,7 +2047,7 @@ mod tests {
         walk(gui_rs_root, &mut hits);
         assert!(
             hits.is_empty(),
-            "tool/gui_rs must be 100% independent of tool/gui/, found references in: {hits:?}"
+            "tool/gui_rs must be 100% independent of retired-python-gui/, found references in: {hits:?}"
         );
     }
 }

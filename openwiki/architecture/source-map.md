@@ -54,7 +54,7 @@ sources:
   - id: openwiki-source-24cfba112292fa7f02066ec7
     resource: repo://tool/course_cli.py
   - id: openwiki-source-5874b58c467846ab8ab5681a
-    resource: repo://tool/gui/README.md
+    resource: repo://tool/course_preview_service/deploy_course_preview.py
   - id: openwiki-source-136ff26741db47701a2ad62e
     resource: repo://tool/run_codegen.py
 generated: { by: "devin", at: "2026-12-07T18:54:15.095Z" }
@@ -64,7 +64,7 @@ generated: { by: "devin", at: "2026-12-07T18:54:15.095Z" }
 
 This page is optimized for lookup. It tells you where a kind of code belongs, which trees are generated or vendored, and which directories should not be treated as ordinary first-party source.
 
-Tracked-size landmarks in the current tree: `lib` about 693 files, `test` about 509, `tool` about 674, `assets` 156, `ohos` 419, `third_party` 552, `android` 74, `ios` 51, and `native/turna_anki_core` 61 first-party files plus a very large upstream Anki submodule.
+Tracked-size landmarks in the current tree: `lib` about 693 files, `test` about 509, `assets` 156, `ohos` 419, `third_party` 552, `android` 74, `ios` 51, and `native/turna_anki_core` 61 first-party files plus a very large upstream Anki submodule. `tool/` holds authoring scripts, the standalone course preview service, and the Rust GUI workspace (`tool/gui_rs`).
 
 ## Root files
 
@@ -140,13 +140,14 @@ Tests often encode architecture invariants. When changing ownership or routing b
 | `tool/course_cli.py` | Course validation/lint/preview CLI. |
 | `tool/course_pedagogy.py`, `course_quality_report.py` | Pedagogy/content-quality rules and reports. |
 | `tool/course_preview.py`, `publish_course.py` | Authoring preview and publishing helpers. |
+| `tool/course_preview_service/` | Standalone Python course preview service and SSH/VPS deploy package (`src.backend.course_preview` module path). |
 | `tool/build_release.py`, `build_ohos.py`, `ohos_ci_prepare.py` | Release and OHOS build orchestration. |
 | `tool/run_python_tests.py` | Python-side test runner. |
-| `tool/gui/` | PySide6 course-authoring GUI, backend, templates, tests, layering guards, packaging scripts. |
+| `tool/gui_rs/` | Rust desktop course editor workspace (`turna-gui` shell plus core/AI/media/git/experience crates), with its own tests and CI. |
 | `tool/official_anki_spike/` | Fixture generation and native bridge spike/test utilities. |
 | `tool/live/`, `tool/mappings/`, `tool/workbuddy/` | Specialized development/support tooling; inspect before reuse rather than assuming app runtime use. |
 
-Python tools are production-relevant authoring infrastructure, not throwaway scripts. The GUI has its own tests and architectural boundary checks.
+Python tools are production-relevant authoring infrastructure, not throwaway scripts. The legacy PySide6 editor (`tool/gui/`) has been removed; the Rust desktop editor is the graphical authoring frontend.
 
 ## `native/turna_anki_core/`
 

@@ -17,14 +17,6 @@
         "tool/gui_rs/target/release/turna-gui.exe"
       ],
       "max_bytes": 104857600
-    },
-    "python_gui_bundle": {
-      "globs": [
-        "dist/turna-gui",
-        "dist/turna-gui.exe",
-        "dist/turna-gui/**"
-      ],
-      "max_bytes": 209715200
     }
   }
 }

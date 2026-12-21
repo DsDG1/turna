@@ -670,11 +670,11 @@ void main() {
       }
     });
 
-    test('Dart brand palette matches tool/gui/src/theme_tokens.py when present', () {
-      final pyFile = File('tool/gui/src/theme_tokens.py');
-      if (!pyFile.existsSync()) return;
+    test('Dart brand palette matches Rust theme.rs', () {
+      final rustFile = File('tool/gui_rs/crates/turna-gui/src/theme.rs');
+      expect(rustFile.existsSync(), isTrue, reason: 'missing Rust theme source');
       final dartSrc = File('lib/core/theme.dart').readAsStringSync();
-      final pySrc = pyFile.readAsStringSync();
+      final rustSrc = rustFile.readAsStringSync();
 
       final dartColors = <String, String>{};
       for (final m in RegExp(r'static\s+const\s+Color\s+(\w+)\s*=\s*Color\(0x([0-9A-Fa-f]{8})\)\s*;')
@@ -682,10 +682,15 @@ void main() {
         dartColors[m.group(1)!] = '#${m.group(2)!.substring(2).toUpperCase()}';
       }
 
-      final pyColors = <String, String>{};
-      for (final m in RegExp(r'^([A-Z0-9_]+)\s*=\s*"#([0-9A-Fa-f]{6})"', multiLine: true)
-          .allMatches(pySrc)) {
-        pyColors[m.group(1)!] = '#${m.group(2)!.toUpperCase()}';
+      final rustColors = <String, String>{};
+      for (final m in RegExp(
+        r'pub\s+const\s+([A-Z0-9_]+)\s*:\s*Color32\s*=\s*Color32::from_rgb\(\s*'
+        r'0x([0-9A-Fa-f]{2})\s*,\s*0x([0-9A-Fa-f]{2})\s*,\s*0x([0-9A-Fa-f]{2})\s*\)',
+      ).allMatches(rustSrc)) {
+        final r = m.group(2)!.toUpperCase();
+        final g = m.group(3)!.toUpperCase();
+        final b = m.group(4)!.toUpperCase();
+        rustColors[m.group(1)!] = '#$r$g$b';
       }
 
       const pairs = <String, String>{
@@ -701,10 +706,10 @@ void main() {
 
       for (final entry in pairs.entries) {
         expect(dartColors[entry.key], isNotNull, reason: 'missing ${entry.key} in theme.dart');
-        expect(pyColors[entry.value], isNotNull, reason: 'missing ${entry.value} in theme_tokens.py');
+        expect(rustColors[entry.value], isNotNull, reason: 'missing ${entry.value} in theme.rs');
         expect(
           dartColors[entry.key],
-          equals(pyColors[entry.value]),
+          equals(rustColors[entry.value]),
           reason: 'Palette drift between ${entry.key} and ${entry.value}',
         );
       }

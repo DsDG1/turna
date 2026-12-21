@@ -1,6 +1,6 @@
 //! Reusable three-color structural Diff confirmation dialog.
 //!
-//! Mirrors `tool/gui/src/widgets/diff_view.py` (`SectionDiffView`).
+//! Mirrors `retired-python-gui/src/widgets/diff_view.py` (`SectionDiffView`).
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -7,7 +7,7 @@
 //! - Hard `token_budget` enforcement & live progress bar
 //! - Draft Viewer modal + Web Preview + resource-merging import
 //!
-//! Mirrors `tool/gui/src/widgets/course_plan_window.py`.
+//! Mirrors `retired-python-gui/src/widgets/course_plan_window.py`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

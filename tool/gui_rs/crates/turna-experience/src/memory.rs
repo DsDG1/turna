@@ -1,6 +1,6 @@
 //! 3-Tier Experience Memory: SessionMemory, ProjectMemory, AuthorMemory.
 //!
-//! Mirrors `tool/gui/src/backend/experience/memory.py` with:
+//! Mirrors `retired-python-gui/src/backend/experience/memory.py` with:
 //! - Secret & user-path redaction prior to disk persistence
 //! - Per-project persistence under `<data_root>/experience_memory/project_<sha256_prefix>.json`
 //!   (never writing new files into git-tracked `<course_dir>`, while reading/migrating legacy

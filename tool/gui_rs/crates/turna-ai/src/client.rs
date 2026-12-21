@@ -2,7 +2,7 @@
 //! `max_retries == 0`-safe fallback, reasoning mode, non-SSE fallback, multimodal support,
 //! URL scheme validation, and persistent token usage tracking.
 //!
-//! Mirrors `tool/gui/src/backend/ai/client.py` & `parse.py`.
+//! Mirrors `retired-python-gui/src/backend/ai/client.py` & `parse.py`.
 
 use std::collections::HashSet;
 use std::path::PathBuf;

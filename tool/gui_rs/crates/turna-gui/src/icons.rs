@@ -1,7 +1,7 @@
 //! Embedded Lucide SVG icon kit (zero external runtime files, theme-tinted via white base SVG).
 //!
 //! All 53 canonical Lucide SVGs are self-contained inside `crates/turna-gui/assets/icons/`
-//! so `tool/gui_rs` builds with zero compile-time dependency on `tool/gui/`.
+//! so `tool/gui_rs` builds with zero compile-time dependency on `retired-python-gui/`.
 
 use std::sync::OnceLock;
 

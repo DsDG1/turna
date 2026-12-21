@@ -1,6 +1,6 @@
 //! Proactive suggestion engine (all P0–P3 collectors dispatching real Experience OS skills).
 //!
-//! Mirrors `tool/gui/src/backend/experience/proactive.py` & `suggestions/p0..p3`.
+//! Mirrors `retired-python-gui/src/backend/experience/proactive.py` & `suggestions/p0..p3`.
 
 use std::collections::HashSet;
 

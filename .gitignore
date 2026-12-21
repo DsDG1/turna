@@ -155,8 +155,8 @@ test/fixtures/anki_official_c3/generated/
 # Temporarily vendored external reference repo (not part of this project)
 anki-decryptBack/
 # Mimosa security-scanner session state. Leading "**/" so nested copies
-# (tool/gui/.mimosa, native/turna_anki_core/.mimosa) are also matched —
-# plain ".mimosa/x/" patterns are anchored to the repo root and miss them.
+# (native/turna_anki_core/.mimosa) are also matched — plain ".mimosa/x/"
+# patterns are anchored to the repo root and miss them.
 # The root security-policy.json is project config and stays tracked.
 **/.mimosa/**
 !**/.mimosa/security-policy.json

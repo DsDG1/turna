@@ -15,8 +15,8 @@ use tokio::runtime::Runtime;
 use turna_ai::AiClient;
 use turna_course_core::{
     apply_bulk_import, convert_apkg_to_sections, humanize_problem, init_new_course, parse_apkg,
-    project_section_shells, CourseCliValidator, CourseStore, ImportStrategy,
-    NativeCourseValidator, NewCourseConfig, ProblemLevel, TemplateType,
+    project_section_shells, CourseStore, ImportStrategy, NativeCourseValidator, NewCourseConfig,
+    ProblemLevel, TemplateType,
 };
 use turna_experience::{
     ai_balance_lesson_skill, ai_batch_polish_resources,
@@ -168,8 +168,6 @@ pub struct TurnaEditorApp {
     rt: Runtime,
     ai_client: Arc<AiClient>,
     store: CourseStore,
-    cli_validator: Option<CourseCliValidator>,
-    use_cli_validator: bool,
     settings: AppSettings,
     cached_ai_cfg: turna_ai::AiConfig,
     op_log: OperationLog,
@@ -216,7 +214,7 @@ pub struct TurnaEditorApp {
 
 
 impl TurnaEditorApp {
-    pub fn new(initial_dir: Option<PathBuf>, settings: AppSettings, use_cli_validator: bool) -> Self {
+    pub fn new(initial_dir: Option<PathBuf>, settings: AppSettings) -> Self {
         let data_root = directories::ProjectDirs::from("com", "turna", "TurnaCourseEditor")
             .map(|d| d.data_local_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from(".turna_var"));
@@ -231,7 +229,6 @@ impl TurnaEditorApp {
         Self::build_with_roots(
             initial_dir,
             settings,
-            use_cli_validator,
             data_root,
             workshop_root,
             plans_root,
@@ -254,7 +251,6 @@ impl TurnaEditorApp {
         Self::build_with_roots(
             initial_dir,
             settings,
-            false,
             data_root,
             workshop_root,
             plans_root,
@@ -263,24 +259,15 @@ impl TurnaEditorApp {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build_with_roots(
         initial_dir: Option<PathBuf>,
         settings: AppSettings,
-        use_cli_validator: bool,
         data_root: PathBuf,
         workshop_root: PathBuf,
         plans_root: PathBuf,
         workspace: WorkspaceState,
         op_log: OperationLog,
     ) -> Self {
-        let cli_validator = if use_cli_validator {
-            CourseCliValidator::discover(initial_dir.as_deref())
-                .or_else(|| CourseCliValidator::discover(None))
-        } else {
-            None
-        };
-
         let mut store = CourseStore::new();
         store.max_undo = settings.max_undo;
 
@@ -310,8 +297,6 @@ impl TurnaEditorApp {
             rt,
             ai_client,
             store,
-            cli_validator,
-            use_cli_validator,
             settings,
             cached_ai_cfg,
             op_log,
@@ -465,9 +450,6 @@ impl TurnaEditorApp {
 
     fn finish_open_course(&mut self, dir: &Path) {
         crate::media_player::invalidate_asset_cache();
-        if self.use_cli_validator && self.cli_validator.is_none() {
-            self.cli_validator = CourseCliValidator::discover(Some(dir));
-        }
         // Full course-switch state teardown across all views & dialogs
         self.editor_state.reset_for_course_switch();
         self.tree_state.reset_for_course_switch();
@@ -739,9 +721,6 @@ impl TurnaEditorApp {
     fn open_course_dir_immediate(&mut self, dir: &Path) {
         crate::media_player::stop_audio();
         self.open_course_seq = self.open_course_seq.wrapping_add(1);
-        if self.use_cli_validator && self.cli_validator.is_none() {
-            self.cli_validator = CourseCliValidator::discover(Some(dir));
-        }
         match self.store.load(dir) {
             Ok(()) => {
                 // Automatic fast native validation on course open so P0 & badges are accurate immediately
@@ -841,22 +820,13 @@ impl TurnaEditorApp {
         let eff = self.copilot_state.policy.effective_flags();
         let include_brief = self.copilot_state.policy.config.flags.auto_save_brief;
         let run_auto = eff.soft_autopilot_on_save;
-        let pipe = match (&self.cli_validator, self.use_cli_validator) {
-            (Some(v), true) => run_save_pipeline_with_bus(
-                &mut self.store,
-                v,
-                run_auto,
-                include_brief,
-                Some(&mut self.copilot_state.bus),
-            ),
-            _ => run_save_pipeline_with_bus(
-                &mut self.store,
-                &NativeCourseValidator,
-                run_auto,
-                include_brief,
-                Some(&mut self.copilot_state.bus),
-            ),
-        };
+        let pipe = run_save_pipeline_with_bus(
+            &mut self.store,
+            &NativeCourseValidator,
+            run_auto,
+            include_brief,
+            Some(&mut self.copilot_state.bus),
+        );
         let ok = pipe.ok;
         self.finalize_save_pipeline_ui(&pipe, false);
         ok
@@ -870,11 +840,6 @@ impl TurnaEditorApp {
         let eff = self.copilot_state.policy.effective_flags();
         let include_brief = self.copilot_state.policy.config.flags.auto_save_brief;
         let run_auto = eff.soft_autopilot_on_save;
-        let cli_validator = if self.use_cli_validator {
-            self.cli_validator.clone()
-        } else {
-            None
-        };
 
         self.save_in_flight = true;
         self.save_seq = self.save_seq.wrapping_add(1);
@@ -892,20 +857,12 @@ impl TurnaEditorApp {
 
         self.rt.spawn_blocking(move || {
             let pipe = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                match &cli_validator {
-                    Some(v) => turna_experience::run_save_pipeline(
-                        &mut worker_store,
-                        v,
-                        run_auto,
-                        include_brief,
-                    ),
-                    None => turna_experience::run_save_pipeline(
-                        &mut worker_store,
-                        &NativeCourseValidator,
-                        run_auto,
-                        include_brief,
-                    ),
-                }
+                turna_experience::run_save_pipeline(
+                    &mut worker_store,
+                    &NativeCourseValidator,
+                    run_auto,
+                    include_brief,
+                )
             }))
             .unwrap_or_else(|_| turna_experience::SavePipelineResult {
                 ok: false,
@@ -982,10 +939,7 @@ impl TurnaEditorApp {
 
     #[cfg(test)]
     fn do_validate(&mut self) {
-        let (errs, warns) = match (&self.cli_validator, self.use_cli_validator) {
-            (Some(v), true) => self.store.run_validation(v),
-            _ => self.store.run_validation(&NativeCourseValidator),
-        };
+        let (errs, warns) = self.store.run_validation(&NativeCourseValidator);
         self.workspace.focus_or_open(Pane::Validation);
         self.status_is_error = !errs.is_empty();
         self.status_message = format!("校验完成：{} 个错误，{} 条警告", errs.len(), warns.len());
@@ -1004,11 +958,6 @@ impl TurnaEditorApp {
         let open_course_seq = self.open_course_seq;
         let base_revision = self.store.revision();
         let mut worker_store = self.store.snapshot_without_history();
-        let cli_validator = if self.use_cli_validator {
-            self.cli_validator.clone()
-        } else {
-            None
-        };
         let tx = self.app_bg_tx.clone();
         let wake_ctx = self.last_ctx.clone();
 
@@ -1019,14 +968,7 @@ impl TurnaEditorApp {
 
         self.rt.spawn_blocking(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                match &cli_validator {
-                    Some(v) => {
-                        let _ = worker_store.run_validation(v);
-                    }
-                    None => {
-                        let _ = worker_store.run_validation(&NativeCourseValidator);
-                    }
-                };
+                let _ = worker_store.run_validation(&NativeCourseValidator);
             }));
             let _ = tx.send(AppBgEvent::ValidateDone {
                 seq,

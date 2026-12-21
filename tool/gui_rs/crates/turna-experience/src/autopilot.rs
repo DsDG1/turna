@@ -1,6 +1,6 @@
 //! Soft Autopilot: safe, deterministic, Undo-backed hygiene normalization + SavePipeline.
 //!
-//! Mirrors `tool/gui/src/backend/experience/soft_autopilot.py`, `save_pipeline.py`, & `scope_format.py`:
+//! Mirrors `retired-python-gui/src/backend/experience/soft_autopilot.py`, `save_pipeline.py`, & `scope_format.py`:
 //! - Never deletes or renames existing non-empty IDs
 //! - Whitelist text cleaning on vocab/expressions/grammar/titles/item text (zero-width, trim,
 //!   balanced ASCII & CJK quotes `""`/`''`/`“”`/`‘’`/`「」`/`『』` ONLY when no interior matching quotes

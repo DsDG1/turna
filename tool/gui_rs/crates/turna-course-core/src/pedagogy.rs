@@ -1181,7 +1181,7 @@ pub fn phase_two_prompt_block() -> String {
     )
 }
 
-/// Distractor quality rules block mirroring `tool/gui/src/backend/ai_pedagogy.py:distractor_rules_block`.
+/// Distractor quality rules block mirroring `retired-python-gui/src/backend/ai_pedagogy.py:distractor_rules_block`.
 pub fn distractor_rules_block() -> &'static str {
     "选择题干扰项规则：\n\
 1. 提供 4 个选项时，正确项唯一；options 内不要重复字符串。\n\

@@ -950,12 +950,7 @@ impl TurnaEditorApp {
                         }
                     }
                     if !status_medium {
-                        let cli_state = if self.use_cli_validator && self.cli_validator.is_some() {
-                            "course_cli"
-                        } else {
-                            "原生校验"
-                        };
-                        ui.label(RichText::new(cli_state).small().color(p.text_muted));
+                        ui.label(RichText::new("原生校验").small().color(p.text_muted));
                         soft_badge(
                             ui,
                             self.workspace.active_preset.short_label(),

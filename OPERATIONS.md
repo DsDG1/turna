@@ -10,7 +10,7 @@ This page is the entry point for checking deployment and CI impact.
 | Test timing and coverage | Workflow artifacts: `test-timing-*.json`, `lcov-info`; job logs show per-test durations (`--reporter expanded`, `pytest --durations`) |
 | OpenWiki deployment | GitHub Pages environment from `OpenWiki Site`; build output `dist/openwiki` |
 | Android releases | GitHub Releases (`v*` tags / `workflow_dispatch`) and Firebase App Distribution (when secrets are configured) |
-| Rust/Python desktop releases | `GUI (Rust) Release` / `GUI Release` workflow artifacts and Releases |
+| Rust desktop releases | `Turna GUI (Rust) Release` workflow artifacts and Releases |
 | Failure alerting / issues | `Failure Alert` workflow posts to Discord (if `DISCORD_WEBHOOK_URL` is set) and opens/updates a `ci-failure` GitHub issue |
 | Local health probes | Python preview `GET /healthz`; Rust local preview `GET /healthz`; OpenWiki site build is validated with `zensical build --strict` |
 | Security scans | `Dependency Review` on PRs, `DAST Baseline` (OWASP ZAP baseline against the built OpenWiki site), secret scanning |
@@ -32,8 +32,6 @@ This page is the entry point for checking deployment and CI impact.
 
 - **Flutter CI failure**: run `make analyze test`; coverage floor is 55% and
   reported in the `Coverage summary` step.
-- **Python GUI failure**: run `make lint-gui guard-gui test-gui`; use
-  `python3 tool/gui/run_gui_tests.py affected -j 4` for a narrow retry.
 - **Rust GUI failure**: run `make lint-gui-rs test-gui-rs`; check `cargo fmt`.
 - **Native Anki failure**: follow `native/turna_anki_core/build-android/README.md`
   and `build-android/host-test.sh`.

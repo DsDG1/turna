@@ -1,7 +1,7 @@
 //! Finalization delivery check, lossless media/audio manifest R/W, built-in course
 //! registration (`assets/courses/manifest.json` + `pubspec.yaml`), and `.turnapack` v1/v2 export.
 //!
-//! Mirrors `tool/gui/src/backend/course_delivery.py` & `manifest_service.py`.
+//! Mirrors `retired-python-gui/src/backend/course_delivery.py` & `manifest_service.py`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;

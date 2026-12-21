@@ -5,7 +5,7 @@
 //! 4. Confirm Finalization (index + expressions version bump + atomic save + rollback on failure)
 //! 5. App Handoff (builtin registration in `manifest.json` + `pubspec.yaml`, or `.turnapack` v1/v2)
 //!
-//! Mirrors `tool/gui/src/widgets/publish_dialog.py` & `application/delivery_service.py`.
+//! Mirrors `retired-python-gui/src/widgets/publish_dialog.py` & `application/delivery_service.py`.
 
 use std::path::PathBuf;
 use std::sync::mpsc;

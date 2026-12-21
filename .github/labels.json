@@ -9,7 +9,6 @@
   { "name": "type/docs", "color": "0075ca", "description": "Documentation or OpenWiki" },
   { "name": "type/security", "color": "ee0701", "description": "Security or dependency advisory" },
   { "name": "area/flutter", "color": "1d76db", "description": "Flutter app (lib/, assets/)" },
-  { "name": "area/python-gui", "color": "5319e7", "description": "Python course editor (tool/gui)" },
   { "name": "area/rust-gui", "color": "bfdadc", "description": "Rust desktop editor (tool/gui_rs)" },
   { "name": "area/tooling", "color": "c2e0c6", "description": "Course CLI and repository tools (tool/)" },
   { "name": "area/native-anki", "color": "f9d0c4", "description": "Native Anki bridge (native/)" },

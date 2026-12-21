@@ -1,6 +1,6 @@
 //! Lightweight LAN Smart HTTP Git server (`git http-backend` bridge over Tokio TCP).
 //!
-//! Mirrors `tool/gui/src/dialogs/git_library/lan_share.py`:
+//! Mirrors `retired-python-gui/src/dialogs/git_library/lan_share.py`:
 //! - Binds `0.0.0.0` or `127.0.0.1` with automatic port retry (up to 10 attempts)
 //! - Exact constant-time Bearer / Base64 Basic / `X-Turna-Token` authentication
 //! - Full writable `git push` support (`REMOTE_USER` + `-c http.receivepack=true` +

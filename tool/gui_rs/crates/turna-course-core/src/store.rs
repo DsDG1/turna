@@ -1,6 +1,6 @@
 //! Stateful course working copy with Undo/Redo, node CRUD, and atomic save.
 //!
-//! Mirrors `tool/gui/src/backend/course_adapter.py`, `error_mapper.py`, and `application/commands/`.
+//! Mirrors `retired-python-gui/src/backend/course_adapter.py`, `error_mapper.py`, and `application/commands/`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -2505,7 +2505,7 @@ impl CourseStore {
 }
 
 /// Convert engineering validation/lint messages into teacher-friendly Chinese sentences.
-/// Mirrors `tool/gui/src/backend/error_mapper.py:humanize_problem`.
+/// Mirrors `retired-python-gui/src/backend/error_mapper.py:humanize_problem`.
 pub fn humanize_problem(problem: &Problem) -> String {
     let low = problem.message.to_lowercase();
     if low.contains("duplicate lesson id") {

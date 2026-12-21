@@ -12,8 +12,8 @@ enum PosTag {
 
   /// Parse a POS string from course JSON into a [PosTag], or `null` when
   /// the value is missing / unknown (POS is optional; old assets have none).
-  /// Never throws — the closed set must match the GUI mirror
-  /// (`tool/gui/src/backend/experience/pos_constants.py`).
+  /// Never throws — the closed set must match the Rust editor and CLI
+  /// (`tool/gui_rs/crates/turna-course-core/src/schema.rs`).
   static PosTag? parse(String? raw) {
     if (raw == null) return null;
     final s = raw.trim().toLowerCase();

@@ -2,7 +2,7 @@
 //! live bundle updates & chunk-safe reviewer feedback collection, persistent preview state,
 //! and SSH preview RPC publisher.
 //!
-//! Mirrors `tool/gui/src/backend/course_preview/*` & `application/course_preview_service.py`.
+//! Mirrors `retired-python-gui/src/backend/course_preview/*` & `application/course_preview_service.py`.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

@@ -14,7 +14,7 @@ sources:
   - id: openwiki-source-ab959a8307f8316db3545315
     resource: repo://.github/workflows/flutter_ci.yml
   - id: openwiki-source-f172d156308ecdc96705b231
-    resource: repo://.github/workflows/gui_release.yml
+    resource: repo://.github/workflows/gui_rs_ci.yml
   - id: openwiki-source-b2ef71a90aaa902781908dca
     resource: repo://.github/workflows/official_anki.yml
   - id: openwiki-source-adc49897063a7fd250ad864f
@@ -36,9 +36,9 @@ sources:
   - id: openwiki-source-24cfba112292fa7f02066ec7
     resource: repo://tool/course_cli.py
   - id: openwiki-source-4e2203d9ff9878d2a62a34d5
-    resource: repo://tool/gui/run_gui_tests.py
+    resource: repo://.github/workflows/gui_rs_release.yml
   - id: openwiki-source-e538ddece06c5adfbbd935a4
-    resource: repo://tool/gui/tool/check_ai_boundaries.py
+    resource: repo://tool/gui_rs/MIGRATION_PLAN.md
   - id: openwiki-source-136ff26741db47701a2ad62e
     resource: repo://tool/run_codegen.py
   - id: openwiki-source-9902c5bf1a2ae89318bce409
@@ -69,11 +69,11 @@ Use `make gen` / `tool/run_codegen.py` for build_runner work. The script selects
 
 Tests often encode architectural invariants. A failing guard test usually means the ownership boundary changed intentionally or accidentally; do not weaken it merely to make a refactor compile.
 
-## Python CLI and GUI tests
+## Python CLI tests and Rust GUI
 
-`tool/run_python_tests.py` runs Python-side tests. Course CLI changes should be validated with focused pytest tests plus `course_cli validate`/`lint` against the relevant course fixture or bundled tree.
+`tool/run_python_tests.py` runs Python-side tests under `test/`. Course CLI changes should be validated with focused pytest tests plus `course_cli validate`/`lint` against the relevant course fixture or bundled tree.
 
-`tool/gui/run_gui_tests.py` is the GUI test entry. Backend logic is intentionally headless and testable without PySide6; full Qt/packaging work may require a normal system terminal on Windows when sandboxed package installation fails. `tool/gui/tool/check_ai_boundaries.py` is an architectural guard for AI/backend/UI layering, not a lint nicety.
+The Rust desktop editor workspace (`tool/gui_rs`) has its own gates: `cargo fmt --all -- --check`, `make lint-gui-rs`, and `make test-gui-rs`. The legacy Python GUI editor (`tool/gui`) has been removed; the standalone course preview service lives in `tool/course_preview_service/`.
 
 ## Course validation gate
 
@@ -95,9 +95,9 @@ Release-version invariants matter because Android/iOS/OHOS artifacts, course OTA
 
 `tool/ohos_ci_prepare.py` prepares CI-local dependency or SDK state. Do not commit real signing secrets or device-specific local files. The OHOS build sequence is deliberately centralized because ordering and fork selection are part of correctness.
 
-## GUI release
+## Rust GUI CI and release
 
-`.github/workflows/gui_release.yml` owns packaging the PySide6 course editor. It is separate from mobile app release. GUI validation includes headless backend tests, layering guards, and packaging checks; do not treat a successful mobile Flutter build as evidence the editor package is valid.
+`.github/workflows/gui_rs_ci.yml` owns Rust GUI format/clippy/test gates (Linux and Windows) plus a release smoke build; `.github/workflows/gui_rs_release.yml` builds single-file native executables for Windows, Linux, and macOS on `gui-rs-v*` tags and publishes checksums. They are separate from mobile app release; do not treat a successful mobile Flutter build as evidence the editor binary is valid.
 
 ## Artifact ownership
 
@@ -113,7 +113,7 @@ Build artifacts belong in `build/`, `dist/`, platform build outputs, or release-
 | Official Anki contract | native contract fixtures/tests plus Dart bridge tests |
 | Backup/restore | focused backup staging/manifest/restore tests |
 | Startup/boot | startup fast-boot and database migration tests |
-| GUI backend | `tool/gui/run_gui_tests.py` targeted/headless tests + boundary guards |
+| Rust GUI workspace | `make lint-gui-rs test-gui-rs` (`cargo fmt/clippy/test`) |
 | Release process | owning release workflow/script, not ad hoc artifact copies |
 
 ## Operational rules
@@ -122,4 +122,4 @@ Build artifacts belong in `build/`, `dist/`, platform build outputs, or release-
 2. Use `make gen` and `make build-ohos` because SDK/toolchain selection is part of correctness.
 3. Never commit secrets, signing material, or generated artifacts that scripts are expected to produce.
 4. Update tests and contract fixtures in the same change as protocol/schema behavior.
-5. Respect workflow ownership: course validation, Flutter CI, Android distribution, OHOS CI, official Anki CI, and GUI release are separate gates.
+5. Respect workflow ownership: course validation, Flutter CI, Rust GUI CI/release, Android distribution, OHOS CI, and official Anki CI are separate gates.

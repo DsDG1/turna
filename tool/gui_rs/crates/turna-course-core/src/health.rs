@@ -1,6 +1,6 @@
 //! Course-level read-only health audit + repair worklist + section quality scoring.
 //!
-//! Mirrors `tool/gui/src/backend/course_health.py` & `content_quality.py` spiral/reading/quality checks.
+//! Mirrors `retired-python-gui/src/backend/course_health.py` & `content_quality.py` spiral/reading/quality checks.
 //! Never writes to disk and never calls any LLM.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

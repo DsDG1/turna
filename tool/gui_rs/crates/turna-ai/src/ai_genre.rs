@@ -1,6 +1,6 @@
 //! Genre tag mapping and multi-template generation batch planner.
 //!
-//! Mirrors `tool/gui/src/backend/ai_genre.py`: maps `[intro]`, `[practice]`, `[review]`,
+//! Mirrors `retired-python-gui/src/backend/ai_genre.py`: maps `[intro]`, `[practice]`, `[review]`,
 //! `[listening]`, `[dialogue]`, `[guide]`, `[reading]`, `[mastery]`, `[mixed]` directives
 //! from prompts to Turna lesson templates and plans multi-template generation batches.
 

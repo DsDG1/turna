@@ -168,7 +168,7 @@ def _python_pins_from_requirements(path: Path) -> list[tuple[str, str]]:
 
 def _check_python(root: Path) -> list[str]:
     declarations: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    pyprojects = [root / "pyproject.toml", root / "tool/gui/pyproject.toml"]
+    pyprojects = [root / "pyproject.toml"]
     for path in pyprojects:
         if path.is_file():
             rel = str(path.relative_to(root))

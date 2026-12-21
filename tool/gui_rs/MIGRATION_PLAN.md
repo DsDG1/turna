@@ -86,11 +86,11 @@ tool/gui_rs/
 - [x] 新增 `turna-git` crate：Git 协作同步/分支/拉取冲突三选一（Rebase / Stash+Pull+Pop / 放弃）/双向资源池同步、Tokio LAN Smart HTTP 服务（`git http-backend` 桥接、端口重试、Token 鉴权、只读保护、在线 IP）、线程化团队留言板（按用户权限删改与自动 `pull --rebase` 同步）。
 - [x] `turna-gui` 接入「🚀 发布」菜单（定稿检查 / 生成听力音频 / 网页预览）与资源视图第 4 标签页「🔗 Git 资源库」。
 
-### M5 — 原生校验引擎与单文件原生发布（已完成；旧 `tool/gui/` 保留待退场确认）
+### M5 — 原生校验引擎与单文件原生发布（已完成）
 - [x] 将 `tool/course_cli.py` 的 `validate` 与 `lint` 规则原生实现进 `turna-course-core::native_validator`，并通过真实课程 `nouveau-turkish` + 新建脚手架 + 5 类错误夹具的双跑差分验收。
-- [x] `turna-gui` 默认切换为 `NativeCourseValidator`（零 Python 运行时依赖），保留 `--cli-validator` 调试开关。
+- [x] `turna-gui` 默认切换为 `NativeCourseValidator`（零 Python 运行时依赖；退场时已移除 `--cli-validator` 调试开关）。
 - [x] 新增 GitHub Actions 单文件原生发布工作流 `.github/workflows/gui_rs_release.yml`。
-- [ ] 待用户确认最终退场时机后，归档/移除旧 `tool/gui/` Python 实现。
+- [x] 退场完成：移除旧 `tool/gui/` Python 实现；独立网页预览服务与部署脚本迁至 `tool/course_preview_service/`。
 
 ### M6 — Experience OS 与右侧 Copilot Dock（已完成）
 - [x] 新增 `turna-experience` crate：`ContextBus`、`DeferStore`、`CircuitBreaker`、`P0~P3` 主动建议引擎、`IntentRouter` 自然语言意图路由、`SoftAutopilot` 保存前安全规范化。

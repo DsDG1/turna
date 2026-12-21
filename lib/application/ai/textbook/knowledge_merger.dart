@@ -28,7 +28,7 @@ class CollisionReport {
 }
 
 /// Analyzes and resolves collisions between extracted textbook knowledge and
-/// existing course resources. Mirrors `tool/gui/src/backend/knowledge_merger.py`.
+/// existing course resources. Mirrors `retired-python-gui/src/backend/knowledge_merger.py`.
 class KnowledgeMerger {
   const KnowledgeMerger();
 

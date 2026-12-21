@@ -1,6 +1,6 @@
 //! Structural three-color Diff engine for Sections and CourseBundles.
 //!
-//! Mirrors `tool/gui/src/widgets/diff_view.py` & `backend/ai/section_ops.py:structural_diff`.
+//! Mirrors `retired-python-gui/src/widgets/diff_view.py` & `backend/ai/section_ops.py:structural_diff`.
 
 use std::collections::BTreeMap;
 

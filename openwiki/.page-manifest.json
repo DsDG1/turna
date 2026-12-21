@@ -51,7 +51,7 @@
       "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
     },
     "/openwiki/architecture/source-map.md": {
-      "pageVersion": "sha256:95aecb4b4624ba368296d4f00810b62e01c8051bdcd53266a36d704bad7b388c",
+      "pageVersion": "sha256:7cdf1444cd1df9d20e4a1a3a5606863162256d9497e01ee26a117ed3c8ddc289",
       "completedBy": "devin",
       "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
       "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
@@ -65,7 +65,7 @@
       "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
     },
     "/openwiki/content/authoring-tools.md": {
-      "pageVersion": "sha256:37ffe908a5696692ea19ed51a4c675dd3a7cdef83aae8ff96865a0f082554385",
+      "pageVersion": "sha256:b9cac56056912ebf998b88eba05df8ea2aee57abd31ceb4c07a23bd836475ac2",
       "completedBy": "devin",
       "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
       "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
@@ -107,7 +107,7 @@
       "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
     },
     "/openwiki/operations/build-test-and-release.md": {
-      "pageVersion": "sha256:c69396e81901c9cb811cba337fcc4652c77d6a3bae34a28c8083275d4df1ddb2",
+      "pageVersion": "sha256:fd772e618988be214b914ef3490f2f0c15b62d38d9c35a32b1dc30be809be6e1",
       "completedBy": "devin",
       "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
       "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",
@@ -128,7 +128,7 @@
       "sourceFingerprint": "sha256:76e46020551e75dc3aac1b45c4776804ead045d68d045ab43a5c49661965bd5c"
     },
     "/openwiki/quickstart.md": {
-      "pageVersion": "sha256:5842fd45edc946d0dec1cfee7f73d8ace4ea435ea49f99a6a135dbcf0d7069b6",
+      "pageVersion": "sha256:e21ff7a14c20faa758c688431121cecda836e4c33ed361414f2e038e06ff3fdd",
       "completedBy": "devin",
       "completedRunId": "ac53a7a0-ac4c-4642-a534-05374d49a293",
       "gitHead": "bade00d3705bb1830bb8c4a4f23feeacc587e77a",

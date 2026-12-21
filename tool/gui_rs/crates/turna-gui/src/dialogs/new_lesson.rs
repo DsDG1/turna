@@ -1,6 +1,6 @@
 //! New Lesson Dialog & 3-Step Functional Lesson Wizard.
 //!
-//! Mirrors `tool/gui/src/dialogs/new_lesson_dialog.py` & `functional_lesson_wizard.py`.
+//! Mirrors `retired-python-gui/src/dialogs/new_lesson_dialog.py` & `functional_lesson_wizard.py`.
 
 use egui::{ComboBox, RichText, ScrollArea, TextEdit};
 use serde_json::json;

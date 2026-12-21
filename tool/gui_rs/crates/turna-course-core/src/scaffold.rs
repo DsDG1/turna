@@ -1,6 +1,6 @@
 //! Course scaffolding and sample project generator.
 //!
-//! Mirrors `tool/gui/src/backend/course_scaffold.py`.
+//! Mirrors `retired-python-gui/src/backend/course_scaffold.py`.
 
 use std::collections::BTreeMap;
 use std::fs;

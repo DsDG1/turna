@@ -1,7 +1,7 @@
 # Turna build automation.
 # Run `make help` to list targets.
 
-.PHONY: help setup gen format-check format-check-python analyze test test-python test-python-coverage test-openwiki lint-python lint-gui lint-gui-rs guard-gui test-gui test-gui-rs typecheck-python dead-code unused-deps version-drift bundle-size n-plus-one agents-md-check docs-lint quality build-gui-rs docs-install docs-serve docs-build build-release build-release-smoke build-ohos ci clean
+.PHONY: help setup gen format-check format-check-python analyze test test-python test-python-coverage test-openwiki lint-python lint-gui-rs test-gui-rs typecheck-python dead-code unused-deps version-drift bundle-size n-plus-one agents-md-check docs-lint quality build-gui-rs docs-install docs-serve docs-build build-release build-release-smoke build-ohos ci clean
 
 # Pick the available Python executable instead of encoding one spelling.
 PYTHON ?= $(shell if command -v python3 >/dev/null 2>&1; then echo python3; else echo python; fi)
@@ -13,7 +13,6 @@ help: ## Show this help
 setup: ## Install fresh-clone dependencies for Flutter, Python, and Rust
 	flutter pub get
 	$(PYTHON) -m pip install -r requirements-tools.txt -r requirements-dev.txt
-	$(PYTHON) -m pip install -e "tool/gui[dev,ocr]"
 	cargo fetch --manifest-path tool/gui_rs/Cargo.toml
 
 gen: ## Run build_runner with the OHOS fork SDK when ohos/local.properties is present
@@ -35,7 +34,7 @@ test-python: ## Run Python tool tests (with per-module timeout)
 	$(PYTHON) tool/run_python_tests.py --timeout 15
 
 test-python-coverage: ## Run root Python tests and enforce the coverage floor
-	$(PYTHON) -m coverage run --source=tool --omit="tool/gui/*" -m unittest discover -s test -p "*_test.py"
+	$(PYTHON) -m coverage run --source=tool --omit="tool/course_preview_service/*" -m unittest discover -s test -p "*_test.py"
 	$(PYTHON) -m coverage report --fail-under=55
 
 test-openwiki: ## Run OpenWiki docs unit tests
@@ -48,11 +47,10 @@ typecheck-python: ## Strict type-check for repository automation scripts
 	$(PYTHON) -m mypy tool/check_*.py
 
 dead-code: ## Detect unused Python code with vulture
-	$(PYTHON) -m vulture tool --exclude tool/gui,tool/var,tool/workbuddy --min-confidence 80
+	$(PYTHON) -m vulture tool --exclude tool/course_preview_service,tool/var,tool/workbuddy --min-confidence 80
 
 unused-deps: ## Detect unused/missing Python dependencies with deptry
 	$(PYTHON) -m deptry .
-	cd tool/gui && $(PYTHON) -m deptry .
 
 version-drift: ## Detect dependency and toolchain version drift
 	$(PYTHON) tool/check_version_drift.py
@@ -69,26 +67,7 @@ agents-md-check: ## Validate AGENTS.md size, commands, and links
 docs-lint: ## Lint Markdown documentation with markdownlint-cli2
 	npx --yes markdownlint-cli2@0.25.0 --config .markdownlint-cli2.jsonc
 
-quality: agents-md-check format-check-python lint-python lint-gui typecheck-python test-openwiki version-drift bundle-size n-plus-one unused-deps dead-code docs-lint ## Run repo-wide quality gates
-
-lint-gui: ## Lint the GUI editor with ruff (src and tests)
-	$(PYTHON) -m ruff check --config tool/gui/pyproject.toml tool/gui
-
-guard-gui: ## Enforce tool/gui layering + ratchet contract
-	$(PYTHON) tool/gui/tool/check_ai_boundaries.py \
-		--fail-private --fail-dialogs-app --fail-backend-app \
-		--fail-backend-ui --fail-backend-qt --fail-dialogs-pipeline \
-		--fail-undeclared-host-access \
-		--fail-course-cli-binding
-	# Numeric ratchet baselines live in tool/gui/tool/guard_limits.json
-	# (single source; CLI flags override for one-off experiments only).
-	# --fail-app-dialogs is deliberately NOT enabled: the contract treats
-	# application -> dialogs as known debt (13 edges, composition-root only).
-	# Its ceiling is enforced via max_app_dialogs_imports instead.
-	$(PYTHON) tool/gui/tool/gen_module_tree.py --check
-
-test-gui: ## Run GUI editor tests (full tier, one subprocess per module)
-	cd tool/gui && $(PYTHON) run_gui_tests.py full -j 4
+quality: agents-md-check format-check-python lint-python typecheck-python test-openwiki version-drift bundle-size n-plus-one unused-deps dead-code docs-lint ## Run repo-wide quality gates
 
 lint-gui-rs: ## Run Clippy lint gate on Rust GUI workspace
 	cargo clippy --manifest-path tool/gui_rs/Cargo.toml --locked --workspace --all-targets -- -D warnings
@@ -122,7 +101,7 @@ build-release-smoke: ## Quick build smoke test (skips web, content validation, a
 build-ohos: ## Build signed OHOS debug hap with fork SDK and generated-cache cleanup
 	$(PYTHON) tool/build_ohos.py hap --debug
 
-ci: format-check analyze test test-python lint-gui guard-gui test-gui lint-gui-rs test-gui-rs build-release-smoke ## Run the full local CI equivalent
+ci: format-check analyze test test-python lint-gui-rs test-gui-rs build-release-smoke ## Run the full local CI equivalent
 
 clean: ## Clean build artifacts
 	flutter clean && flutter pub get

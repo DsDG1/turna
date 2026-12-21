@@ -1775,7 +1775,7 @@ fn show_lesson_attributes_bar(
 }
 
 /// Canonical `reviewPolicy` editor matching Flutter `ReviewPolicy` (`minItems`, `maxItems`, `typeWeights`)
-/// and `tool/gui/src/widgets/lesson_editor.py:645-750` / `lesson_blueprint.py:553-591`.
+/// and `retired-python-gui/src/widgets/lesson_editor.py:645-750` / `lesson_blueprint.py:553-591`.
 #[allow(dead_code)]
 pub fn show_review_policy_editor(ui: &mut Ui, lesson: &mut Lesson) {
     let _ = show_review_policy_editor_tracked(ui, lesson);

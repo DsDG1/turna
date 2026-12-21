@@ -1,6 +1,6 @@
 //! Git library repository operations via system `git` CLI.
 //!
-//! Mirrors `tool/gui/src/backend/git_library.py`:
+//! Mirrors `retired-python-gui/src/backend/git_library.py`:
 //! clone (with existing-repo pull fallback), status, ahead/behind, branch CRUD,
 //! pull --ff-only with 3-way conflict strategies (Rebase / safe Stash+Pull+Pop / Abort),
 //! single-file commit+push, commit log, soft/hard reset, revert, full-tree copy_to_assets,

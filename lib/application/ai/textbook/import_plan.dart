@@ -2,7 +2,7 @@
 import 'package:turna/application/ai/textbook/knowledge_merger.dart';
 
 /// Command-level action resolved from (collision, strategy).
-/// Mirrors `tool/gui/src/backend/import_strategy.py`.
+/// Mirrors `retired-python-gui/src/backend/import_strategy.py`.
 enum ImportAction { append, merge, skip, replace, appendNew }
 
 /// Per-section decision for a bulk textbook import.

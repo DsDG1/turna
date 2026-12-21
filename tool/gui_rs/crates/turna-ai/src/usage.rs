@@ -1,6 +1,6 @@
 //! Persistent JSONL token usage & dual-currency (USD/CNY) estimated cost tracker.
 //!
-//! Mirrors `tool/gui/src/backend/ai_usage.py`:
+//! Mirrors `retired-python-gui/src/backend/ai_usage.py`:
 //! tracks Today vs Total, success vs fail counts, CNY & USD pricing, and JSONL persistence.
 
 use std::fs::{self, File, OpenOptions};

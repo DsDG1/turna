@@ -1,10 +1,9 @@
 -- Read-only contract for external Anki collection archives (.apkg).
 --
 -- Turna imports existing Anki collections; it does not own this schema.
--- Both the Python editor importer (tool/gui/src/backend/anki_import.py) and
--- the Rust editor importer (tool/gui_rs/crates/turna-course-core/src/anki_import.rs)
--- read these tables from collection.anki2 / collection.anki21 inside the
--- archive. Keep this file in sync with the columns those importers query.
+-- The Rust course importer (tool/gui_rs/crates/turna-course-core/src/anki_import.rs)
+-- reads these tables from collection.anki2 / collection.anki21 inside the
+-- archive. Keep this file in sync with the columns that importer queries.
 --
 -- The Rust host also reads live notes/cards/config rows through the official
 -- Anki rslib bridge (native/turna_anki_core/bridge), which expects the full

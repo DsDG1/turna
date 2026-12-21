@@ -4,7 +4,7 @@
 //! Also accepts legacy read aliases (`content`, `created_at`, `author`, `null` `parent_id`)
 //! and fallback migration from `memos.json`.
 //!
-//! Mirrors `tool/gui/src/dialogs/git_library/memo.py`.
+//! Mirrors `retired-python-gui/src/dialogs/git_library/memo.py`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;

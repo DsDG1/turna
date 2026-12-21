@@ -7,9 +7,9 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-_GUI = Path(__file__).resolve().parent / "gui"
-if str(_GUI) not in sys.path:
-    sys.path.insert(0, str(_GUI))
+_SERVICE = Path(__file__).resolve().parent / "course_preview_service"
+if str(_SERVICE) not in sys.path:
+    sys.path.insert(0, str(_SERVICE))
 
 from src.backend.course_preview.client import PreviewSyncError, SshPreviewClient
 from src.backend.course_preview.course import load_course_bundle

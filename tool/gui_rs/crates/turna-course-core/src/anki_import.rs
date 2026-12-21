@@ -1,6 +1,6 @@
 //! Anki `.apkg` archive parser & Turna Section converter.
 //!
-//! Mirrors `tool/gui/src/backend/anki_import.py`:
+//! Mirrors `retired-python-gui/src/backend/anki_import.py`:
 //! extracts `collection.anki21` / `collection.anki2` from an `.apkg` ZIP,
 //! queries decks/models/notes/cards via bundled SQLite (`rusqlite`),
 //! and builds valid `Section` structs containing `ankiCard` interactions ready for `merge.rs`.

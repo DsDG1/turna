@@ -2,7 +2,7 @@
 //! and Command Palette, structured `/why` diagnostics (warnings + 6 quality dimensions),
 //! and detailed `/compare` section diff (Jaccard overlap %, only_a/only_b samples, CEFR, empty lessons).
 //!
-//! Mirrors `tool/gui/src/backend/experience/{intent_router.py, intent_llm.py, why.py, compare_sections.py}`.
+//! Mirrors `retired-python-gui/src/backend/experience/{intent_router.py, intent_llm.py, why.py, compare_sections.py}`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 

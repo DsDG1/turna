@@ -1,6 +1,6 @@
 ---
 name: turna-local-qa
-description: Bring up a Turna application locally and drive an end-to-end interactive QA path (Flutter app, Python editor, Rust editor, or OpenWiki preview).
+description: Bring up a Turna application locally and drive an end-to-end interactive QA path (Flutter app, Rust editor, or OpenWiki preview).
 ---
 
 # Turna Local QA
@@ -15,13 +15,6 @@ on unit tests.
 2. `flutter run -d linux` (or `-d chrome` / an Android emulator).
 3. Open the bundled Turkish course, start the first lesson, answer a
    multiple-choice item, and confirm progress/XP updates. No login is required.
-
-### Python course editor
-1. `python3 -m pip install -e "tool/gui[dev,ocr]"`
-2. `python3 -m tool.gui.src.main` (headless: `QT_QPA_PLATFORM=offscreen`).
-3. Open `assets/courses/nouveau-turkish/`, select a lesson, open 教师模式, and
-   answer an item. AI features are optional; leave the API key empty for
-   offline QA.
 
 ### Rust desktop editor
 1. `cargo run --manifest-path tool/gui_rs/Cargo.toml -p turna-gui`.

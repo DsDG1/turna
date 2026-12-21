@@ -79,7 +79,7 @@ class AiEngineConfig {
   /// [effectiveChatModel]。
   ///
   /// **留空必须继承会话模型，不能把空串原样发出去。** 这条规则移植自
-  /// `tool/gui/src/backend/ai/config.py:select_model` 的
+  /// `retired-python-gui/src/backend/ai/config.py:select_model` 的
   /// `model_json.strip() or self.model`；Dart 侧一度写成「回落到
   /// `preset.defaultModel`」，在 deepseek / mimo 预设下两者恰好同值，所以
   /// 看不出异常。`custom` 预设的默认模型是空串，于是请求带着 `model: ""`

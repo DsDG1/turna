@@ -269,7 +269,7 @@ abstract final class AiPracticePipeline {
   static List<String> validateSectionJson(Map<String, dynamic> parsed) {
     final errors = <String>[];
     // Normalize + auto-fix dangling resource references first (mirrors
-    // tool/gui's `parse_completion`), then enforce full CourseValidator rules.
+    // retired-python-gui's `parse_completion`), then enforce full CourseValidator rules.
     try {
       normalizeResources(parsed);
       checkResourceSelfConsistency(parsed);

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:37ffe908a5696692ea19ed51a4c675dd3a7cdef83aae8ff96865a0f082554385",
+  "pageVersion": "sha256:b9cac56056912ebf998b88eba05df8ea2aee57abd31ceb4c07a23bd836475ac2",
   "claims": [
     {
       "id": "claim_408a1786dc6c464e83a98b6956ebf606",
@@ -8,7 +8,7 @@
       "evidence": [
         {
           "resource": "repo://tool/course_cli.py",
-          "version": "repo-file-v1:sha256:70946b1ec93067f971b5919a9c6c838c79c20dc0588265fe916efeceec20002b"
+          "version": "repo-file-v1:sha256:9883fcbdb72a576a5207899dca0f58facba0b46d1e366d65677d47eaaaf3b898"
         }
       ]
     },
@@ -18,41 +18,49 @@
       "evidence": [
         {
           "resource": "repo://tool/publish_course.py",
-          "version": "repo-file-v1:sha256:691c7613783c2afa9281d32a57a36a63bc20bacfb978b62e9a8cb3c62944f5a9"
+          "version": "repo-file-v1:sha256:b060185703053eb460879f3aee2ea655c679464e0fabbbb370023d121f7c8726"
         }
       ]
     },
     {
       "id": "claim_bde25f23e48441b2b9206d2f163ee083",
-      "statement": "The PySide6 course editor is a graphical frontend to course_cli with editing, AI workshop, overview, resource management, Copilot, teacher preview, finalization, tests, and packaging workflows.",
+      "statement": "The Rust desktop editor in tool/gui_rs is the sole graphical authoring frontend, with editing, AI workshop, overview, resource management, Copilot, teacher preview, and finalization workflows; the legacy PySide6 tool/gui editor has been removed.",
       "evidence": [
         {
-          "resource": "repo://tool/gui/README.md",
-          "version": "repo-file-v1:sha256:9e0b3d3c9186deaf173ca34fd33a5f93711fcc9106cdac5c8ddaf5ffab45cfb0"
+          "resource": "repo://tool/gui_rs/MIGRATION_PLAN.md",
+          "version": "repo-file-v1:sha256:ad77e6b000ec57f05b532aa9393a78afb2c0e0042f34ee8b2e09c66f3acb02d2"
+        },
+        {
+          "resource": "repo://tool/gui_rs/Cargo.toml",
+          "version": "repo-file-v1:sha256:c92d1afc2a4732b9bda6e31e527f47d84557cd71bd23127586ccf73c19e690be"
         }
       ]
     },
     {
       "id": "claim_46330a21f75e4a44b436e916a3319780",
-      "statement": "GUI save is a shared pipeline across Ctrl+S, menu, command palette, and close flows; it validates through course_cli validate/lint and rolls back memory and disk state when validation fails.",
+      "statement": "Saving is a shared pipeline across Ctrl+S, menu, command palette, and close flows; it normalizes content, validates through NativeCourseValidator, and keeps in-memory edits while leaving disk unchanged when validation fails.",
       "evidence": [
         {
-          "resource": "repo://tool/gui/README.md",
-          "version": "repo-file-v1:sha256:9e0b3d3c9186deaf173ca34fd33a5f93711fcc9106cdac5c8ddaf5ffab45cfb0"
+          "resource": "repo://tool/gui_rs/crates/turna-course-core/src/store.rs",
+          "version": "repo-file-v1:sha256:17dd8e0f6698b46cb6f178d9a70c781b62d47714208567d566b1ab8f76a20f9f"
         },
         {
-          "resource": "repo://tool/gui/src/application/save_pipeline.py",
-          "version": "repo-file-v1:sha256:95c0585d37950a01f35bc5ae7e9df9934bf09fcc4d3eb39bde7c8976e49d8c9f"
+          "resource": "repo://tool/gui_rs/crates/turna-experience/src/autopilot.rs",
+          "version": "repo-file-v1:sha256:5f67e346136d9d7cb14b282f5e48e2fda5e15750eb0ed09bd6ebbbf56bcfe093"
         }
       ]
     },
     {
       "id": "claim_5ca9696a79944089a240a7534946135e",
-      "statement": "The GUI uses a single-shell multi-view layout with Edit, Workshop, Overview, Resources, Copilot dock, teacher mode, activity-bar badges, and persisted layout state.",
+      "statement": "The editor uses a single-shell multi-view layout with Edit, Workshop, Overview, Resources, Copilot dock, teacher mode, activity-bar badges, and persisted workspace layout state.",
       "evidence": [
         {
-          "resource": "repo://tool/gui/README.md",
-          "version": "repo-file-v1:sha256:9e0b3d3c9186deaf173ca34fd33a5f93711fcc9106cdac5c8ddaf5ffab45cfb0"
+          "resource": "repo://tool/gui_rs/crates/turna-gui/src/app/mod.rs",
+          "version": "repo-file-v1:sha256:9fcd39e0e9c7b3a3ddaa1931f537f6e1dfebaa3114b50e4e8e85f13a25c064ca"
+        },
+        {
+          "resource": "repo://tool/gui_rs/crates/turna-gui/src/workspace.rs",
+          "version": "repo-file-v1:sha256:b276e91ded8c7723da195b122ce40ff401e754439aa43f5d3bbd06826cf180e3"
         }
       ]
     },
@@ -61,30 +69,26 @@
       "statement": "The AI workshop is a non-modal multi-stage authoring canvas for textbook extraction, grounded generation, local regeneration, review, and explicit idempotent import rather than automatic trust in AI output.",
       "evidence": [
         {
-          "resource": "repo://tool/gui/README.md",
-          "version": "repo-file-v1:sha256:9e0b3d3c9186deaf173ca34fd33a5f93711fcc9106cdac5c8ddaf5ffab45cfb0"
+          "resource": "repo://tool/gui_rs/crates/turna-gui/src/views/workshop.rs",
+          "version": "repo-file-v1:sha256:69b24e1bde9f4a5ea42a5f65274242f323b0168a255bbc3bbe43fd9d30374888"
         },
         {
-          "resource": "repo://tool/gui/src/application/workshop_controller.py",
-          "version": "repo-file-v1:sha256:342794dffb138f79d166c94a7ea17672174f569a7a9183d0d2f43cf54568198a"
-        },
-        {
-          "resource": "repo://tool/gui/src/backend/ai/course_generate.py",
-          "version": "repo-file-v1:sha256:2be93e39469b7c9472b3d7a4fa6d7159e454e82118ce642fe15cc1bb9ca3c648"
+          "resource": "repo://tool/gui_rs/crates/turna-ai/src/textbook.rs",
+          "version": "repo-file-v1:sha256:dfaa72d471e7ade41fc280725c91b1eebd0461dc157fa3b5a05a72b63c83e806"
         }
       ]
     },
     {
       "id": "claim_75416d522db746f7bea85e8040425f46",
-      "statement": "AI credentials in the authoring GUI are isolated behind a credential-store/config boundary and must not be exposed in logs or documentation.",
+      "statement": "AI credentials in the editor are isolated behind settings/OS-keyring/config boundaries and must not be exposed in logs or documentation.",
       "evidence": [
         {
-          "resource": "repo://tool/gui/src/application/credential_store.py",
-          "version": "repo-file-v1:sha256:978d659cdeeddf6d8ed6f08d2ca8011e6406d7dff52485358f25c8490aa5ec76"
+          "resource": "repo://tool/gui_rs/crates/turna-gui/src/settings.rs",
+          "version": "repo-file-v1:sha256:e2238472294fe228ca0a3e3a7ccd6df1be06338bc73870dcb97242d9e48dbc44"
         },
         {
-          "resource": "repo://tool/gui/src/backend/ai/config.py",
-          "version": "repo-file-v1:sha256:d3f9d0ab89c3493698968ea9c05588e5e79bd3ad154f7b99193b6f10ca0bf4f4"
+          "resource": "repo://tool/gui_rs/crates/turna-ai/src/config.rs",
+          "version": "repo-file-v1:sha256:aeb4306cbff35930eb957e1b930b8750ecdca0052e9bb1bacd889aeff57a90ce"
         }
       ]
     },
@@ -93,8 +97,12 @@
       "statement": "Finalization requires validation, media existence/registration/human-review checks, same-ID diff, and report export, while external OTA version assignment belongs to separate application update tooling.",
       "evidence": [
         {
-          "resource": "repo://tool/gui/README.md",
-          "version": "repo-file-v1:sha256:9e0b3d3c9186deaf173ca34fd33a5f93711fcc9106cdac5c8ddaf5ffab45cfb0"
+          "resource": "repo://tool/gui_rs/crates/turna-media/src/delivery.rs",
+          "version": "repo-file-v1:sha256:032f3cd4fa03c4b753830f911d63116b1e9b7b161d0d6b0c23f961fb85726cd9"
+        },
+        {
+          "resource": "repo://tool/gui_rs/MIGRATION_PLAN.md",
+          "version": "repo-file-v1:sha256:ad77e6b000ec57f05b532aa9393a78afb2c0e0042f34ee8b2e09c66f3acb02d2"
         }
       ]
     },
@@ -104,47 +112,43 @@
       "evidence": [
         {
           "resource": "repo://tool/course_preview.py",
-          "version": "repo-file-v1:sha256:dc9611d2c93e033dd8925d0ba3f2eea3230c8edf7cd7a7c0cbf6861b77ce6085"
+          "version": "repo-file-v1:sha256:dd4107dbc51ffe9889c25db5eb072cc1eeb77a68b9ca583c1e8a4483eece1179"
         },
         {
-          "resource": "repo://tool/gui/src/backend/course_preview/client.py",
+          "resource": "repo://tool/course_preview_service/src/backend/course_preview/client.py",
           "version": "repo-file-v1:sha256:d31412f99e77f61a75d89a40c43401deb56890fad2843e72e41a0be0e46d0fcb"
         }
       ]
     },
     {
       "id": "claim_b078dba1f1aa4a84ba656f5883214a61",
-      "statement": "The GUI deliberately separates headless backend course/AI/media/import logic from Qt application controllers and uses boundary checks to prevent AI or UI layering leaks.",
+      "statement": "The Rust editor keeps headless domain logic in turna-course-core/turna-ai/turna-media/turna-git/turna-experience crates and a thin egui turna-gui shell so AI, IO, and UI layers do not leak across boundaries.",
       "evidence": [
         {
-          "resource": "repo://tool/gui/src/application/main_window_shell.py",
-          "version": "repo-file-v1:sha256:57dba9d3cb85007800fa30f893a6d08cdbb13f28e08c77d9704d99031b66e4f7"
+          "resource": "repo://tool/gui_rs/Cargo.toml",
+          "version": "repo-file-v1:sha256:c92d1afc2a4732b9bda6e31e527f47d84557cd71bd23127586ccf73c19e690be"
         },
         {
-          "resource": "repo://tool/gui/src/backend/course_io.py",
-          "version": "repo-file-v1:sha256:a28ed5d6da253b2edbe3111a2db79c74f777da09730f1dff4a65cb776953e9ca"
-        },
-        {
-          "resource": "repo://tool/gui/tool/check_ai_boundaries.py",
-          "version": "repo-file-v1:sha256:461928ab981e01913df6488f4ee7624597bb009c3fa1ed0276129617cade5228"
+          "resource": "repo://tool/gui_rs/MIGRATION_PLAN.md",
+          "version": "repo-file-v1:sha256:ad77e6b000ec57f05b532aa9393a78afb2c0e0042f34ee8b2e09c66f3acb02d2"
         }
       ]
     },
     {
       "id": "claim_0c03d2a4d77e413a99d4625c8485f085",
-      "statement": "GUI tests, course-validation CI, and GUI release packaging are separate operational gates; backend tests can run headlessly even when PySide6 installation or packaging requires a normal system terminal.",
+      "statement": "Rust GUI CI and release workflows, course-validation CI, and Flutter CI are separate operational gates; workspace tests and clippy run independently of Flutter tests.",
       "evidence": [
         {
           "resource": "repo://.github/workflows/course_validation.yml",
-          "version": "repo-file-v1:sha256:be8706c1233d082f311ab3b8cbea3bb18f5511082bfa69449d901af8cefd667f"
+          "version": "repo-file-v1:sha256:eb5783ba10c3617521c155e51da01955e3aa64c86acd9731970de1b2d89f0cd5"
         },
         {
-          "resource": "repo://.github/workflows/gui_release.yml",
-          "version": "repo-file-v1:sha256:5f5b30a7dc23eaed9ee77b8d927ae0347a57a0c80ab842037c683d1676cfc8a9"
+          "resource": "repo://.github/workflows/gui_rs_ci.yml",
+          "version": "repo-file-v1:sha256:785341f9d36979388cde0f957599a7d94f4ec6c9fe72ec5d4bbc96e5e2d2537a"
         },
         {
-          "resource": "repo://tool/gui/run_gui_tests.py",
-          "version": "repo-file-v1:sha256:b41fb6419103566f1d12986093e42f4f4b942c3ac37c764d1b927061f4e75411"
+          "resource": "repo://.github/workflows/gui_rs_release.yml",
+          "version": "repo-file-v1:sha256:64dba52478f555ba5a6252e282340ce9bbe9aadf9ef303374591a3cb4785d5d6"
         }
       ]
     }

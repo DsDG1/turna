@@ -2,7 +2,7 @@
 //! post-preview subset merge (`apply_goal_subset`), real AI listening gap repair,
 //! explicit `prefer_ai` mode, and LLM goal expansion (`expand_goal_with_llm`).
 //!
-//! Mirrors `tool/gui/src/backend/experience/{planner.py, sandbox.py, goal_llm.py}` and `goal_controller.py`.
+//! Mirrors `retired-python-gui/src/backend/experience/{planner.py, sandbox.py, goal_llm.py}` and `goal_controller.py`.
 
 use std::collections::{HashMap, HashSet};
 

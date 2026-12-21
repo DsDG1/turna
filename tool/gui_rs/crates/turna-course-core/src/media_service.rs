@@ -1,6 +1,6 @@
 //! Safe course media picker, copy service, and unified asset path resolution.
 //!
-//! Mirrors `tool/gui/src/backend/course_media.py`, `application/media_service.py`,
+//! Mirrors `retired-python-gui/src/backend/course_media.py`, `application/media_service.py`,
 //! and `tool/course_cli.py` audio/media resolution.
 
 use std::path::{Component, Path, PathBuf};

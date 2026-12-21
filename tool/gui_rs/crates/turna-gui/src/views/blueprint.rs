@@ -1,7 +1,7 @@
 //! Visual Blueprint Editor for functional lesson templates:
 //! `listening`, `reading`, `dialogue`, `guide`, `mastery`, plus inline 17-type stage editing.
 //!
-//! Mirrors `tool/gui/src/widgets/lesson_blueprint.py`, `guide_editor.py`,
+//! Mirrors `retired-python-gui/src/widgets/lesson_blueprint.py`, `guide_editor.py`,
 //! and `reading_passage_panel.py`. Uses canonical Flutter `GuideBlock` schema (`runtimeType` + `id`).
 
 use std::collections::HashSet;

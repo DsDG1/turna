@@ -15,8 +15,6 @@ on:
       - "mkdocs.yml"
       - "pyproject.toml"
       - "requirements-*.txt"
-      - "tool/gui/pyproject.toml"
-      - "tool/gui/requirements.lock"
       - "Makefile"
       - "AGENTS.md"
       - "README.md"
@@ -42,8 +40,6 @@ on:
       - "mkdocs.yml"
       - "pyproject.toml"
       - "requirements-*.txt"
-      - "tool/gui/pyproject.toml"
-      - "tool/gui/requirements.lock"
       - "Makefile"
       - "AGENTS.md"
       - "README.md"
@@ -81,7 +77,6 @@ jobs:
           cache-dependency-path: |
             requirements-tools.txt
             requirements-dev.txt
-            tool/gui/requirements.lock
 
       - name: Install pinned Python tooling
         run: python3 -m pip install -r requirements-tools.txt -r requirements-dev.txt
@@ -95,20 +90,13 @@ jobs:
       - name: Ruff format check (root tools)
         run: python3 -m ruff format --check tool/*.py
 
-      - name: Ruff lint (Python GUI editor)
-        run: python3 -m ruff check --config tool/gui/pyproject.toml tool/gui
-
       - name: Strict type check (automation scripts)
         run: python3 -m mypy tool/check_*.py
 
       - name: Dead code detection (vulture)
-        run: python3 -m vulture tool --exclude tool/gui,tool/var,tool/workbuddy --min-confidence 80
+        run: python3 -m vulture tool --exclude tool/course_preview_service,tool/var,tool/workbuddy --min-confidence 80
 
-      - name: Unused dependency detection (deptry, root)
-        run: python3 -m deptry .
-
-      - name: Unused dependency detection (deptry, GUI)
-        working-directory: tool/gui
+      - name: Unused dependency detection (deptry)
         run: python3 -m deptry .
 
       - name: Dependency/toolchain version drift
@@ -124,7 +112,7 @@ jobs:
         run: |
           set -euo pipefail
           start=$(date +%s)
-          python3 -m coverage run --source=tool --omit="tool/gui/*" -m unittest discover -s test -p "*_test.py"
+          python3 -m coverage run --source=tool --omit="tool/course_preview_service/*" -m unittest discover -s test -p "*_test.py"
           python3 -m coverage report --fail-under=55
           python3 -m coverage xml -o coverage-python.xml
           end=$(date +%s)
@@ -201,4 +189,4 @@ jobs:
       - name: Run jscpd
         run: >
           npx --yes jscpd@5.4.4 --config .jscpd.json
-          lib tool/gui/src tool/gui_rs/crates tool/*.py openwiki
+          lib tool/course_preview_service/src tool/gui_rs/crates tool/*.py openwiki

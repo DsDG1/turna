@@ -3,8 +3,9 @@ info:
   title: Turna Local Preview API
   version: 1.0.0
   description: >
-    HTTP surface exposed by the two local course-preview servers used by the
-    Python GUI editor (tool/gui/src/backend/course_preview/server.py) and the
+    HTTP surface exposed by the two course-preview servers: the standalone
+    Python preview service
+    (tool/course_preview_service/src/backend/course_preview/server.py) and the
     Rust GUI editor (tool/gui_rs/crates/turna-media/src/preview.rs). The
     Python server renders the catalog/course/lesson HTML and form feedback;
     the Rust server serves interactive preview pages and JSON feedback.

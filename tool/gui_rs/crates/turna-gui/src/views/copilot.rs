@@ -2,7 +2,7 @@
 //! (Enter/Esc gate + expandable per-field diff + cancel), Status-bar JobTray flyout,
 //! Goal Sandbox Merge modal (ConflictGuard + async AI), and Screenshot/OCR/Voice modals.
 //!
-//! Mirrors `tool/gui/src/widgets/{experience_dock.py, ambient_banner.py, preview_host.py, goal_merge_dialog.py, job_tray.py}`.
+//! Mirrors `retired-python-gui/src/widgets/{experience_dock.py, ambient_banner.py, preview_host.py, goal_merge_dialog.py, job_tray.py}`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

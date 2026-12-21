@@ -1,5 +1,5 @@
 // Built-in AI provider presets, ported from
-// `tool/gui/src/backend/ai_presets.py:BUILTIN_PRESETS`.
+// `retired-python-gui/src/backend/ai_presets.py:BUILTIN_PRESETS`.
 //
 // Each preset carries enough information to fill the Settings UI (Base URL,
 // default + supported models, reasoning capability, docs link) so users can

@@ -3,7 +3,7 @@
 //! Timeline Entries, Background Job Registry (with target_node & ETA), PrecogCache,
 //! and 3-state Circuit Breaker (`Closed` / `Open` / `HalfOpen` with single-probe lock + burst throttle).
 //!
-//! Mirrors `tool/gui/src/backend/experience/{context_bus,focus_ring,defer_store,circuit_breaker,metrics,job_registry,timeline,precognition,proactive}.py`.
+//! Mirrors `retired-python-gui/src/backend/experience/{context_bus,focus_ring,defer_store,circuit_breaker,metrics,job_registry,timeline,precognition,proactive}.py`.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -619,7 +619,7 @@ struct CachedAnalysisSlot {
 }
 
 /// Fingerprint-keyed local precognition cache for Soft Autopilot / empty-lesson / weak-section
-/// readiness without running any network LLM calls (mirrors `tool/gui/src/backend/experience/precognition.py`).
+/// readiness without running any network LLM calls (mirrors `retired-python-gui/src/backend/experience/precognition.py`).
 #[derive(Debug, Clone)]
 pub struct PrecogCache {
     pub soft_fix_count: Option<usize>,

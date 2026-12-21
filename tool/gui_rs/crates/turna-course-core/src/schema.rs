@@ -1,6 +1,6 @@
 //! Domain schema constants, templates, guide blocks, and interaction field specs.
 //!
-//! Mirrors `tool/gui/src/backend/schema_constants.py`, `lesson_content.py`,
+//! Mirrors `retired-python-gui/src/backend/schema_constants.py`, `lesson_content.py`,
 //! `tool/course_cli.py`, and Flutter `lib/domain/course/*.dart`.
 
 use serde::{Deserialize, Serialize};

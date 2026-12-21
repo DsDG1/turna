@@ -2,7 +2,7 @@
 //! optional full generation spec fields) and 7-block customizable knowledge extraction prompts
 //! (with built-in Turkish <-> Chinese pack and Python 7-block interop mapping).
 //!
-//! Mirrors `tool/gui/src/application/ai_prompt_library.py` & `backend/knowledge_prompt.py`.
+//! Mirrors `retired-python-gui/src/application/ai_prompt_library.py` & `backend/knowledge_prompt.py`.
 
 use std::collections::BTreeMap;
 use std::fs;

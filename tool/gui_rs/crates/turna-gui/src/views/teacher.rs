@@ -4,7 +4,7 @@
 //! 2. Inline Teacher Authoring Flow (question cards + item-level AI chip + word-selector quick lesson generator)
 //! 3. Teacher Simplified Vocab Table
 //!
-//! Mirrors `tool/gui/src/teacher/*`.
+//! Mirrors `retired-python-gui/src/teacher/*`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};

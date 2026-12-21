@@ -82,10 +82,9 @@ ALLOWED_TAGS = {
     "adverb",
 }
 
-# Closed POS tag set for vocab words. Mirror of the GUI-side single source of
-# truth ``tool/gui/src/backend/experience/pos_constants.py`` (POS_TAGS), which
-# itself mirrors ``lib/domain/course/pos_tag.dart`` — course_cli must stay
-# importable without the GUI package, so the set is duplicated here and kept
+# Closed POS tag set for vocab words. Mirrors ``lib/domain/course/pos_tag.dart``
+# and ``tool/gui_rs/crates/turna-course-core/src/schema.rs`` — course_cli must
+# stay importable as a standalone tool, so the set is duplicated here and kept
 # in sync by test_resource_pos.py.
 POS_TAGS = frozenset(
     {

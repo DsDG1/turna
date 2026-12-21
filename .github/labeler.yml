@@ -3,10 +3,6 @@
   - changed-files:
       - any-glob-to-any-file: ["lib/**", "assets/**", "test/**/*.dart", "pubspec.*"]
 
-"area/python-gui":
-  - changed-files:
-      - any-glob-to-any-file: ["tool/gui/**"]
-
 "area/rust-gui":
   - changed-files:
       - any-glob-to-any-file: ["tool/gui_rs/**"]

@@ -1,6 +1,6 @@
 //! Reversible Patch Protocol, Transaction Snapshots & Node-Level ConflictGuard.
 //!
-//! Mirrors `tool/gui/src/backend/experience/{patch.py, transaction.py, conflict_guard.py}`.
+//! Mirrors `retired-python-gui/src/backend/experience/{patch.py, transaction.py, conflict_guard.py}`.
 
 use std::collections::{BTreeMap, HashMap};
 

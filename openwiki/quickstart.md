@@ -51,9 +51,9 @@ sources:
   - id: openwiki-source-fe35933d2b83065b1dc24700
     resource: repo://tool/build_ohos.py
   - id: openwiki-source-4e2203d9ff9878d2a62a34d5
-    resource: repo://tool/gui/run_gui_tests.py
+    resource: repo://.github/workflows/gui_rs_ci.yml
   - id: openwiki-source-e538ddece06c5adfbbd935a4
-    resource: repo://tool/gui/tool/check_ai_boundaries.py
+    resource: repo://tool/gui_rs/MIGRATION_PLAN.md
   - id: openwiki-source-136ff26741db47701a2ad62e
     resource: repo://tool/run_codegen.py
   - id: openwiki-source-9902c5bf1a2ae89318bce409
@@ -71,7 +71,7 @@ Use this page to orient yourself. Do not treat it as a substitute for the canoni
 ## First facts
 
 - Runtime app: Flutter/Dart under `lib/`.
-- Course authoring: Python CLI plus PySide6 GUI under `tool/`.
+- Course authoring: Python CLI/preview tools under `tool/` plus the Rust desktop editor workspace `tool/gui_rs`.
 - Tests: mirrored under `test/`; prefer targeted validation.
 - Official Anki engine: pinned upstream Anki submodule plus first-party bridge in `native/turna_anki_core`.
 - OHOS support: depends on forked/overridden Flutter/plugin packages under `third_party/flutter`; do not remove those overrides casually.
@@ -96,9 +96,9 @@ flutter test test/application/anki_official
 # Python-side tooling tests.
 python tool/run_python_tests.py
 
-# GUI backend/UI tests and guards.
-python tool/gui/run_gui_tests.py
-python tool/gui/tool/check_ai_boundaries.py
+# Rust desktop editor lint and tests.
+cargo clippy --manifest-path tool/gui_rs/Cargo.toml --locked --workspace --all-targets -- -D warnings
+cargo test --manifest-path tool/gui_rs/Cargo.toml --locked --workspace
 
 # OHOS build; do not replace with ad hoc hvigor/flutter commands.
 make build-ohos
@@ -116,7 +116,7 @@ Run broader `flutter test` when changing cross-cutting architecture or before re
 | Drift schema, preferences, user-state ownership | `lib/data/course_database.dart`, `lib/service/locator.dart` | [Persistence and State Ownership](architecture/persistence-and-state.md) |
 | Course JSON model/validation | `lib/domain/course`, `lib/courses/course_validator.dart` | [Course Model and Validation](content/course-model-and-validation.md) |
 | Course loading, OTA, packs, seeding | `lib/courses`, `lib/data/course_database_seeder.dart` | [Course Loading, Seeding, and Distribution](content/course-loading-and-distribution.md) |
-| Authoring CLI/GUI | `tool/course_cli.py`, `tool/gui` | [Course Authoring CLI and GUI](content/authoring-tools.md) |
+| Authoring CLI/GUI | `tool/course_cli.py`, `tool/gui_rs` | [Course Authoring CLI and GUI](content/authoring-tools.md) |
 | Lesson flow/renderers | `lib/application/lesson_viewmodel.dart`, `lib/views/lesson` | [Lesson Experience and Interaction Rendering](learning/lesson-experience.md) |
 | Turna review/session logic | `lib/application/study_session`, `lib/core/fsrs_engine.dart` | [Review, SRS, and Study Sessions](learning/review-srs-and-study-session.md) |
 | XP, gems, achievements, mistakes | `lib/application/game_provider.dart`, `lib/application/achievements` | [Progress, Gamification, and Mistakes](learning/progress-gamification-and-mistakes.md) |

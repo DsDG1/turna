@@ -1,6 +1,6 @@
 //! Idempotent section merge planning, validation & application for Workshop / Course Plan / Anki imports.
 //!
-//! Mirrors `tool/gui/src/backend/course_section_merge.py` & `import_strategy.py`.
+//! Mirrors `retired-python-gui/src/backend/course_section_merge.py` & `import_strategy.py`.
 
 use std::collections::{HashMap, HashSet};
 
