@@ -170,6 +170,22 @@ impl Default for AiToolsState {
 }
 
 impl AiToolsState {
+    pub fn reset_for_course_switch(&mut self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.running = false;
+        self.rx = None;
+        self.pending_apply = None;
+        self.node_edit_open = false;
+        self.batch_fix_open = false;
+        self.campaign_open = false;
+        self.error_analyzer_open = false;
+        self.status = None;
+        self.last_error_context = None;
+        self.error_diagnosis.clear();
+        self.cached_scope_summary = None;
+        self.diff_state = DiffViewState::default();
+    }
+
     pub fn open_node_edit(&mut self, target: SelectedNode, preset_prompt: &str) {
         self.node_edit_target = target;
         self.node_edit_prompt = preset_prompt.to_string();

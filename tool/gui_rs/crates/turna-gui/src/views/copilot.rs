@@ -34,14 +34,28 @@ use crate::ui_kit::{
 #[allow(clippy::large_enum_variant, clippy::enum_variant_names)]
 pub enum CopilotBgEvent {
     VoiceDone {
+        job_id: String,
         result: turna_experience::VoiceCaptureResult,
         for_palette: bool,
     },
-    OcrDone(turna_experience::OcrResult),
-    ScreenshotReviewDone(Result<String, String>),
-    GoalSandboxDone(GoalSandboxPreview),
-    GoalExpanded(Result<GoalPlan, String>),
+    OcrDone {
+        job_id: String,
+        result: turna_experience::OcrResult,
+    },
+    ScreenshotReviewDone {
+        job_id: String,
+        result: Result<String, String>,
+    },
+    GoalSandboxDone {
+        job_id: String,
+        preview: GoalSandboxPreview,
+    },
+    GoalExpanded {
+        job_id: String,
+        result: Result<GoalPlan, String>,
+    },
     LlmIntentDone {
+        job_id: String,
         raw: String,
         result: Result<IntentMeta, String>,
     },
@@ -99,6 +113,11 @@ pub struct CopilotState {
 
     // Real cancellation registry for JobTray
     pub job_cancels: HashMap<String, Arc<AtomicBool>>,
+    // Epoch of the currently open course + epoch at which each job was launched, so late
+    // results from a previous course are dropped instead of mutating the new course.
+    course_epoch: u64,
+    job_epochs: HashMap<String, u64>,
+    job_seq: u64,
 
     // Voice & Screenshot & OCR peripheral state
     pub voice_status: VoiceStatus,
@@ -159,6 +178,9 @@ impl Default for CopilotState {
             ambient_enabled: true,
             clear_author_confirm: false,
             job_cancels: HashMap::new(),
+            course_epoch: 0,
+            job_epochs: HashMap::new(),
+            job_seq: 0,
             voice_status: VoiceStatus::Idle,
             pending_palette_voice_text: None,
             pending_llm_routed_intent: None,
@@ -220,19 +242,75 @@ impl CopilotState {
         }
     }
 
+    /// Generate a unique job id for each launch so a late result from an older job can never
+    /// be mistaken for a freshly launched job with the same skill name.
+    pub fn next_job_id(&mut self, base: &str) -> String {
+        self.job_seq = self.job_seq.wrapping_add(1);
+        format!("{base}#{}", self.job_seq)
+    }
+
     pub fn register_cancellable_job(
         &mut self,
         job_id: &str,
         label: &str,
         target_node: Option<String>,
     ) -> Arc<AtomicBool> {
-        self.bus.register_job(job_id, label);
-        if let Some(job) = self.bus.jobs.iter_mut().find(|j| j.id == job_id) {
-            job.target_node = target_node;
-        }
+        self.bus.register_job_full(job_id, label, target_node, true);
         let flag = Arc::new(AtomicBool::new(false));
         self.job_cancels.insert(job_id.to_string(), Arc::clone(&flag));
+        self.job_epochs.insert(job_id.to_string(), self.course_epoch);
         flag
+    }
+
+    /// Register a background job whose worker cannot be cooperatively cancelled (e.g. an
+    /// atomic save/validate or a legacy skill call). It is not parked in `job_cancels`, so the
+    /// JobTray will not show a misleading cancel button for it.
+    pub fn register_non_cancellable_job(
+        &mut self,
+        job_id: &str,
+        label: &str,
+        target_node: Option<String>,
+    ) {
+        self.bus.register_job_full(job_id, label, target_node, false);
+        self.job_cancels.remove(job_id);
+        self.job_epochs.insert(job_id.to_string(), self.course_epoch);
+    }
+
+    /// Switch the active course epoch and drop UI state / cancel jobs bound to the old course.
+    pub fn set_course_epoch(&mut self, epoch: u64) {
+        self.course_epoch = epoch;
+        self.pending_preview = None;
+        self.pending_patch = None;
+        self.pending_patch_lines.clear();
+        self.pending_soft_diffs.clear();
+        self.preview_busy = false;
+        self.pending_llm_routed_intent = None;
+        self.pending_palette_voice_text = None;
+        self.pending_screenshot_question = None;
+        self.screenshot_cmd_sent = false;
+        self.voice_status = VoiceStatus::Idle;
+        self.goal_running = false;
+        self.goal_modal_open = false;
+        self.goal_plan = None;
+        self.goal_sandbox = None;
+        self.goal_error = None;
+        let active_ids: Vec<String> = self.job_cancels.keys().cloned().collect();
+        for job_id in active_ids {
+            self.cancel_job(&job_id);
+        }
+    }
+
+    fn is_stale_job(&mut self, job_id: &str) -> bool {
+        let Some(&epoch) = self.job_epochs.get(job_id) else {
+            return false;
+        };
+        self.job_epochs.remove(job_id);
+        if epoch != self.course_epoch {
+            self.job_cancels.remove(job_id);
+            self.bus.finish_job(job_id, "已因切换课程忽略");
+            return true;
+        }
+        false
     }
 
     pub fn cancel_job(&mut self, job_id: &str) {
@@ -244,14 +322,29 @@ impl CopilotState {
 
     pub fn poll_bg_events(&mut self, store: &mut CourseStore, today_spend_usd: f64) {
         while let Ok(ev) = self.bg_rx.try_recv() {
+            let job_id = match &ev {
+                CopilotBgEvent::VoiceDone { job_id, .. }
+                | CopilotBgEvent::OcrDone { job_id, .. }
+                | CopilotBgEvent::ScreenshotReviewDone { job_id, .. }
+                | CopilotBgEvent::GoalSandboxDone { job_id, .. }
+                | CopilotBgEvent::GoalExpanded { job_id, .. }
+                | CopilotBgEvent::LlmIntentDone { job_id, .. }
+                | CopilotBgEvent::SkillPatchesReady { job_id, .. }
+                | CopilotBgEvent::SkillTextReport { job_id, .. }
+                | CopilotBgEvent::SkillFailed { job_id, .. } => job_id.clone(),
+            };
+            if self.is_stale_job(&job_id) {
+                continue;
+            }
             match ev {
                 CopilotBgEvent::VoiceDone {
+                    job_id,
                     result: res,
                     for_palette,
                 } => {
                     self.voice_status = res.status;
-                    self.bus.finish_job("skill.voice", res.status.label());
-                    self.job_cancels.remove("skill.voice");
+                    self.bus.finish_job(&job_id, res.status.label());
+                    self.job_cancels.remove(&job_id);
                     if !res.transcript.is_empty() {
                         // NEVER auto-submit Enter: place transcript into input for human confirmation
                         if for_palette {
@@ -265,10 +358,10 @@ impl CopilotState {
                     }
                     self.last_feedback = Some(format!("🎙 {}", res.message));
                 }
-                CopilotBgEvent::OcrDone(res) => {
-                    self.job_cancels.remove("skill.ocr");
+                CopilotBgEvent::OcrDone { job_id, result: res } => {
+                    self.job_cancels.remove(&job_id);
                     if res.ok {
-                        self.bus.finish_job("skill.ocr", "OCR 完成");
+                        self.bus.finish_job(&job_id, "OCR 完成");
                         self.bus.record_skill_success("ocr.local");
                         self.review_modal_title = format!("📄 离线 OCR 识别结果 ({})", res.engine);
                         self.review_modal_body = Some(if res.text.is_empty() {
@@ -278,64 +371,64 @@ impl CopilotState {
                         });
                     } else {
                         let err = res.error.unwrap_or_else(|| "OCR 失败".to_string());
-                        self.bus.fail_job("skill.ocr", &err);
+                        self.bus.fail_job(&job_id, &err);
                         self.bus.record_skill_failure("ocr.local");
                         self.last_feedback = Some(format!("⚠ OCR 失败：{err}"));
                     }
                 }
-                CopilotBgEvent::ScreenshotReviewDone(res) => {
+                CopilotBgEvent::ScreenshotReviewDone { job_id, result: res } => {
                     self.preview_busy = false;
-                    self.job_cancels.remove("skill.screenshot");
+                    self.job_cancels.remove(&job_id);
                     match res {
                         Ok(report) => {
-                            self.bus.finish_job("skill.screenshot", "审校完成");
+                            self.bus.finish_job(&job_id, "审校完成");
                             self.bus.record_skill_success("screenshot.review");
                             self.review_modal_title = "📷 界面多模态只读审校报告".to_string();
                             self.review_modal_body = Some(report);
                         }
                         Err(e) => {
-                            self.bus.fail_job("skill.screenshot", &e);
+                            self.bus.fail_job(&job_id, &e);
                             self.bus.record_skill_failure("screenshot.review");
                             self.last_feedback = Some(format!("⚠ 截图审校失败：{e}"));
                         }
                     }
                 }
-                CopilotBgEvent::GoalSandboxDone(preview) => {
+                CopilotBgEvent::GoalSandboxDone { job_id, preview } => {
                     self.goal_running = false;
-                    self.job_cancels.remove("skill.goal");
-                    self.bus.finish_job("skill.goal", &preview.summary);
+                    self.job_cancels.remove(&job_id);
+                    self.bus.finish_job(&job_id, &preview.summary);
                     self.goal_sandbox = Some(preview);
                 }
-                CopilotBgEvent::GoalExpanded(res) => {
+                CopilotBgEvent::GoalExpanded { job_id, result: res } => {
                     self.goal_running = false;
-                    self.job_cancels.remove("skill.goal_expand");
+                    self.job_cancels.remove(&job_id);
                     match res {
                         Ok(plan) => {
-                            self.bus.finish_job("skill.goal_expand", "步骤扩展完成");
+                            self.bus.finish_job(&job_id, "步骤扩展完成");
                             self.bus.record_skill_success("goal.expand_llm");
                             self.goal_plan = Some(plan);
                             self.goal_sandbox = None;
                             self.goal_modal_open = true;
                         }
                         Err(e) => {
-                            self.bus.fail_job("skill.goal_expand", &e);
+                            self.bus.fail_job(&job_id, &e);
                             self.bus.record_skill_failure("goal.expand_llm");
                             self.goal_error = Some(format!("AI 扩展目标失败：{e}"));
                         }
                     }
                 }
-                CopilotBgEvent::LlmIntentDone { raw, result } => {
+                CopilotBgEvent::LlmIntentDone { job_id, raw, result } => {
                     self.preview_busy = false;
-                    self.job_cancels.remove("skill.intent_llm");
+                    self.job_cancels.remove(&job_id);
                     match result {
                         Ok(meta) => {
-                            self.bus.finish_job("skill.intent_llm", "意图识别成功");
+                            self.bus.finish_job(&job_id, "意图识别成功");
                             self.bus.record_skill_success("intent.llm");
                             self.bus.metrics.intent_resolved += 1;
                             self.pending_llm_routed_intent = Some(meta.intent);
                         }
                         Err(e) => {
-                            self.bus.fail_job("skill.intent_llm", &e);
+                            self.bus.fail_job(&job_id, &e);
                             self.bus.metrics.intent_fell_through += 1;
                             self.last_feedback = Some(format!(
                                 "未匹配指令「{raw}」（{e}），可输入 `/help` 查看全部 {} 条命令",
@@ -422,7 +515,8 @@ impl CopilotState {
             return;
         }
         self.voice_status = VoiceStatus::Listening;
-        let _ = self.register_cancellable_job("skill.voice", "离线语音识别 (5s)", None);
+        let job_id = self.next_job_id("skill.voice");
+        self.register_non_cancellable_job(&job_id, "离线语音识别 (5s)", None);
         let tx = self.bg_tx.clone();
         let ctx = self.repaint_ctx.clone();
         std::thread::spawn(move || {
@@ -433,6 +527,7 @@ impl CopilotState {
             };
             let res = run_voice_skill(cli, if lang.trim().is_empty() { "zh" } else { lang.trim() });
             let _ = tx.send(CopilotBgEvent::VoiceDone {
+                job_id,
                 result: res,
                 for_palette,
             });
@@ -447,12 +542,13 @@ impl CopilotState {
             self.last_feedback = Some(e);
             return;
         }
-        let _ = self.register_cancellable_job("skill.ocr", "本地离线 OCR (图片/PDF)", None);
+        let job_id = self.next_job_id("skill.ocr");
+        self.register_non_cancellable_job(&job_id, "本地离线 OCR (图片/PDF)", None);
         let tx = self.bg_tx.clone();
         let ctx = self.repaint_ctx.clone();
         std::thread::spawn(move || {
             let res = run_ocr_on_pdf_or_image(&path, &course_lang);
-            let _ = tx.send(CopilotBgEvent::OcrDone(res));
+            let _ = tx.send(CopilotBgEvent::OcrDone { job_id, result: res });
             if let Some(c) = ctx {
                 c.request_repaint();
             }
@@ -472,13 +568,18 @@ impl CopilotState {
             return;
         }
         self.preview_busy = true;
-        let _ = self.register_cancellable_job("skill.intent_llm", "LLM 辅助意图路由", None);
+        let job_id = self.next_job_id("skill.intent_llm");
+        self.register_non_cancellable_job(&job_id, "LLM 辅助意图路由", None);
         let store_snap = store.snapshot_without_history();
         let tx = self.bg_tx.clone();
         let ctx = self.repaint_ctx.clone();
         rt.spawn(async move {
             let result = classify_intent_llm(&ai_client, &ai_cfg, &raw, &store_snap).await;
-            let _ = tx.send(CopilotBgEvent::LlmIntentDone { raw, result });
+            let _ = tx.send(CopilotBgEvent::LlmIntentDone {
+                job_id,
+                raw,
+                result,
+            });
             if let Some(c) = ctx {
                 c.request_repaint();
             }
@@ -500,13 +601,14 @@ impl CopilotState {
         self.goal_modal_open = true;
         self.goal_running = true;
         self.goal_error = None;
-        let _ = self.register_cancellable_job("skill.goal_expand", "AI 目标规划扩展", None);
+        let job_id = self.next_job_id("skill.goal_expand");
+        self.register_non_cancellable_job(&job_id, "AI 目标规划扩展", None);
         let store_snap = store.snapshot_without_history();
         let tx = self.bg_tx.clone();
         let ctx = self.repaint_ctx.clone();
         rt.spawn(async move {
             let res = expand_goal_with_llm(&ai_client, &ai_cfg, &goal_text, &store_snap).await;
-            let _ = tx.send(CopilotBgEvent::GoalExpanded(res));
+            let _ = tx.send(CopilotBgEvent::GoalExpanded { job_id, result: res });
             if let Some(c) = ctx {
                 c.request_repaint();
             }
@@ -529,13 +631,19 @@ impl CopilotState {
             return;
         }
         self.preview_busy = true;
-        self.bus.register_job("skill.screenshot", "多模态界面审校");
+        let job_id = self.next_job_id("skill.screenshot");
+        self.bus
+            .register_job_full(job_id.as_str(), "多模态界面审校", None, false);
+        self.job_epochs.insert(job_id.clone(), self.course_epoch);
         let tx = self.bg_tx.clone();
         let ctx = self.repaint_ctx.clone();
         rt.spawn(async move {
             let res = run_screenshot_skill(&ai_client, &ai_cfg, width, height, &rgba, &question)
                 .await;
-            let _ = tx.send(CopilotBgEvent::ScreenshotReviewDone(res));
+            let _ = tx.send(CopilotBgEvent::ScreenshotReviewDone {
+                job_id,
+                result: res,
+            });
             if let Some(c) = ctx {
                 c.request_repaint();
             }
@@ -1534,7 +1642,12 @@ pub fn show_goal_sandbox_dialog(
                 } else if let Some(plan_clone) = state.goal_plan.clone() {
                     state.goal_error = None;
                     state.goal_running = true;
-                    let _ = state.register_cancellable_job("skill.goal", "Goal 异步沙箱预演", None);
+                    let job_id = state.next_job_id("skill.goal");
+                    state.register_non_cancellable_job(
+                        &job_id,
+                        "Goal 异步沙箱预演",
+                        None,
+                    );
                     let store_clone = store.snapshot_without_history();
                     let client = Arc::clone(ai_client);
                     let cfg = ai_cfg.clone();
@@ -1548,7 +1661,7 @@ pub fn show_goal_sandbox_dialog(
                             Some(&cfg),
                         )
                         .await;
-                        let _ = tx.send(CopilotBgEvent::GoalSandboxDone(preview));
+                        let _ = tx.send(CopilotBgEvent::GoalSandboxDone { job_id, preview });
                         repaint.request_repaint();
                     });
                 }
@@ -1772,6 +1885,29 @@ pub fn show_experience_review_modals(
 mod tests {
     use super::*;
     use crate::theme::{apply_theme, ThemeMode};
+
+    #[test]
+    fn course_epoch_cancels_and_drops_stale_job_results() {
+        let mut state = CopilotState::default();
+        let old_job = state.next_job_id("skill.demo");
+        let flag = state.register_cancellable_job(&old_job, "旧课程任务", None);
+        state.set_course_epoch(1);
+        assert!(
+            flag.load(std::sync::atomic::Ordering::Relaxed),
+            "old course jobs must be cancelled"
+        );
+        assert!(
+            state.is_stale_job(&old_job),
+            "late event from the old course must be dropped"
+        );
+        let new_job = state.next_job_id("skill.demo");
+        state.register_non_cancellable_job(&new_job, "新课程任务", None);
+        assert_ne!(old_job, new_job);
+        assert!(
+            !state.is_stale_job(&new_job),
+            "fresh job in current course must be accepted"
+        );
+    }
 
     #[test]
     fn copilot_dock_width_does_not_grow_across_frames() {

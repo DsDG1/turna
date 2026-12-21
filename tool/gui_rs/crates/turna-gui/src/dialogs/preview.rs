@@ -111,15 +111,27 @@ impl PreviewDialogState {
         self.open = true;
     }
 
-    pub fn reset_for_course_switch(&mut self) {
+    pub fn stop_server(&mut self) {
         if let Some(mut srv) = self.server.take() {
             srv.stop();
         }
+    }
+
+    pub fn reset_for_course_switch(&mut self) {
+        self.stop_server();
+        self.busy_ops = 0;
+        self.busy = false;
+        // Replace the channel so in-flight workers from the previous course send into a
+        // disconnected sender and their events can never mutate the new course.
+        let (tx, rx) = mpsc::channel();
+        self.tx = tx;
+        self.rx = rx;
         self.state_loaded_for = None;
         self.preview_state = CoursePreviewStateFile::default();
         self.feedback_items.clear();
         self.selected_feedback_ids.clear();
         self.selected_section_id.clear();
+        self.extra_revision_note.clear();
         self.out_dir.clear();
         self.status = None;
         self.cached_section_hash = None;
@@ -283,8 +295,11 @@ impl PreviewDialogState {
         let tx = self.begin_bg_op();
         self.status = Some((true, format!("正在通过 SSH ({ssh_target}) 发布章节 {sid}...")));
         std::thread::spawn(move || {
-            let client = SshPreviewClient::new(ssh_target);
-            let result = client.publish_section(&sec, &vocab, &preview_id);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let client = SshPreviewClient::new(ssh_target);
+                client.publish_section(&sec, &vocab, &preview_id)
+            }))
+            .unwrap_or_else(|_| Err("章节发布后台任务发生内部错误".to_string()));
             let _ = tx.send(PreviewBgEvent::SectionPublished {
                 section_id: sid,
                 result,
@@ -554,8 +569,15 @@ pub fn show_preview_dialog(
                             let ctx_c = ctx.clone();
                             state.status = Some((true, format!("正在发布整门课程至 {target}...")));
                             std::thread::spawn(move || {
-                                let client = SshPreviewClient::new(target);
-                                let res = client.publish_course(&bundle, &dir, &cid, "");
+                                let res = std::panic::catch_unwind(
+                                    std::panic::AssertUnwindSafe(|| {
+                                        let client = SshPreviewClient::new(target);
+                                        client.publish_course(&bundle, &dir, &cid, "")
+                                    }),
+                                )
+                                .unwrap_or_else(|_| {
+                                    Err("整门课程发布后台任务发生内部错误".to_string())
+                                });
                                 let _ = tx.send(PreviewBgEvent::CoursePublished(res));
                                 ctx_c.request_repaint();
                             });
@@ -579,8 +601,15 @@ pub fn show_preview_dialog(
                             let tx = state.begin_bg_op();
                             let ctx_c = ctx.clone();
                             std::thread::spawn(move || {
-                                let client = SshPreviewClient::new(target);
-                                let res = client.feedback(&pid, &sid);
+                                let res = std::panic::catch_unwind(
+                                    std::panic::AssertUnwindSafe(|| {
+                                        let client = SshPreviewClient::new(target);
+                                        client.feedback(&pid, &sid)
+                                    }),
+                                )
+                                .unwrap_or_else(|_| {
+                                    Err("拉取远程反馈后台任务发生内部错误".to_string())
+                                });
                                 let _ = tx.send(PreviewBgEvent::FeedbackPulled {
                                     section_id: sid,
                                     result: res,
@@ -822,8 +851,15 @@ pub fn show_preview_dialog(
                         let ctx_c = ctx.clone();
                         state.status = Some((true, "正在后台生成静态预览站...".to_string()));
                         rt.spawn_blocking(move || {
-                            let res = export_course_preview_site(&bundle, out_dir)
-                                .map_err(|e| e.to_string());
+                            let res = std::panic::catch_unwind(
+                                std::panic::AssertUnwindSafe(|| {
+                                    export_course_preview_site(&bundle, out_dir)
+                                        .map_err(|e| e.to_string())
+                                }),
+                            )
+                            .unwrap_or_else(|_| {
+                                Err("静态预览站生成后台任务发生内部错误".to_string())
+                            });
                             let _ = tx.send(PreviewBgEvent::StaticSiteExported(res));
                             ctx_c.request_repaint();
                         });
@@ -842,7 +878,12 @@ pub fn show_preview_dialog(
                         let tx = state.begin_bg_op();
                         let ctx_c = ctx.clone();
                         std::thread::spawn(move || {
-                            let res = publish_preview_via_scp(&local, &target);
+                            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                                || publish_preview_via_scp(&local, &target),
+                            ))
+                            .unwrap_or_else(|_| {
+                                Err("SCP 发布后台任务发生内部错误".to_string())
+                            });
                             let _ = tx.send(PreviewBgEvent::ScpPublished(res));
                             ctx_c.request_repaint();
                         });
@@ -857,6 +898,10 @@ pub fn show_preview_dialog(
                 });
         });
 
+    if !open {
+        state.stop_server();
+        state.status = None;
+    }
     state.open = open;
     action
 }

@@ -115,6 +115,9 @@ impl AudioDialogState {
     }
 
     pub fn reset_for_course_switch(&mut self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.running = false;
+        self.rx = None;
         self.tasks.clear();
         self.scanned = false;
         self.scanning = false;
@@ -145,8 +148,10 @@ impl AudioDialogState {
         self.scanned = true;
         self.scanning = true;
         std::thread::spawn(move || {
-            let tasks =
-                collect_listening_tts_targets_with_root(&bundle, &dir, custom_root.as_deref());
+            let tasks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                collect_listening_tts_targets_with_root(&bundle, &dir, custom_root.as_deref())
+            }))
+            .unwrap_or_default();
             let _ = tx.send(tasks);
             if let Some(c) = ctx {
                 c.request_repaint();
@@ -176,12 +181,12 @@ impl AudioDialogState {
 
         let mut done = false;
         if let Some(rx) = &self.rx {
-            while let Ok(ev) = rx.try_recv() {
-                match ev {
-                    AudioEvent::Progress(cur, total, msg) => {
+            loop {
+                match rx.try_recv() {
+                    Ok(AudioEvent::Progress(cur, total, msg)) => {
                         self.logs.push(format!("[{cur}/{total}] {msg}"));
                     }
-                    AudioEvent::Finished(ok, fail, cancelled) => {
+                    Ok(AudioEvent::Finished(ok, fail, cancelled)) => {
                         if cancelled {
                             self.logs
                                 .push(format!("⏹ 已取消任务（已完成 {ok}，失败 {fail}）"));
@@ -190,6 +195,16 @@ impl AudioDialogState {
                         }
                         self.running = false;
                         done = true;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        if self.running {
+                            self.running = false;
+                            self.logs
+                                .push("✕ 音频合成后台任务异常中断，已停止等待".to_string());
+                        }
+                        done = true;
+                        break;
                     }
                 }
             }

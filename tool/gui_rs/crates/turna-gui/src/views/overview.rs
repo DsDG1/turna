@@ -81,6 +81,21 @@ pub struct OverviewState {
 }
 
 impl OverviewState {
+    pub fn reset_for_course_switch(&mut self) {
+        self.search.clear();
+        self.filter_template = None;
+        self.export_status = None;
+        self.cached_key = None;
+        self.cached_sections.clear();
+        self.filter_cache_valid = false;
+        self.filtered_sections.clear();
+        self.section_heights.clear();
+        self.filter_cache_search.clear();
+        self.filter_cache_template = None;
+        self.last_avail_w_bucket = 0;
+        self.health.reset_for_course_switch();
+    }
+
     fn ensure_cache(&mut self, store: &CourseStore) {
         let key = (
             store.structure_revision(),

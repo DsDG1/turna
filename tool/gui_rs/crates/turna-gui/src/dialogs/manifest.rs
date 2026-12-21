@@ -35,6 +35,16 @@ pub struct ManifestDialogState {
 }
 
 impl ManifestDialogState {
+    pub fn reset_for_course_switch(&mut self) {
+        self.open = false;
+        self.audit_rx = None;
+        self.audit_ctx = None;
+        self.status = None;
+        self.summary_line.clear();
+        self.media_doc = MediaManifestDoc::default();
+        self.audio_doc = AudioManifestDoc::default();
+    }
+
     pub fn open_and_load(&mut self, store: &CourseStore) {
         if let Some(dir) = &store.course_dir {
             self.media_doc = load_media_manifest_doc(dir);
@@ -100,6 +110,9 @@ impl ManifestDialogState {
                     finished = true;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    if self.summary_line.is_empty() {
+                        self.summary_line = "后台审计意外中断，请重试".to_string();
+                    }
                     finished = true;
                 }
                 Err(mpsc::TryRecvError::Empty) => {

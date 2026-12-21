@@ -743,7 +743,7 @@ impl TurnaEditorApp {
                             })
                             .inner;
                         save_resp
-                            .on_hover_text("Ctrl+S：后台原子暂存 → 原生校验 → 失败自动回滚")
+                            .on_hover_text("Ctrl+S：后台原子暂存 → 原生校验 → 失败不改动磁盘并保留当前编辑")
                             .clicked()
                     };
                     let render_cmd = |ui: &mut egui::Ui| -> bool {

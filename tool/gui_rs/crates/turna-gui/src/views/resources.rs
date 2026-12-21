@@ -273,6 +273,7 @@ impl ResourcesState {
         self.cached_expr_opts.clear();
         self.cached_grammar_opts.clear();
         self.replace_picker_search.clear();
+        self.git_state.reset_for_course_switch();
     }
 
     fn flush_pending_row_undo(&mut self, store: &mut CourseStore) {

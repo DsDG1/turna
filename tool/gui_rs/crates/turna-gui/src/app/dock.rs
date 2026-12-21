@@ -291,36 +291,9 @@ impl TurnaEditorApp {
             }
             DeferredAppAction::RequestAiFixNode(node) => {
                 self.selected = node.clone();
-                self.do_validate();
-                let sid = match &node {
-                    SelectedNode::Section(s)
-                    | SelectedNode::Unit { section_id: s, .. }
-                    | SelectedNode::Lesson { section_id: s, .. } => Some(s.clone()),
-                    SelectedNode::None => None,
-                };
-                if let Some(sec_id) = sid {
-                    let probs: Vec<_> = self
-                        .store
-                        .last_problems
-                        .iter()
-                        .filter(|p| p.path.contains(&sec_id))
-                        .cloned()
-                        .collect();
-                    if probs.is_empty() {
-                        self.dialogs.ai_tools.open_node_edit(
-                            node,
-                            "检查并修复当前节点潜在的校验或内容规范问题",
-                        );
-                    } else {
-                        self.dialogs.ai_tools.start_fix_problems(
-                            &self.store,
-                            sec_id,
-                            probs,
-                            &self.ai_client,
-                            &self.cached_ai_cfg,
-                            &self.rt,
-                        );
-                    }
+                if self.store.is_loaded() {
+                    self.pending_ai_fix = Some(PendingAiFix::Node(node));
+                    self.do_validate_async();
                 }
             }
             DeferredAppAction::RequestAiFixCurrentSection => {
@@ -463,7 +436,7 @@ impl TurnaEditorApp {
             }
             DeferredAppAction::RunValidation => {
                 if self.store.is_loaded() {
-                    self.do_validate();
+                    self.do_validate_async();
                 }
             }
         }

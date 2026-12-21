@@ -30,7 +30,7 @@ use turna_ai::{
     load_source_text, probe_section_hygiene, profile_document, reextract_chapter_by_quality,
     reextract_knowledge_targeted, regenerate_lesson_in_section, regenerate_unit_in_section,
     run_generation_pipeline_resumable, save_last_project_id, score_section_quality,
-    split_chapters_auto, validate_section_with_native, AiClient, AiConfig, ChatMessage,
+    split_chapters_auto, validate_section_with_native, AiClient, AiConfig, Chapter, ChatMessage,
     ContentPart, DocumentKind, DocumentProfile, DraftCoverageReport, DraftGenerationRequest,
     ExtractionContext, ExtractionQualitySummary, GenerationMode, GenerationSummary, KnowledgeItem,
     KnowledgePromptTemplates, ModelRole, PipelineResumeState, PipelineStep, PoolKindCounts,
@@ -87,8 +87,104 @@ pub struct WorkshopAttachment {
     pub source_path: Option<PathBuf>,
 }
 
+pub enum SourceLoadTarget {
+    ReplaceActive { project_id: Option<String> },
+    NewProject { lang: String },
+}
+
+pub struct LoadedTextbook {
+    pub path: PathBuf,
+    pub profile: DocumentProfile,
+    pub chapters: Vec<Chapter>,
+}
+
+fn build_workshop_attachment(path: &std::path::Path) -> Result<WorkshopAttachment, String> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file")
+        .to_string();
+    if ATTACHMENT_IMAGE_EXTS.contains(&ext.as_str()) {
+        let bytes = std::fs::read(path).map_err(|e| format!("读取图片失败: {e}"))?;
+        let mime = match ext.as_str() {
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            _ => "image/png",
+        };
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Ok(WorkshopAttachment {
+            name,
+            is_image: true,
+            data_url_or_text: format!("data:{mime};base64,{b64}"),
+            source_path: Some(path.to_path_buf()),
+        })
+    } else {
+        let txt = load_source_text(path).map_err(|e| e.to_string())?;
+        let excerpt: String = txt.chars().take(MAX_ATTACHMENT_TEXT_CHARS).collect();
+        Ok(WorkshopAttachment {
+            name,
+            is_image: false,
+            data_url_or_text: excerpt,
+            source_path: Some(path.to_path_buf()),
+        })
+    }
+}
+
+fn spawn_attachment_load(tx: mpsc::Sender<WorkshopEvent>, path: PathBuf) {
+    std::thread::spawn(move || {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            build_workshop_attachment(&path)
+        }))
+        .unwrap_or_else(|_| Err("读取附件后台任务发生内部错误".to_string()));
+        match res {
+            Ok(attachment) => {
+                let _ = tx.send(WorkshopEvent::AttachmentLoaded { attachment });
+            }
+            Err(err) => {
+                let _ = tx.send(WorkshopEvent::AttachmentLoadFailed(err));
+            }
+        }
+    });
+}
+
+fn spawn_textbook_load(
+    tx: mpsc::Sender<WorkshopEvent>,
+    path: PathBuf,
+    target: SourceLoadTarget,
+) {
+    std::thread::spawn(move || {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let text = load_source_text(&path).map_err(|e| e.to_string())?;
+            let profile = profile_document(&text);
+            let chapters = split_chapters_auto(&text);
+            Ok(LoadedTextbook {
+                path: path.clone(),
+                profile,
+                chapters,
+            })
+        }))
+        .unwrap_or_else(|_| Err("读取教材后台任务发生内部错误".to_string()));
+        let _ = tx.send(WorkshopEvent::TextbookLoaded { target, result: res });
+    });
+}
+
 pub enum WorkshopEvent {
     DocumentClassified(DocumentProfile),
+    TextbookLoaded {
+        target: SourceLoadTarget,
+        result: Result<LoadedTextbook, String>,
+    },
+    AttachmentLoaded {
+        attachment: WorkshopAttachment,
+    },
+    AttachmentLoadFailed(String),
     ChapterExtracted {
         chapter_idx: usize,
         items: Vec<KnowledgeItem>,
@@ -519,6 +615,98 @@ impl WorkshopState {
                         false,
                     ));
                 }
+                WorkshopEvent::TextbookLoaded { target, result } => match result {
+                    Ok(loaded) => {
+                        let chapter_count = loaded.chapters.len();
+                        match target {
+                            SourceLoadTarget::ReplaceActive { project_id } => {
+                                if let Some(proj) = &mut self.active_project {
+                                    if project_id
+                                        .as_ref()
+                                        .is_some_and(|expected| {
+                                            proj.id.as_str() != expected.as_str()
+                                        })
+                                    {
+                                        self.status_notice = Some((
+                                            "活动项目已切换，已忽略过期的教材读取结果"
+                                                .to_string(),
+                                            true,
+                                        ));
+                                    } else {
+                                        self.textbook_preset =
+                                            TextbookPreset::from_document_kind(loaded.profile.kind);
+                                        proj.profile = Some(loaded.profile);
+                                        proj.chapters = loaded.chapters;
+                                        proj.source_file =
+                                            Some(loaded.path.display().to_string());
+                                        proj.is_blank = false;
+                                        self.chapter_keep =
+                                            proj.chapters.iter().map(|c| c.idx).collect();
+                                        let _ = proj.save_to_dir(&self.projects_root);
+                                        self.chapters_rev =
+                                            self.chapters_rev.wrapping_add(1);
+                                        self.status_notice = Some((
+                                            format!("已载入教材：共切分 {chapter_count} 章"),
+                                            false,
+                                        ));
+                                    }
+                                } else {
+                                    self.status_notice = Some((
+                                        "当前没有活动项目，无法替换教材".to_string(),
+                                        true,
+                                    ));
+                                }
+                            }
+                            SourceLoadTarget::NewProject { lang } => {
+                                let mut proj = TextbookProject::new_blank(
+                                    loaded
+                                        .path
+                                        .file_stem()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("教材项目"),
+                                    lang,
+                                );
+                                proj.is_blank = false;
+                                proj.stage = WorkshopStage::Materials;
+                                proj.source_file = Some(loaded.path.display().to_string());
+                                proj.profile = Some(loaded.profile);
+                                proj.chapters = loaded.chapters;
+                                let _ = proj.save_to_dir(&self.projects_root);
+                                save_last_project_id(&self.projects_root, &proj.id);
+                                self.active_project = Some(proj);
+                                self.projects =
+                                    TextbookProject::load_all(&self.projects_root);
+                                self.bump_all_revs();
+                                self.status_notice = Some((
+                                    format!("已从教材新建项目：共切分 {chapter_count} 章"),
+                                    false,
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.status_notice = Some((format!("读取教材失败: {e}"), true));
+                    }
+                },
+                WorkshopEvent::AttachmentLoaded { attachment } => {
+                    if self.attachments.len() >= MAX_ATTACHMENTS {
+                        self.status_notice = Some((
+                            format!("附件已达上限 {MAX_ATTACHMENTS} 个"),
+                            true,
+                        ));
+                    } else {
+                        let name = attachment.name.clone();
+                        let is_image = attachment.is_image;
+                        self.attachments.push(attachment);
+                        if is_image {
+                            self.status_notice =
+                                Some((format!("已添加图片附件：{name}"), false));
+                        }
+                    }
+                }
+                WorkshopEvent::AttachmentLoadFailed(err) => {
+                    self.status_notice = Some((format!("读取附件失败: {err}"), true));
+                }
                 WorkshopEvent::ChapterExtracted {
                     chapter_idx,
                     items,
@@ -768,46 +956,16 @@ pub fn show_workshop_view(
                 ));
                 continue;
             }
-            if let Ok(bytes) = std::fs::read(&path) {
-                let mime = match ext.as_str() {
-                    "jpg" | "jpeg" => "image/jpeg",
-                    "webp" => "image/webp",
-                    "gif" => "image/gif",
-                    "bmp" => "image/bmp",
-                    _ => "image/png",
-                };
-                let name = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("image")
-                    .to_string();
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                state.attachments.push(WorkshopAttachment {
-                    name: name.clone(),
-                    is_image: true,
-                    data_url_or_text: format!("data:{mime};base64,{b64}"),
-                    source_path: Some(path),
-                });
-                state.status_notice = Some((format!("已拖入图片附件：{name}"), false));
-            }
+            spawn_attachment_load(state.tx.clone(), path);
         } else if ATTACHMENT_DOC_EXTS.contains(&ext.as_str()) {
-            if let Some(proj) = &mut state.active_project {
-                if let Ok(text) = load_source_text(&path) {
-                    let prof = profile_document(&text);
-                    state.textbook_preset = TextbookPreset::from_document_kind(prof.kind);
-                    proj.profile = Some(prof);
-                    proj.chapters = split_chapters_auto(&text);
-                    proj.source_file = Some(path.display().to_string());
-                    proj.is_blank = false;
-                    state.chapter_keep = proj.chapters.iter().map(|c| c.idx).collect();
-                    let _ = proj.save_to_dir(&state.projects_root);
-                    let ch_len = proj.chapters.len();
-                    state.chapters_rev = state.chapters_rev.wrapping_add(1);
-                    state.status_notice = Some((
-                        format!("已拖入教材：共切分 {} 章", ch_len),
-                        false,
-                    ));
-                }
+            if let Some(project_id) = state.active_project.as_ref().map(|p| p.id.clone()) {
+                spawn_textbook_load(
+                    state.tx.clone(),
+                    path,
+                    SourceLoadTarget::ReplaceActive {
+                        project_id: Some(project_id),
+                    },
+                );
             }
         }
     }
@@ -994,31 +1152,14 @@ fn show_project_library(ui: &mut Ui, state: &mut WorkshopState) {
                     .add_filter("教材文档", &["md", "txt", "docx", "pdf"])
                     .pick_file()
                 {
-                    match load_source_text(&path) {
-                        Ok(text) => {
-                            let prof = profile_document(&text);
-                            let chapters = split_chapters_auto(&text);
-                            let mut proj = TextbookProject::new_blank(
-                                path.file_stem()
-                                    .and_then(|s| s.to_str())
-                                    .unwrap_or("教材项目"),
-                                state.new_project_lang.clone(),
-                            );
-                            proj.is_blank = false;
-                            proj.stage = WorkshopStage::Materials;
-                            proj.source_file = Some(path.display().to_string());
-                            proj.profile = Some(prof);
-                            proj.chapters = chapters;
-                            let _ = proj.save_to_dir(&state.projects_root);
-                            save_last_project_id(&state.projects_root, &proj.id);
-                            state.active_project = Some(proj);
-                            state.projects = TextbookProject::load_all(&state.projects_root);
-                            state.bump_all_revs();
-                        }
-                        Err(e) => {
-                            state.status_notice = Some((format!("读取教材失败: {e}"), true));
-                        }
-                    }
+                    let lang = state.new_project_lang.clone();
+                    state.status_notice =
+                        Some(("正在后台读取教材并切分章节...".to_string(), false));
+                    spawn_textbook_load(
+                        state.tx.clone(),
+                        path,
+                        SourceLoadTarget::NewProject { lang },
+                    );
                 }
             }
         });
@@ -1116,21 +1257,14 @@ fn show_materials_stage(
                 .add_filter("教材文档", &["md", "txt", "docx", "pdf"])
                 .pick_file()
             {
-                match load_source_text(&path) {
-                    Ok(text) => {
-                        let prof = profile_document(&text);
-                        state.textbook_preset = TextbookPreset::from_document_kind(prof.kind);
-                        proj.profile = Some(prof);
-                        proj.chapters = split_chapters_auto(&text);
-                        proj.source_file = Some(path.display().to_string());
-                        state.chapter_keep = proj.chapters.iter().map(|c| c.idx).collect();
-                        let _ = proj.save_to_dir(&state.projects_root);
-                        state.chapters_rev = state.chapters_rev.wrapping_add(1);
-                    }
-                    Err(e) => {
-                        state.status_notice = Some((format!("读取失败: {e}"), true));
-                    }
-                }
+                state.status_notice =
+                    Some(("正在后台读取教材并切分章节...".to_string(), false));
+                let project_id = Some(proj.id.clone());
+                spawn_textbook_load(
+                    state.tx.clone(),
+                    path,
+                    SourceLoadTarget::ReplaceActive { project_id },
+                );
             }
         }
         ui.label("抽取预设:");
@@ -2594,42 +2728,7 @@ fn show_draft_stage(
                 )
                 .pick_file()
             {
-                let name = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("file")
-                    .to_string();
-                let ext = path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if ATTACHMENT_IMAGE_EXTS.contains(&ext.as_str()) {
-                    if let Ok(bytes) = std::fs::read(&path) {
-                        let mime = match ext.as_str() {
-                            "jpg" | "jpeg" => "image/jpeg",
-                            "webp" => "image/webp",
-                            "gif" => "image/gif",
-                            "bmp" => "image/bmp",
-                            _ => "image/png",
-                        };
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                        state.attachments.push(WorkshopAttachment {
-                            name,
-                            is_image: true,
-                            data_url_or_text: format!("data:{mime};base64,{b64}"),
-                            source_path: Some(path),
-                        });
-                    }
-                } else if let Ok(txt) = load_source_text(&path) {
-                    let excerpt: String = txt.chars().take(MAX_ATTACHMENT_TEXT_CHARS).collect();
-                    state.attachments.push(WorkshopAttachment {
-                        name,
-                        is_image: false,
-                        data_url_or_text: excerpt,
-                        source_path: Some(path),
-                    });
-                }
+                spawn_attachment_load(state.tx.clone(), path);
             }
         }
         let mut rm_att = None;

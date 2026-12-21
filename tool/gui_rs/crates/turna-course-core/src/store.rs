@@ -96,58 +96,6 @@ fn update_saved_snapshot_incrementally(
     }
 }
 
-/// Restore `target` to match `snapshot`, cloning ONLY the fields and sections that actually differ.
-fn restore_bundle_incrementally(target: &mut CourseBundle, snapshot: &CourseBundle) {
-    if target.index != snapshot.index {
-        target.index = snapshot.index.clone();
-    }
-    if target.vocab != snapshot.vocab {
-        target.vocab = snapshot.vocab.clone();
-    }
-    target.vocab_version = snapshot.vocab_version;
-    if target.vocab_extra != snapshot.vocab_extra {
-        target.vocab_extra = snapshot.vocab_extra.clone();
-    }
-    if target.expressions != snapshot.expressions {
-        target.expressions = snapshot.expressions.clone();
-    }
-    target.expressions_version = snapshot.expressions_version;
-    if target.expressions_extra != snapshot.expressions_extra {
-        target.expressions_extra = snapshot.expressions_extra.clone();
-    }
-    if target.grammar_points != snapshot.grammar_points {
-        target.grammar_points = snapshot.grammar_points.clone();
-    }
-    target.grammar_version = snapshot.grammar_version;
-    if target.grammar_extra != snapshot.grammar_extra {
-        target.grammar_extra = snapshot.grammar_extra.clone();
-    }
-
-    if target.sections.len() == snapshot.sections.len() {
-        for (dst, src) in target.sections.iter_mut().zip(snapshot.sections.iter()) {
-            if *dst != *src {
-                *dst = src.clone();
-            }
-        }
-    } else {
-        let mut cur_by_id: HashMap<String, Section> = std::mem::take(&mut target.sections)
-            .into_iter()
-            .map(|s| (s.id.clone(), s))
-            .collect();
-        let mut rebuilt = Vec::with_capacity(snapshot.sections.len());
-        for snap_sec in &snapshot.sections {
-            if let Some(cur_sec) = cur_by_id.remove(&snap_sec.id) {
-                if cur_sec == *snap_sec {
-                    rebuilt.push(cur_sec);
-                    continue;
-                }
-            }
-            rebuilt.push(snap_sec.clone());
-        }
-        target.sections = rebuilt;
-    }
-}
-
 fn partition_problems(all: &[Problem]) -> (Vec<Problem>, Vec<Problem>) {
     let err_cap = all
         .iter()
@@ -398,11 +346,9 @@ impl CourseStore {
                     self.bump_all_domain_revisions();
                 }
             }
-        } else if !had_concurrent_edits {
-            restore_bundle_incrementally(&mut self.bundle, &self.saved_snapshot);
-            self.revision = self.saved_revision;
-            self.bump_all_domain_revisions();
         }
+        // On failure the live bundle is left untouched: disk was never replaced and the
+        // user's in-memory edits must survive a rejected save.
         had_concurrent_edits
     }
 
@@ -1688,12 +1634,13 @@ impl CourseStore {
         (errors, warnings)
     }
 
-    /// Persist the in-memory course atomically with validation & rollback:
+    /// Persist the in-memory course atomically with validation:
     /// 1. Fast-path in-memory validation (+ lint on native path) BEFORE writing anything to disk.
     /// 2. Stage changed JSON files (incremental on native path, full dir on CLI/custom path) into
     ///    a same-volume temp dir (`.turna-save-*`).
     /// 3. Run `validator.validate(tmp_dir)` if not validated in-memory.
-    /// 4. If invalid: restore `self.bundle` from `saved_snapshot`, clean up temp dir, return errors.
+    /// 4. If invalid: clean up temp dir, return errors, and keep the in-memory working copy
+    ///    (including unsaved user edits) intact so the user can fix and retry.
     /// 5. If valid: backup overwritten/removed JSON into `.turna-backup/<timestamp-us>/` (keep 20),
     ///    swap atomically, and update `saved_snapshot` incrementally.
     /// 6. If mid-swap fails: attempt repair from `saved_snapshot`.
@@ -1716,9 +1663,6 @@ impl CourseStore {
             let (val, lint_problems) =
                 NativeCourseValidator.validate_then_lint_if_ok(&self.bundle, Some(&course_dir));
             if !val.ok {
-                restore_bundle_incrementally(&mut self.bundle, &self.saved_snapshot);
-                self.revision = self.saved_revision;
-                self.bump_all_domain_revisions();
                 let errors: Vec<Problem> = val
                     .problems
                     .into_iter()
@@ -1726,7 +1670,10 @@ impl CourseStore {
                     .collect();
                 self.last_problems = errors.clone();
                 self.problems_revision = self.problems_revision.wrapping_add(1);
-                let msg = format!("校验失败，已回滚（{} 个错误）", errors.len());
+                let msg = format!(
+                    "校验失败（{} 个错误），未写入磁盘，当前编辑已保留",
+                    errors.len()
+                );
                 return SaveResult {
                     ok: false,
                     errors,
@@ -1829,9 +1776,6 @@ impl CourseStore {
         let in_mem_val = validator.validate_bundle_in_memory(&self.bundle);
         if let Some(ref validate) = in_mem_val {
             if !validate.ok {
-                restore_bundle_incrementally(&mut self.bundle, &self.saved_snapshot);
-                self.revision = self.saved_revision;
-                self.bump_all_domain_revisions();
                 let errors: Vec<Problem> = validate
                     .problems
                     .iter()
@@ -1840,7 +1784,10 @@ impl CourseStore {
                     .collect();
                 self.last_problems = errors.clone();
                 self.problems_revision = self.problems_revision.wrapping_add(1);
-                let msg = format!("校验失败，已回滚（{} 个错误）", errors.len());
+                let msg = format!(
+                    "校验失败（{} 个错误），未写入磁盘，当前编辑已保留",
+                    errors.len()
+                );
                 return SaveResult {
                     ok: false,
                     errors,
@@ -1878,9 +1825,6 @@ impl CourseStore {
         if in_mem_val.is_none() {
             let validate = validator.validate(tmp_dir.path());
             if !validate.ok {
-                restore_bundle_incrementally(&mut self.bundle, &self.saved_snapshot);
-                self.revision = self.saved_revision;
-                self.bump_all_domain_revisions();
                 let errors: Vec<Problem> = validate
                     .problems
                     .into_iter()
@@ -1888,7 +1832,10 @@ impl CourseStore {
                     .collect();
                 self.last_problems = errors.clone();
                 self.problems_revision = self.problems_revision.wrapping_add(1);
-                let msg = format!("校验失败，已回滚（{} 个错误）", errors.len());
+                let msg = format!(
+                    "校验失败（{} 个错误），未写入磁盘，当前编辑已保留",
+                    errors.len()
+                );
                 return SaveResult {
                     ok: false,
                     errors,

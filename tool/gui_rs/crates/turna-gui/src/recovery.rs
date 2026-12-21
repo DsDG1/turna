@@ -8,6 +8,8 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use egui::{Context, RichText};
@@ -38,10 +40,28 @@ pub enum RecoveryAction {
     Discard,
 }
 
+/// Snapshot guard handed to background autosave workers so a slow autosave that finishes
+/// after a manual save / course switch cannot resurrect a stale recovery draft.
+#[derive(Clone)]
+pub struct RecoveryGuard {
+    generation: Arc<AtomicU64>,
+    lock: Arc<Mutex<()>>,
+    expected: u64,
+}
+
+impl RecoveryGuard {
+    pub fn expected_generation(&self) -> u64 {
+        self.expected
+    }
+}
+
 pub struct RecoveryManager {
     recovery_root: PathBuf,
     last_autosaved_revision: Option<u64>,
     last_autosave_at: Option<Instant>,
+    in_flight_revision: Option<u64>,
+    generation: Arc<AtomicU64>,
+    slot_lock: Arc<Mutex<()>>,
     pub autosave_in_flight: bool,
     pub pending_prompt: Option<PendingRecoveryPrompt>,
 }
@@ -52,8 +72,23 @@ impl RecoveryManager {
             recovery_root: data_root.join("recovery"),
             last_autosaved_revision: None,
             last_autosave_at: None,
+            in_flight_revision: None,
+            generation: Arc::new(AtomicU64::new(0)),
+            slot_lock: Arc::new(Mutex::new(())),
             autosave_in_flight: false,
             pending_prompt: None,
+        }
+    }
+
+    pub fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    pub fn snapshot_guard(&self) -> RecoveryGuard {
+        RecoveryGuard {
+            generation: Arc::clone(&self.generation),
+            lock: Arc::clone(&self.slot_lock),
+            expected: self.generation.load(Ordering::SeqCst),
         }
     }
 
@@ -75,11 +110,24 @@ impl RecoveryManager {
     }
 
     /// Write an atomic recovery snapshot for `course_dir` into `slot_dir`.
-    pub fn write_recovery_snapshot(
+    /// Write a recovery snapshot, aborting if the slot was invalidated by a manual save or
+    /// course switch while the snapshot was being prepared.
+    pub fn write_recovery_snapshot_guarded(
         slot_dir: &Path,
         course_dir: &Path,
         bundle: &CourseBundle,
         revision: u64,
+        guard: &RecoveryGuard,
+    ) -> Result<RecoveryMeta, String> {
+        Self::write_recovery_snapshot_impl(slot_dir, course_dir, bundle, revision, Some(guard))
+    }
+
+    fn write_recovery_snapshot_impl(
+        slot_dir: &Path,
+        course_dir: &Path,
+        bundle: &CourseBundle,
+        revision: u64,
+        guard: Option<&RecoveryGuard>,
     ) -> Result<RecoveryMeta, String> {
         let parent = slot_dir
             .parent()
@@ -87,13 +135,11 @@ impl RecoveryManager {
         std::fs::create_dir_all(parent).map_err(|e| format!("create recovery root: {e}"))?;
 
         let ts_tag = chrono::Local::now().format("%Y%m%d%H%M%S%6f").to_string();
-        let staging = parent.join(format!(
-            ".tmp-{}-{ts_tag}",
-            slot_dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("slot")
-        ));
+        let slot_name = slot_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("slot");
+        let staging = parent.join(format!(".tmp-{slot_name}-{ts_tag}"));
         let course_out = staging.join("course");
         std::fs::create_dir_all(&course_out).map_err(|e| format!("create staging dir: {e}"))?;
 
@@ -107,28 +153,61 @@ impl RecoveryManager {
             saved_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             revision,
         };
-        let meta_json = serde_json::to_string_pretty(&meta)
-            .map_err(|e| format!("serialize recovery meta: {e}"))?;
+        let meta_json = match serde_json::to_string_pretty(&meta) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(format!("serialize recovery meta: {e}"));
+            }
+        };
         if let Err(e) = std::fs::write(staging.join("meta.json"), meta_json) {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(format!("write recovery meta: {e}"));
         }
 
-        if slot_dir.exists() {
-            let _ = std::fs::remove_dir_all(slot_dir);
+        // Serialize the generation check + slot swap against clear_for_course/check_for_course
+        // so an invalidated worker can neither install nor delete a newer slot.
+        let _lock_guard = guard.map(|g| {
+            g.lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        });
+        if guard.is_some_and(|g| g.generation.load(Ordering::SeqCst) != g.expected) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err("恢复快照已失效（课程已保存或切换），已放弃写入".to_string());
         }
+
+        let prev_slot = if slot_dir.exists() {
+            let old = parent.join(format!(".old-{slot_name}-{ts_tag}"));
+            let _ = std::fs::rename(slot_dir, &old);
+            Some(old)
+        } else {
+            None
+        };
         if let Err(e) = std::fs::rename(&staging, slot_dir) {
+            if let Some(old) = prev_slot {
+                let _ = std::fs::rename(&old, slot_dir);
+            }
             let _ = std::fs::remove_dir_all(&staging);
             return Err(format!("swap recovery slot: {e}"));
+        }
+        if let Some(old) = prev_slot {
+            let _ = std::fs::remove_dir_all(&old);
         }
         Ok(meta)
     }
 
     /// Inspect whether a valid recovery draft exists for `course_dir`.
     pub fn check_for_course(&mut self, course_dir: &Path) {
+        let _lock_guard = self
+            .slot_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.generation.fetch_add(1, Ordering::SeqCst);
         self.pending_prompt = None;
         self.last_autosaved_revision = None;
         self.last_autosave_at = None;
+        self.in_flight_revision = None;
         self.autosave_in_flight = false;
 
         let slot_dir = self.slot_dir_for(course_dir);
@@ -155,6 +234,11 @@ impl RecoveryManager {
     }
 
     pub fn clear_for_course(&mut self, course_dir: &Path) {
+        let _lock_guard = self
+            .slot_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.generation.fetch_add(1, Ordering::SeqCst);
         let slot_dir = self.slot_dir_for(course_dir);
         if slot_dir.exists() {
             let _ = std::fs::remove_dir_all(&slot_dir);
@@ -168,6 +252,8 @@ impl RecoveryManager {
         }
         self.last_autosaved_revision = None;
         self.last_autosave_at = None;
+        self.in_flight_revision = None;
+        self.autosave_in_flight = false;
     }
 
     pub fn discard_prompt(&mut self) {
@@ -195,15 +281,22 @@ impl RecoveryManager {
         }
     }
 
-    pub fn mark_autosave_started(&mut self, now: Instant) {
+    pub fn mark_autosave_started(&mut self, now: Instant, revision: u64) {
         self.autosave_in_flight = true;
+        self.in_flight_revision = Some(revision);
         self.last_autosave_at = Some(now);
     }
 
     pub fn mark_autosave_finished(&mut self, revision: u64, ok: bool) {
-        self.autosave_in_flight = false;
-        if ok {
-            self.last_autosaved_revision = Some(revision);
+        let is_current_inflight = self
+            .in_flight_revision
+            .is_none_or(|rev| rev == revision);
+        if is_current_inflight {
+            self.autosave_in_flight = false;
+            self.in_flight_revision = None;
+            if ok {
+                self.last_autosaved_revision = Some(revision);
+            }
         }
     }
 
@@ -278,11 +371,13 @@ mod tests {
 
         let mgr = RecoveryManager::new(&data_root);
         let slot = mgr.slot_dir_for(&course_dir);
-        let meta = RecoveryManager::write_recovery_snapshot(
+        let guard = mgr.snapshot_guard();
+        let meta = RecoveryManager::write_recovery_snapshot_guarded(
             &slot,
             &course_dir,
             &store.bundle,
             store.revision(),
+            &guard,
         )
         .expect("write recovery");
         assert_eq!(meta.revision, store.revision());
@@ -300,5 +395,50 @@ mod tests {
         mgr2.clear_for_course(&course_dir);
         assert!(mgr2.pending_prompt.is_none());
         assert!(!slot.exists());
+    }
+
+    #[test]
+    fn recovery_guard_rejects_stale_autosave_and_tracks_inflight_revision() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let course_dir = tmp.path().join("course");
+        let data_root = tmp.path().join("appdata");
+        let _ = init_new_course(&course_dir, &NewCourseConfig::default()).expect("init course");
+        let mut store = CourseStore::new();
+        store.load(&course_dir).expect("load");
+
+        let mut mgr = RecoveryManager::new(&data_root);
+        let stale_guard = mgr.snapshot_guard();
+        let slot = mgr.slot_dir_for(&course_dir);
+        mgr.clear_for_course(&course_dir);
+        let res = RecoveryManager::write_recovery_snapshot_guarded(
+            &slot,
+            &course_dir,
+            &store.bundle,
+            store.revision(),
+            &stale_guard,
+        );
+        assert!(res.is_err(), "invalidated guard must abort snapshot write");
+        assert!(!slot.exists(), "stale autosave must not resurrect a cleared slot");
+
+        let fresh_guard = mgr.snapshot_guard();
+        RecoveryManager::write_recovery_snapshot_guarded(
+            &slot,
+            &course_dir,
+            &store.bundle,
+            store.revision(),
+            &fresh_guard,
+        )
+        .expect("fresh guard should write");
+        assert!(slot.exists());
+
+        mgr.mark_autosave_started(std::time::Instant::now(), 7);
+        mgr.mark_autosave_finished(8, true);
+        assert!(
+            mgr.autosave_in_flight,
+            "mismatched revision must not clear current in-flight flag"
+        );
+        mgr.mark_autosave_finished(7, true);
+        assert!(!mgr.autosave_in_flight);
+        assert_eq!(mgr.last_autosaved_revision, Some(7));
     }
 }

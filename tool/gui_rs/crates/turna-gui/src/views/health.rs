@@ -61,6 +61,29 @@ pub struct HealthViewState {
 }
 
 impl HealthViewState {
+    pub fn reset_for_course_switch(&mut self) {
+        self.findings.clear();
+        self.completion_findings.clear();
+        self.technical_findings.clear();
+        self.repair_steps.clear();
+        self.scanned = false;
+        self.scanned_at.clear();
+        self.total_sections = 0;
+        self.completed_sections = 0;
+        self.severity_filter = None;
+        self.group_filter = HealthFindingGroup::All;
+        self.data_rev = self.data_rev.wrapping_add(1);
+        self.cached_counts_key = None;
+        self.cached_err_count = 0;
+        self.cached_warn_count = 0;
+        self.cached_info_count = 0;
+        self.cached_est_ai_calls = 0;
+        self.cached_filter_key = None;
+        self.cached_filtered_indices.clear();
+        self.finding_heights.clear();
+        self.last_findings_width_bucket = 0;
+    }
+
     pub fn refresh(&mut self, store: &CourseStore) {
         let summary = audit_course_summary(&store.bundle, 400, 30);
         self.findings = summary.findings;

@@ -183,15 +183,31 @@ mod tests {
         assert_eq!(store.bundle.sections.len(), orig_sec_count + 1);
         assert!(store.bundle.sections.iter().any(|s| s.id == new_id));
 
-        // Saving with a failing validator must rollback memory and leave disk untouched.
+        // Saving with a failing validator must leave disk untouched but keep the user's
+        // in-memory edits so they can fix the validation errors and retry.
         let res = store.save_with_validator(&AlwaysFailValidator);
         assert!(!res.ok);
         assert_eq!(res.errors.len(), 1);
-        assert_eq!(store.bundle.sections.len(), orig_sec_count);
-        assert!(!store.is_dirty());
+        assert_eq!(store.bundle.sections.len(), orig_sec_count + 1);
+        assert!(store.is_dirty());
+        assert!(store.bundle.sections.iter().any(|s| s.id == new_id));
 
         let on_disk = load_course(tmp.path()).unwrap();
         assert_eq!(on_disk.sections.len(), orig_sec_count);
+
+        // A failed background save reconciliation also keeps the live in-memory edits.
+        let before_bg = store.bundle.clone();
+        let had_concurrent = store.apply_bg_save_result(
+            store.revision(),
+            false,
+            false,
+            before_bg.clone(),
+            before_bg,
+            res.errors.clone(),
+        );
+        assert!(!had_concurrent);
+        assert_eq!(store.bundle.sections.len(), orig_sec_count + 1);
+        assert!(store.is_dirty());
     }
 
     #[test]

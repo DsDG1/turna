@@ -1419,6 +1419,15 @@ pub fn run_save_pipeline_with_bus(
     };
 
     let save_res = store.save_with_validator(validator);
+    // Soft Autopilot already pushed one undo entry before normalizing. Roll just that
+    // normalization back on a rejected save so the user's own pre-save edits survive.
+    if !save_res.ok
+        && autopilot_summary
+            .as_ref()
+            .is_some_and(|s| s.total_changes() > 0)
+    {
+        let _ = store.undo();
+    }
     let mut errors_count = 0usize;
     let mut warnings_count = 0usize;
     for p in &store.last_problems {

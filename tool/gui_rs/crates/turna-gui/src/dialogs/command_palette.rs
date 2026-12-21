@@ -134,7 +134,7 @@ impl CommandPaletteState {
             mk("动作", "打开课程目录...".to_string(), "加载本地课程".to_string(), PaletteAction::OpenCourseDir),
             mk("动作", "新建课程目录...".to_string(), "初始化示例课程脚手架".to_string(), PaletteAction::NewCourse),
             mk("导入", "导入 Anki 牌组 (.apkg)...".to_string(), "解析 ZIP/SQLite 卡片并转为课程章节".to_string(), PaletteAction::ImportAnkiApkg),
-            mk("动作", "保存课程 (含校验与回滚)".to_string(), "Ctrl+S".to_string(), PaletteAction::SaveCourse),
+            mk("动作", "保存课程 (含校验，失败保留编辑)".to_string(), "Ctrl+S".to_string(), PaletteAction::SaveCourse),
             mk("动作", "运行原生校验与 Lint".to_string(), "校验当前课程".to_string(), PaletteAction::ValidateCourse),
             mk("动作", "执行课程体检扫描".to_string(), "空课/螺旋/阅读/听力/依赖环".to_string(), PaletteAction::RunHealthAudit),
             mk("动作", "打开偏好与设置".to_string(), "Ctrl+,".to_string(), PaletteAction::OpenSettings),

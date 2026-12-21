@@ -34,6 +34,48 @@ const LOG_ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 const LOG_RETENTION_DAYS: u64 = 7;
 const LOG_TAIL_READ_BYTES: u64 = 256 * 1024;
 
+/// Atomically write `bytes` to `path` (same-directory temp file + rename, with a backup swap
+/// on Windows where rename-over-existing fails). Prevents truncated settings/layout files on
+/// crash or power loss.
+pub(crate) fn atomic_write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()));
+    {
+        let mut f = File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if path.exists() {
+            let bak = path.with_file_name(format!(".{file_name}.bak"));
+            let _ = fs::remove_file(&bak);
+            fs::rename(path, &bak)?;
+            match fs::rename(&tmp_path, path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&bak);
+                    return Ok(());
+                }
+                Err(e) => {
+                    let _ = fs::rename(&bak, path);
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(e);
+                }
+            }
+        }
+    }
+    fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        e
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -206,8 +248,26 @@ impl AppSettings {
         let Some(path) = Self::config_path() else {
             return Self::default();
         };
-        let mut settings = match fs::read_to_string(&path) {
-            Ok(raw) => toml::from_str::<Self>(&raw).unwrap_or_default(),
+        Self::load_from_path(&path)
+    }
+
+    fn load_from_path(path: &Path) -> Self {
+        let mut settings = match fs::read_to_string(path) {
+            Ok(raw) => match toml::from_str::<Self>(&raw) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    // Preserve the unreadable file for manual recovery instead of silently
+                    // overwriting it with defaults on the next save.
+                    let backup = path.with_file_name(format!(
+                        "settings.corrupt-{}.toml",
+                        Local::now().format("%Y%m%d-%H%M%S")
+                    ));
+                    let _ = fs::rename(path, backup);
+                    let mut migrated = Self::default();
+                    migrated.try_import_legacy_qsettings();
+                    migrated
+                }
+            },
             Err(_) => {
                 let mut migrated = Self::default();
                 migrated.try_import_legacy_qsettings();
@@ -284,7 +344,7 @@ impl AppSettings {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(text) = toml::to_string_pretty(self) {
-            let _ = fs::write(path, text);
+            let _ = atomic_write_file(&path, text.as_bytes());
         }
     }
 
@@ -1619,7 +1679,9 @@ pub fn show_settings_dialog(
                                     };
                                     state.saved_remotes_cache.push(turna_git::SavedRemote {
                                         name,
-                                        url: state.new_remote_url.trim().to_string(),
+                                        url: turna_git::redact_url_secrets(
+                                            state.new_remote_url.trim(),
+                                        ),
                                         local_dir: String::new(),
                                         language: draft.git_default_lang_code.clone(),
                                         last_synced_at: String::new(),
@@ -1906,6 +1968,38 @@ fn open_folder_in_os(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atomic_write_replaces_cleanly_and_corrupt_settings_are_backed_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.toml");
+        atomic_write_file(&path, b"ui_density = \"comfortable\"\n").unwrap();
+        atomic_write_file(&path, b"ui_density = \"compact\"\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "ui_density = \"compact\"\n"
+        );
+        let leftovers: Vec<String> = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+
+        let corrupt = tmp.path().join("corrupt.toml");
+        fs::write(&corrupt, "ai_temperature = [not a float").unwrap();
+        let loaded = AppSettings::load_from_path(&corrupt);
+        assert!(loaded.ai_api_key_session.is_empty());
+        assert!(!corrupt.exists(), "corrupt settings file should be moved aside");
+        let backups: Vec<String> = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("settings.corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "expected corrupt backup, got {backups:?}");
+    }
 
     #[test]
     fn settings_toml_never_persists_session_api_key() {

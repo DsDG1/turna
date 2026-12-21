@@ -124,6 +124,8 @@ enum FlatFileRow {
     },
 }
 
+type FileViewerResult = (String, Result<String, String>);
+
 pub struct GitLibraryState {
     pub sub_tab: GitSubTab,
     pub remote_url: String,
@@ -152,6 +154,7 @@ pub struct GitLibraryState {
     last_lan_settings_sig: Option<(u16, String, String, String)>,
     pub assets_lang_override: String,
     pub viewing_file: Option<(String, String)>,
+    file_viewer_rx: Option<mpsc::Receiver<FileViewerResult>>,
 
     // Async worker
     pub running: bool,
@@ -241,6 +244,7 @@ impl Default for GitLibraryState {
             last_lan_settings_sig: None,
             assets_lang_override: String::new(),
             viewing_file: None,
+            file_viewer_rx: None,
             running: false,
             rx: None,
             repaint_ctx: None,
@@ -291,6 +295,42 @@ impl Default for GitLibraryState {
 }
 
 impl GitLibraryState {
+    pub fn stop_lan(&mut self) {
+        if let Some(mut h) = self.lan_handle.take() {
+            h.stop();
+        }
+        self.lan_starting = false;
+        self.lan_rx = None;
+    }
+
+    pub fn reset_for_course_switch(&mut self) {
+        self.stop_lan();
+        self.running = false;
+        self.rx = None;
+        self.ips_fetching = false;
+        self.ips_rx = None;
+        self.pending_confirm = None;
+        self.feedback = None;
+        self.viewing_file = None;
+        self.file_viewer_rx = None;
+        self.pull_conflict = false;
+        self.status_short.clear();
+        self.diff_stat.clear();
+        self.commits.clear();
+        self.repo_files.clear();
+        self.memos.clear();
+        self.new_branch_name.clear();
+        self.file_filter.clear();
+        self.dir_open_overrides.clear();
+        self.probe_cache_valid = false;
+        self.probe_rev = self.probe_rev.wrapping_add(1);
+        self.file_tree_valid = false;
+        self.flat_rows_valid = false;
+        self.memo_cache_valid = false;
+        self.memos_rev = self.memos_rev.wrapping_add(1);
+        self.repo_files_rev = self.repo_files_rev.wrapping_add(1);
+    }
+
     fn exec_cfg(&self, settings: &AppSettings) -> GitExecConfig {
         let one_shot_token = {
             let t = self.https_token_input.trim();
@@ -402,7 +442,18 @@ impl GitLibraryState {
         self.rx = Some(rx);
         let ctx = self.repaint_ctx.clone();
         std::thread::spawn(move || {
-            let res = f();
+            let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+                Ok(res) => res,
+                Err(_) => GitJobDone::Command {
+                    ok: false,
+                    message: "Git 后台任务发生内部错误，已中止".to_string(),
+                    refresh_repo: true,
+                    open_dir: None,
+                    pull_conflict: false,
+                    mutated_worktree: false,
+                    synced_remote: false,
+                },
+            };
             let _ = tx.send(res);
             if let Some(c) = ctx {
                 c.request_repaint();
@@ -425,6 +476,53 @@ impl GitLibraryState {
                 c.request_repaint();
             }
         });
+    }
+
+    fn spawn_file_view_load(&mut self, abs: PathBuf, rel: String) {
+        let (tx, rx) = mpsc::channel();
+        self.file_viewer_rx = Some(rx);
+        let ctx = self.repaint_ctx.clone();
+        std::thread::spawn(move || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let bytes = std::fs::read(&abs).map_err(|e| e.to_string())?;
+                Ok(if bytes.len() > 256 * 1024 {
+                    format!(
+                        "{}\n\n... (文件过大，已截断前 256 KB)",
+                        String::from_utf8_lossy(&bytes[..256 * 1024])
+                    )
+                } else {
+                    String::from_utf8_lossy(&bytes).into_owned()
+                })
+            }))
+            .unwrap_or_else(|_| Err("文件预览后台任务发生内部错误".to_string()));
+            let _ = tx.send((rel, res));
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
+        });
+    }
+
+    fn poll_file_viewer(&mut self) {
+        let mut received = None;
+        let mut disconnected = false;
+        if let Some(rx) = &self.file_viewer_rx {
+            match rx.try_recv() {
+                Ok(res) => received = Some(res),
+                Err(mpsc::TryRecvError::Disconnected) => disconnected = true,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if disconnected {
+            self.file_viewer_rx = None;
+            self.feedback = Some((false, "文件预览后台任务意外中断".to_string()));
+        }
+        if let Some((rel, res)) = received {
+            self.file_viewer_rx = None;
+            match res {
+                Ok(text) => self.viewing_file = Some((rel, text)),
+                Err(e) => self.feedback = Some((false, format!("读取文件失败: {e}"))),
+            }
+        }
     }
 
     pub fn refresh_async(&mut self, settings: &AppSettings) {
@@ -466,7 +564,7 @@ impl GitLibraryState {
     }
 
     fn touch_remote_last_synced(&mut self) {
-        let url = self.remote_url.trim().to_string();
+        let url = redact_url_secrets(self.remote_url.trim());
         let dir = self.local_dir.trim().to_string();
         let now = Local::now().format("%Y-%m-%d %H:%M").to_string();
         let mut updated = false;
@@ -485,7 +583,8 @@ impl GitLibraryState {
         let mut action = GitLibraryAction::None;
         let mut should_refresh = false;
         if let Some(rx) = &self.rx {
-            if let Ok(done) = rx.try_recv() {
+            match rx.try_recv() {
+                Ok(done) => {
                 self.running = false;
                 self.rx = None;
                 match done {
@@ -566,35 +665,55 @@ impl GitLibraryState {
                         });
                     }
                 }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.running = false;
+                    self.rx = None;
+                    self.feedback = Some((false, "Git 后台任务异常中断".to_string()));
+                }
             }
         }
         if should_refresh {
             self.refresh_async(settings);
         }
         if let Some(rx) = &self.lan_rx {
-            if let Ok(done) = rx.try_recv() {
-                self.lan_starting = false;
-                self.lan_rx = None;
-                match done {
-                    LanJobDone::Started { handle, ips } => {
-                        self.cached_local_ips = ips;
-                        self.feedback = Some((
-                            true,
-                            format!("LAN 服务已启动：http://{}", handle.bound_addr),
-                        ));
-                        self.lan_handle = Some(handle);
-                    }
-                    LanJobDone::Failed(e) => {
-                        self.feedback = Some((false, e));
-                    }
+            match rx.try_recv() {
+                Ok(LanJobDone::Started { handle, ips }) => {
+                    self.lan_starting = false;
+                    self.lan_rx = None;
+                    self.cached_local_ips = ips;
+                    self.feedback = Some((
+                        true,
+                        format!("LAN 服务已启动：http://{}", handle.bound_addr),
+                    ));
+                    self.lan_handle = Some(handle);
+                }
+                Ok(LanJobDone::Failed(e)) => {
+                    self.lan_starting = false;
+                    self.lan_rx = None;
+                    self.feedback = Some((false, e));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.lan_starting = false;
+                    self.lan_rx = None;
+                    self.feedback = Some((false, "LAN 服务启动任务异常中断".to_string()));
                 }
             }
         }
         if let Some(rx) = &self.ips_rx {
-            if let Ok(ips) = rx.try_recv() {
-                self.ips_fetching = false;
-                self.ips_rx = None;
-                self.cached_local_ips = ips;
+            match rx.try_recv() {
+                Ok(ips) => {
+                    self.ips_fetching = false;
+                    self.ips_rx = None;
+                    self.cached_local_ips = ips;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ips_fetching = false;
+                    self.ips_rx = None;
+                }
             }
         }
         action
@@ -643,6 +762,7 @@ pub fn show_git_library_view(
     }
 
     let mut action = state.poll_job(store, settings);
+    state.poll_file_viewer();
     state.ensure_path_probes(store);
     if state.running || state.lan_starting || state.ips_fetching {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
@@ -1109,6 +1229,7 @@ fn show_remotes_tab(
         ui.add(TextEdit::singleline(&mut state.remote_url).desired_width(240.0));
         if ui.button("⭐ 保存/更新远程配置").clicked() {
             let url = state.remote_url.trim().to_string();
+            let stored_url = redact_url_secrets(&url);
             let name = if state.remote_name.trim().is_empty() {
                 format!("remote-{}", state.saved_remotes.len() + 1)
             } else {
@@ -1121,7 +1242,7 @@ fn show_remotes_tab(
             };
             let entry = SavedRemote {
                 name: name.clone(),
-                url: url.clone(),
+                url: stored_url.clone(),
                 local_dir,
                 language: store.bundle.index.language.clone(),
                 last_synced_at: Local::now().format("%Y-%m-%d %H:%M").to_string(),
@@ -1129,7 +1250,7 @@ fn show_remotes_tab(
             if let Some(existing) = state
                 .saved_remotes
                 .iter_mut()
-                .find(|r| r.name == name || (!url.is_empty() && r.url == url))
+                .find(|r| r.name == name || (!stored_url.is_empty() && r.url == stored_url))
             {
                 *existing = entry;
             } else {
@@ -1484,7 +1605,7 @@ fn show_files_tab(
 
     state.ensure_file_tree_rows();
     let local_root = PathBuf::from(state.local_dir.trim());
-    let mut open_viewer: Option<(String, String)> = None;
+    let mut open_request: Option<(PathBuf, String)> = None;
     let mut toggle_dir: Option<(String, bool)> = None;
     let row_height = 22.0_f32;
     let total_rows = state.flat_file_rows.len();
@@ -1531,17 +1652,7 @@ fn show_files_tab(
                                 let lbl = ui.selectable_label(false, RichText::new(name).monospace());
                                 if lbl.double_clicked() {
                                     let abs = local_root.join(full_rel);
-                                    if let Ok(bytes) = std::fs::read(&abs) {
-                                        let text = if bytes.len() > 256 * 1024 {
-                                            format!(
-                                                "{}\n\n... (文件过大，已截断前 256 KB)",
-                                                String::from_utf8_lossy(&bytes[..256 * 1024])
-                                            )
-                                        } else {
-                                            String::from_utf8_lossy(&bytes).into_owned()
-                                        };
-                                        open_viewer = Some((full_rel.clone(), text));
-                                    }
+                                    open_request = Some((abs, full_rel.clone()));
                                 }
                                 if *is_index_json {
                                     if let Some(dir) =
@@ -1563,8 +1674,8 @@ fn show_files_tab(
         state.dir_toggle_rev = state.dir_toggle_rev.wrapping_add(1);
         state.flat_rows_valid = false;
     }
-    if let Some(v) = open_viewer {
-        state.viewing_file = Some(v);
+    if let Some((abs, rel)) = open_request {
+        state.spawn_file_view_load(abs, rel);
     }
     let mut close_viewer = false;
     if let Some((ref rel, ref content)) = state.viewing_file {

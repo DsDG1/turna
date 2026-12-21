@@ -35,6 +35,7 @@ enum DeliveryBgEvent {
         reload_course: bool,
         result: Result<String, String>,
     },
+    Failed(String),
 }
 
 pub struct DeliveryDialogState {
@@ -83,6 +84,8 @@ impl Default for DeliveryDialogState {
 impl DeliveryDialogState {
     pub fn reset_for_course_switch(&mut self) {
         self.scanned = false;
+        self.busy = false;
+        self.rx = None;
         self.display_name.clear();
         self.publish_brief.clear();
         self.status_msg = None;
@@ -125,44 +128,51 @@ impl DeliveryDialogState {
         self.busy = true;
         self.scanned = true;
         std::thread::spawn(move || {
-            let baseline = turna_course_core::load_course(&dir).unwrap_or_else(|_| bundle.clone());
-            let diff = compute_content_diff(&baseline, &bundle);
-            let media_report = audit_delivery_media_gate(&bundle, &dir);
-            let validator = NativeCourseValidator;
-            let val_res = validator.validate_bundle(&bundle);
-            let lint_probs = validator.lint_bundle_with_dir(&bundle, Some(dir.as_path()));
-            let mut problems = val_res.problems;
-            problems.extend(lint_probs);
-            let error_count = problems
-                .iter()
-                .filter(|p| p.level == ProblemLevel::Error)
-                .count();
-            let warning_count = problems
-                .iter()
-                .filter(|p| p.level == ProblemLevel::Warning)
-                .count();
-            let _ = tx.send(DeliveryBgEvent::Refreshed {
-                diff,
-                media_report,
-                problems,
-                error_count,
-                warning_count,
+            let ev = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let baseline =
+                    turna_course_core::load_course(&dir).unwrap_or_else(|_| bundle.clone());
+                let diff = compute_content_diff(&baseline, &bundle);
+                let media_report = audit_delivery_media_gate(&bundle, &dir);
+                let validator = NativeCourseValidator;
+                let val_res = validator.validate_bundle(&bundle);
+                let lint_probs = validator.lint_bundle_with_dir(&bundle, Some(dir.as_path()));
+                let mut problems = val_res.problems;
+                problems.extend(lint_probs);
+                let error_count = problems
+                    .iter()
+                    .filter(|p| p.level == ProblemLevel::Error)
+                    .count();
+                let warning_count = problems
+                    .iter()
+                    .filter(|p| p.level == ProblemLevel::Warning)
+                    .count();
+                DeliveryBgEvent::Refreshed {
+                    diff,
+                    media_report,
+                    problems,
+                    error_count,
+                    warning_count,
+                }
+            }))
+            .unwrap_or_else(|_| {
+                DeliveryBgEvent::Failed("定稿检查后台任务发生内部错误".to_string())
             });
+            let _ = tx.send(ev);
         });
     }
 
     fn poll(&mut self) {
         let mut clear = false;
         if let Some(rx) = &self.rx {
-            while let Ok(ev) = rx.try_recv() {
-                match ev {
-                    DeliveryBgEvent::Refreshed {
+            loop {
+                match rx.try_recv() {
+                    Ok(DeliveryBgEvent::Refreshed {
                         diff,
                         media_report,
                         problems,
                         error_count,
                         warning_count,
-                    } => {
+                    }) => {
                         self.diff = diff;
                         self.media_report = media_report;
                         self.validation_problems = problems;
@@ -171,10 +181,10 @@ impl DeliveryDialogState {
                         self.busy = false;
                         clear = true;
                     }
-                    DeliveryBgEvent::HandoffDone {
+                    Ok(DeliveryBgEvent::HandoffDone {
                         reload_course,
                         result,
-                    } => {
+                    }) => {
                         self.busy = false;
                         clear = true;
                         match result {
@@ -186,6 +196,21 @@ impl DeliveryDialogState {
                             }
                             Err(e) => self.status_msg = Some((false, e)),
                         }
+                    }
+                    Ok(DeliveryBgEvent::Failed(msg)) => {
+                        self.busy = false;
+                        clear = true;
+                        self.status_msg = Some((false, msg));
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        if self.busy {
+                            self.busy = false;
+                            self.status_msg =
+                                Some((false, "定稿检查后台任务异常中断".to_string()));
+                        }
+                        clear = true;
+                        break;
                     }
                 }
             }
@@ -505,7 +530,7 @@ pub fn show_delivery_dialog(
                             } else {
                                 state.status_msg = Some((
                                     false,
-                                    format!("定稿失败，版本号与内容已回滚：{}", res.message),
+                                    format!("定稿失败，版本号已还原且当前编辑已保留：{}", res.message),
                                 ));
                             }
                         }
@@ -560,7 +585,14 @@ pub fn show_delivery_dialog(
                                     state.rx = Some(rx);
                                     state.busy = true;
                                     std::thread::spawn(move || {
-                                        let result = deliver_builtin_course(&dir, &lang, &name);
+                                        let result = std::panic::catch_unwind(
+                                            std::panic::AssertUnwindSafe(|| {
+                                                deliver_builtin_course(&dir, &lang, &name)
+                                            }),
+                                        )
+                                        .unwrap_or_else(|_| {
+                                            Err("登记内置课后台任务发生内部错误".to_string())
+                                        });
                                         let _ = tx.send(DeliveryBgEvent::HandoffDone {
                                             reload_course: true,
                                             result,
@@ -591,24 +623,32 @@ pub fn show_delivery_dialog(
                                         state.rx = Some(rx);
                                         state.busy = true;
                                         std::thread::spawn(move || {
-                                            let mut opts = TurnapackOptions::for_course(&dir);
-                                            let lic_trimmed = lic.trim();
-                                            opts.license = if lic_trimmed.is_empty() {
-                                                None
-                                            } else {
-                                                Some(lic_trimmed.to_string())
-                                            };
-                                            opts.display_name = if dname.is_empty() {
-                                                None
-                                            } else {
-                                                Some(dname)
-                                            };
-                                            let result = deliver_turnapack_with_options(
-                                                &bundle,
-                                                &dir,
-                                                &out_path,
-                                                &opts,
-                                            );
+                                            let result = std::panic::catch_unwind(
+                                                std::panic::AssertUnwindSafe(|| {
+                                                    let mut opts =
+                                                        TurnapackOptions::for_course(&dir);
+                                                    let lic_trimmed = lic.trim();
+                                                    opts.license = if lic_trimmed.is_empty() {
+                                                        None
+                                                    } else {
+                                                        Some(lic_trimmed.to_string())
+                                                    };
+                                                    opts.display_name = if dname.is_empty() {
+                                                        None
+                                                    } else {
+                                                        Some(dname)
+                                                    };
+                                                    deliver_turnapack_with_options(
+                                                        &bundle,
+                                                        &dir,
+                                                        &out_path,
+                                                        &opts,
+                                                    )
+                                                }),
+                                            )
+                                            .unwrap_or_else(|_| {
+                                                Err("导出课程包后台任务发生内部错误".to_string())
+                                            });
                                             let _ = tx.send(DeliveryBgEvent::HandoffDone {
                                                 reload_course: false,
                                                 result,

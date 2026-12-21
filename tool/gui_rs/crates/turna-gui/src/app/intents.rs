@@ -303,7 +303,7 @@ impl TurnaEditorApp {
             }
             RoutedIntent::RunValidate => {
                 if self.store.is_loaded() {
-                    self.do_validate();
+                    self.do_validate_async();
                 }
             }
             RoutedIntent::OpenWorkshop => self.workspace.focus_or_open(Pane::Workshop),
@@ -437,7 +437,6 @@ impl TurnaEditorApp {
             }
             RoutedIntent::TriggerAiFix => {
                 if self.store.is_loaded() {
-                    self.do_validate();
                     let sid = match &self.selected {
                         SelectedNode::Section(s)
                         | SelectedNode::Unit { section_id: s, .. }
@@ -445,15 +444,8 @@ impl TurnaEditorApp {
                         SelectedNode::None => self.store.bundle.sections.first().map(|s| s.id.clone()),
                     };
                     if let Some(sec_id) = sid {
-                        let probs = self.store.last_problems.clone();
-                        self.dialogs.ai_tools.start_fix_problems(
-                            &self.store,
-                            sec_id,
-                            probs,
-                            &self.ai_client,
-                            &self.cached_ai_cfg,
-                            &self.rt,
-                        );
+                        self.pending_ai_fix = Some(PendingAiFix::Section(sec_id));
+                        self.do_validate_async();
                     }
                 }
             }
@@ -482,14 +474,15 @@ impl TurnaEditorApp {
                     let wake_ctx = self.last_ctx.clone();
                     self.copilot_state.last_feedback =
                         Some("🔀 正在后台查询 Git 仓库状态...".to_string());
-                    let _ = self.copilot_state.register_cancellable_job(
+                    self.copilot_state.register_non_cancellable_job(
                         "skill.git_status",
                         "查询 Git 仓库状态",
                         None,
                     );
+                    let epoch = self.open_course_seq;
                     self.rt.spawn_blocking(move || {
                         let summary = run_git_skill_summary(&repo_dir);
-                        let _ = tx.send(AppBgEvent::GitStatusDone(summary));
+                        let _ = tx.send(AppBgEvent::GitStatusDone { epoch, summary });
                         if let Some(c) = wake_ctx {
                             c.request_repaint();
                         }
@@ -719,8 +712,9 @@ impl TurnaEditorApp {
                         let tx = self.copilot_state.bg_tx.clone();
                         let wake_ctx = self.last_ctx.clone();
                         self.copilot_state.preview_busy = true;
-                        let _ = self.copilot_state.register_cancellable_job(
-                            "skill.reading_gen",
+                        let job_id = self.copilot_state.next_job_id("skill.reading_gen");
+                        self.copilot_state.register_non_cancellable_job(
+                            &job_id,
                             "AI 生成阅读篇章",
                             Some(lesson_id.clone()),
                         );
@@ -732,7 +726,7 @@ impl TurnaEditorApp {
                             {
                                 Ok(after) => {
                                     let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
-                                        job_id: "skill.reading_gen".to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: "reading.passages_gen".to_string(),
                                         title: format!("生成阅读篇章：{}", lesson.name),
                                         summary: "已生成 readingPassage 与阅读理解题".to_string(),
@@ -747,7 +741,7 @@ impl TurnaEditorApp {
                                 }
                                 Err(error) => {
                                     let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                        job_id: "skill.reading_gen".to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: "reading.passages_gen".to_string(),
                                         error,
                                     });
@@ -790,8 +784,9 @@ impl TurnaEditorApp {
                         let tx = self.copilot_state.bg_tx.clone();
                         let wake_ctx = self.last_ctx.clone();
                         self.copilot_state.preview_busy = true;
-                        let _ = self.copilot_state.register_cancellable_job(
-                            "skill.fill_empty",
+                        let job_id = self.copilot_state.next_job_id("skill.fill_empty");
+                        self.copilot_state.register_non_cancellable_job(
+                            &job_id,
                             "AI 填充空课时",
                             Some(lesson_id.clone()),
                         );
@@ -809,7 +804,7 @@ impl TurnaEditorApp {
                             {
                                 Ok(patch) => {
                                     let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
-                                        job_id: "skill.fill_empty".to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: "lesson.fill_empty".to_string(),
                                         title: format!("填充空课：{}", lesson.name),
                                         summary: "已生成课时完整内容补丁".to_string(),
@@ -818,7 +813,7 @@ impl TurnaEditorApp {
                                 }
                                 Err(error) => {
                                     let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                        job_id: "skill.fill_empty".to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: "lesson.fill_empty".to_string(),
                                         error,
                                     });
@@ -870,8 +865,9 @@ impl TurnaEditorApp {
                         let tx = self.copilot_state.bg_tx.clone();
                         let wake_ctx = self.last_ctx.clone();
                         self.copilot_state.preview_busy = true;
-                        let _ = self.copilot_state.register_cancellable_job(
-                            "skill.spiral_vocab",
+                        let job_id = self.copilot_state.next_job_id("skill.spiral_vocab");
+                        self.copilot_state.register_non_cancellable_job(
+                            &job_id,
                             "AI 单元词汇螺旋复现",
                             Some(uid.clone()),
                         );
@@ -881,7 +877,7 @@ impl TurnaEditorApp {
                             {
                                 Ok(after) => {
                                     let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
-                                        job_id: "skill.spiral_vocab".to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: "unit.spiral_vocab".to_string(),
                                         title: format!("单元词汇螺旋复现：{uid}"),
                                         summary: "已为单元后续课时织入新授词汇巩固练习".to_string(),
@@ -894,7 +890,7 @@ impl TurnaEditorApp {
                                 }
                                 Err(error) => {
                                     let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                        job_id: "skill.spiral_vocab".to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: "unit.spiral_vocab".to_string(),
                                         error,
                                     });
@@ -931,7 +927,7 @@ impl TurnaEditorApp {
                         let cfg = self.cached_ai_cfg.clone();
                         let tx = self.copilot_state.bg_tx.clone();
                         let wake_ctx = self.last_ctx.clone();
-                        let (job_id, skill_id, title) = if is_transcript_only {
+                        let (base_job_id, skill_id, title) = if is_transcript_only {
                             (
                                 "skill.listening_transcript",
                                 "listening.transcript_gap",
@@ -944,9 +940,10 @@ impl TurnaEditorApp {
                                 format!("补全听力音频与练习：{section_id}"),
                             )
                         };
+                        let job_id = self.copilot_state.next_job_id(base_job_id);
                         self.copilot_state.preview_busy = true;
-                        let _ = self.copilot_state.register_cancellable_job(
-                            job_id,
+                        self.copilot_state.register_non_cancellable_job(
+                            &job_id,
                             &title,
                             Some(section_id.clone()),
                         );
@@ -959,7 +956,7 @@ impl TurnaEditorApp {
                             match res {
                                 Ok(after) => {
                                     let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
-                                        job_id: job_id.to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: skill_id.to_string(),
                                         title,
                                         summary: "已补全听力阶段内容".to_string(),
@@ -972,7 +969,7 @@ impl TurnaEditorApp {
                                 }
                                 Err(error) => {
                                     let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                        job_id: job_id.to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: skill_id.to_string(),
                                         error,
                                     });
@@ -1005,8 +1002,9 @@ impl TurnaEditorApp {
                     let tx = self.copilot_state.bg_tx.clone();
                     let wake_ctx = self.last_ctx.clone();
                     self.copilot_state.preview_busy = true;
-                    let _ = self.copilot_state.register_cancellable_job(
-                        "skill.fill_stubs",
+                    let job_id = self.copilot_state.next_job_id("skill.fill_stubs");
+                    self.copilot_state.register_non_cancellable_job(
+                        &job_id,
                         "AI 批量补全待补资源",
                         None,
                     );
@@ -1014,7 +1012,7 @@ impl TurnaEditorApp {
                         match ai_fill_resource_stubs_batch(&client, &cfg, &bundle, &[]).await {
                             Ok(patches) if patches.is_empty() => {
                                 let _ = tx.send(CopilotBgEvent::SkillTextReport {
-                                    job_id: "skill.fill_stubs".to_string(),
+                                    job_id: job_id.clone(),
                                     skill_id: "resource.fill_stubs_batch".to_string(),
                                     title: "资源补全检查".to_string(),
                                     body: "未发现待补 `[待补]` 或 `needs-review` 资源条目。".to_string(),
@@ -1023,7 +1021,7 @@ impl TurnaEditorApp {
                             Ok(patches) => {
                                 let cnt = patches.len();
                                 let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
-                                    job_id: "skill.fill_stubs".to_string(),
+                                    job_id: job_id.clone(),
                                     skill_id: "resource.fill_stubs_batch".to_string(),
                                     title: format!("批量补全 {cnt} 条待补资源"),
                                     summary: format!("将更新 {cnt} 个字段并清理 needs-review 标签"),
@@ -1035,7 +1033,7 @@ impl TurnaEditorApp {
                             }
                             Err(error) => {
                                 let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                    job_id: "skill.fill_stubs".to_string(),
+                                    job_id: job_id.clone(),
                                     skill_id: "resource.fill_stubs_batch".to_string(),
                                     error,
                                 });
@@ -1062,8 +1060,9 @@ impl TurnaEditorApp {
                     let tx = self.copilot_state.bg_tx.clone();
                     let wake_ctx = self.last_ctx.clone();
                     self.copilot_state.preview_busy = true;
-                    let _ = self.copilot_state.register_cancellable_job(
-                        "skill.polish_resources",
+                    let job_id = self.copilot_state.next_job_id("skill.polish_resources");
+                    self.copilot_state.register_non_cancellable_job(
+                        &job_id,
                         "AI 批量润色资源",
                         None,
                     );
@@ -1071,7 +1070,7 @@ impl TurnaEditorApp {
                         match ai_batch_polish_resources(&client, &cfg, &bundle, table, &ids).await {
                             Ok(patches) if patches.is_empty() => {
                                 let _ = tx.send(CopilotBgEvent::SkillTextReport {
-                                    job_id: "skill.polish_resources".to_string(),
+                                    job_id: job_id.clone(),
                                     skill_id: "resource.batch_polish".to_string(),
                                     title: "资源润色结果".to_string(),
                                     body: "所选资源无需修改或未生成有效字段补丁。".to_string(),
@@ -1080,7 +1079,7 @@ impl TurnaEditorApp {
                             Ok(patches) => {
                                 let cnt = patches.len();
                                 let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
-                                    job_id: "skill.polish_resources".to_string(),
+                                    job_id: job_id.clone(),
                                     skill_id: "resource.batch_polish".to_string(),
                                     title: format!("批量润色资源（{cnt} 处修改）"),
                                     summary: format!("表 `{table}` 润色补丁已就绪"),
@@ -1092,7 +1091,7 @@ impl TurnaEditorApp {
                             }
                             Err(error) => {
                                 let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                    job_id: "skill.polish_resources".to_string(),
+                                    job_id: job_id.clone(),
                                     skill_id: "resource.batch_polish".to_string(),
                                     error,
                                 });
@@ -1125,8 +1124,9 @@ impl TurnaEditorApp {
                             let tx = self.copilot_state.bg_tx.clone();
                             let wake_ctx = self.last_ctx.clone();
                             self.copilot_state.preview_busy = true;
-                            let _ = self.copilot_state.register_cancellable_job(
-                                "skill.regen_node",
+                            let job_id = self.copilot_state.next_job_id("skill.regen_node");
+                            self.copilot_state.register_non_cancellable_job(
+                                &job_id,
                                 "AI 重生成课时",
                                 Some(lesson_id.clone()),
                             );
@@ -1138,7 +1138,7 @@ impl TurnaEditorApp {
                                 {
                                     Ok(patch) => {
                                         let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
-                                            job_id: "skill.regen_node".to_string(),
+                                            job_id: job_id.clone(),
                                             skill_id: "lesson.regenerate".to_string(),
                                             title: format!("重生成课时：{lesson_id}"),
                                             summary: "已完成课时重生成".to_string(),
@@ -1147,7 +1147,7 @@ impl TurnaEditorApp {
                                     }
                                     Err(error) => {
                                         let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                            job_id: "skill.regen_node".to_string(),
+                                            job_id: job_id.clone(),
                                             skill_id: "lesson.regenerate".to_string(),
                                             error,
                                         });
@@ -1177,8 +1177,9 @@ impl TurnaEditorApp {
                             let tx = self.copilot_state.bg_tx.clone();
                             let wake_ctx = self.last_ctx.clone();
                             self.copilot_state.preview_busy = true;
-                            let _ = self.copilot_state.register_cancellable_job(
-                                "skill.regen_unit",
+                            let job_id = self.copilot_state.next_job_id("skill.regen_unit");
+                            self.copilot_state.register_non_cancellable_job(
+                                &job_id,
                                 "AI 重生成单元",
                                 Some(unit_id.clone()),
                             );
@@ -1190,7 +1191,7 @@ impl TurnaEditorApp {
                                 {
                                     Ok(patch) => {
                                         let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
-                                            job_id: "skill.regen_unit".to_string(),
+                                            job_id: job_id.clone(),
                                             skill_id: "unit.regenerate".to_string(),
                                             title: format!("重生成单元：{unit_id}"),
                                             summary: "已完成单元重生成".to_string(),
@@ -1199,7 +1200,7 @@ impl TurnaEditorApp {
                                     }
                                     Err(error) => {
                                         let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                            job_id: "skill.regen_unit".to_string(),
+                                            job_id: job_id.clone(),
                                             skill_id: "unit.regenerate".to_string(),
                                             error,
                                         });
@@ -1237,8 +1238,9 @@ impl TurnaEditorApp {
                         let tx = self.copilot_state.bg_tx.clone();
                         let wake_ctx = self.last_ctx.clone();
                         self.copilot_state.preview_busy = true;
+                        let job_id = self.copilot_state.next_job_id("skill.batch_regen_lessons");
                         let cancel_flag = self.copilot_state.register_cancellable_job(
-                            "skill.batch_regen_lessons",
+                            &job_id,
                             "AI 批量重生成课时",
                             Some(sid),
                         );
@@ -1256,7 +1258,7 @@ impl TurnaEditorApp {
                             {
                                 Ok(patch) => {
                                     let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
-                                        job_id: "skill.batch_regen_lessons".to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: "lesson.batch_regenerate".to_string(),
                                         title: format!("批量重生成 {} 节课时", targets.len()),
                                         summary: "批量课时补丁已就绪".to_string(),
@@ -1265,7 +1267,7 @@ impl TurnaEditorApp {
                                 }
                                 Err(error) => {
                                     let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                        job_id: "skill.batch_regen_lessons".to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: "lesson.batch_regenerate".to_string(),
                                         error,
                                     });
@@ -1304,8 +1306,9 @@ impl TurnaEditorApp {
                         let tx = self.copilot_state.bg_tx.clone();
                         let wake_ctx = self.last_ctx.clone();
                         self.copilot_state.preview_busy = true;
+                        let job_id = self.copilot_state.next_job_id("skill.batch_regen_units");
                         let cancel_flag = self.copilot_state.register_cancellable_job(
-                            "skill.batch_regen_units",
+                            &job_id,
                             "AI 批量重生成单元",
                             Some(section_id),
                         );
@@ -1323,7 +1326,7 @@ impl TurnaEditorApp {
                             {
                                 Ok(patch) => {
                                     let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
-                                        job_id: "skill.batch_regen_units".to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: "unit.batch_regenerate".to_string(),
                                         title: format!("批量重生成 {} 个单元", unit_ids.len()),
                                         summary: "批量单元补丁已就绪".to_string(),
@@ -1332,7 +1335,7 @@ impl TurnaEditorApp {
                                 }
                                 Err(error) => {
                                     let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                        job_id: "skill.batch_regen_units".to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: "unit.batch_regenerate".to_string(),
                                         error,
                                     });
@@ -1372,8 +1375,9 @@ impl TurnaEditorApp {
                         let tx = self.copilot_state.bg_tx.clone();
                         let wake_ctx = self.last_ctx.clone();
                         self.copilot_state.preview_busy = true;
-                        let _ = self.copilot_state.register_cancellable_job(
-                            "skill.balance",
+                        let job_id = self.copilot_state.next_job_id("skill.balance");
+                        self.copilot_state.register_non_cancellable_job(
+                            &job_id,
                             "AI 平衡题型配比",
                             Some(lesson_id.clone()),
                         );
@@ -1381,7 +1385,7 @@ impl TurnaEditorApp {
                             match ai_balance_lesson_skill(&client, &cfg, &lesson, &level).await {
                                 Ok(after) => {
                                     let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
-                                        job_id: "skill.balance".to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: "lesson.balance".to_string(),
                                         title: format!("平衡题型配比：{}", lesson.name),
                                         summary: "已优化本课互动题型梯度".to_string(),
@@ -1396,7 +1400,7 @@ impl TurnaEditorApp {
                                 }
                                 Err(error) => {
                                     let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                        job_id: "skill.balance".to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: "lesson.balance".to_string(),
                                         error,
                                     });
@@ -1498,7 +1502,7 @@ impl TurnaEditorApp {
                         let cfg = self.cached_ai_cfg.clone();
                         let tx = self.copilot_state.bg_tx.clone();
                         let wake_ctx = self.last_ctx.clone();
-                        let (job_id, skill_id, title) = if is_similar {
+                        let (base_job_id, skill_id, title) = if is_similar {
                             ("skill.similar_item", "item.similar", "生成平行巩固题".to_string())
                         } else {
                             (
@@ -1507,9 +1511,10 @@ impl TurnaEditorApp {
                                 "强化选择题干扰项".to_string(),
                             )
                         };
+                        let job_id = self.copilot_state.next_job_id(base_job_id);
                         self.copilot_state.preview_busy = true;
-                        let _ = self.copilot_state.register_cancellable_job(
-                            job_id,
+                        self.copilot_state.register_non_cancellable_job(
+                            &job_id,
                             &title,
                             Some(lesson_id.clone()),
                         );
@@ -1526,7 +1531,7 @@ impl TurnaEditorApp {
                                         .and_then(serde_json::Value::as_str)
                                         .map(ToString::to_string);
                                     let _ = tx.send(CopilotBgEvent::SkillPatchesReady {
-                                        job_id: job_id.to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: skill_id.to_string(),
                                         title,
                                         summary: "单题 AI 补丁已就绪".to_string(),
@@ -1543,7 +1548,7 @@ impl TurnaEditorApp {
                                 }
                                 Err(error) => {
                                     let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                        job_id: job_id.to_string(),
+                                        job_id: job_id.clone(),
                                         skill_id: skill_id.to_string(),
                                         error,
                                     });
@@ -1570,8 +1575,9 @@ impl TurnaEditorApp {
                     let tx = self.copilot_state.bg_tx.clone();
                     let wake_ctx = self.last_ctx.clone();
                     self.copilot_state.preview_busy = true;
-                    let _ = self.copilot_state.register_cancellable_job(
-                        "skill.explain_diff",
+                    let job_id = self.copilot_state.next_job_id("skill.explain_diff");
+                    self.copilot_state.register_non_cancellable_job(
+                        &job_id,
                         "AI 解释 Git 改动",
                         None,
                     );
@@ -1579,7 +1585,7 @@ impl TurnaEditorApp {
                         match ai_explain_git_diff(&client, &cfg, &repo_dir).await {
                             Ok(body) => {
                                 let _ = tx.send(CopilotBgEvent::SkillTextReport {
-                                    job_id: "skill.explain_diff".to_string(),
+                                    job_id: job_id.clone(),
                                     skill_id: "git.explain_diff".to_string(),
                                     title: "🔀 Git Diff 智能解释".to_string(),
                                     body,
@@ -1587,7 +1593,7 @@ impl TurnaEditorApp {
                             }
                             Err(error) => {
                                 let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                    job_id: "skill.explain_diff".to_string(),
+                                    job_id: job_id.clone(),
                                     skill_id: "git.explain_diff".to_string(),
                                     error,
                                 });
@@ -1609,8 +1615,9 @@ impl TurnaEditorApp {
                     let tx = self.copilot_state.bg_tx.clone();
                     let wake_ctx = self.last_ctx.clone();
                     self.copilot_state.preview_busy = true;
-                    let _ = self.copilot_state.register_cancellable_job(
-                        "skill.commit_msg",
+                    let job_id = self.copilot_state.next_job_id("skill.commit_msg");
+                    self.copilot_state.register_non_cancellable_job(
+                        &job_id,
                         "AI 生成提交信息",
                         None,
                     );
@@ -1618,7 +1625,7 @@ impl TurnaEditorApp {
                         match ai_generate_commit_message(&client, &cfg, &repo_dir).await {
                             Ok(body) => {
                                 let _ = tx.send(CopilotBgEvent::SkillTextReport {
-                                    job_id: "skill.commit_msg".to_string(),
+                                    job_id: job_id.clone(),
                                     skill_id: "git.commit_message".to_string(),
                                     title: "📝 建议 Git Commit Message".to_string(),
                                     body,
@@ -1626,7 +1633,7 @@ impl TurnaEditorApp {
                             }
                             Err(error) => {
                                 let _ = tx.send(CopilotBgEvent::SkillFailed {
-                                    job_id: "skill.commit_msg".to_string(),
+                                    job_id: job_id.clone(),
                                     skill_id: "git.commit_message".to_string(),
                                     error,
                                 });

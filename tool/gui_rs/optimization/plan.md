@@ -162,3 +162,33 @@
 - **演示的是什么**：主线程阻塞 → 帧间隔出现一个 528 ms 的洞 → 进度条自己也画不动；换成 Worker 后同一任务在同一时限完成，帧间隔稳定在 16.7 ms 以内，进度条平滑推进。这就是批次 A 要落到 `AppBgEvent` 上的机制。
 - **哪些是假设**：52.8 ms 的绝对数值来自本机实测（Windows、本仓库大课程夹具）；Worker 里的 8 ms 分片是浏览器侧模拟，真实实现是 Tokio 任务 + 通道回传；掉帧统计口径（> 16.7 ms 记为丢 1 帧）是简化模型。
 - **离真实实施还差**：①`CourseStore` 的线程安全改造（当前 `&mut self` 语义）②保存管线要接受进度回调 ③取消语义（写盘中途取消必须保证不留半损文件，需在临时目录 + 原子替换上做）④上面 4 个批次的验收与 209 个测试的回归。
+
+---
+
+## 7. 稳定性与数据安全修复（本轮实施）
+
+以下问题来自后续源码复查，均已落地修改；所有 Rust 改动需由 CI（`make lint-gui-rs` / `make test-gui-rs` / `.github/workflows/gui_rs_ci.yml`）验证，本机未安装 cargo。
+
+### 数据安全
+- **保存失败不再丢失内存编辑（P0-1）**：`turna-course-core::CourseStore::save_with_validator` 与 `apply_bg_save_result` 不再把 `bundle` 回滚到 `saved_snapshot`；校验失败时磁盘保持原样、内存编辑保留且 `is_dirty()` 仍为 true。`turna-experience::run_save_pipeline_with_bus` 在保存失败时仅撤销 SoftAutopilot 自己压入的那一步规范化 Undo，用户保存前的编辑不受影响。
+- **恢复草稿竞态与退出清理（P0-4）**：`RecoveryManager` 引入 generation + slot 互斥锁（`RecoveryGuard`），后台自动保存若在手动保存/切课后才完成会放弃写入；槽位替换改为 `.old-` 交换并在失败时回滚恢复旧槽。自动保存完成事件携带 `open_course_seq` 与 generation，过期事件不会清除新任务的 in-flight 标记。退出时停止本地预览服务与 Git LAN 服务、flush 遥测/操作日志/工作区写入队列，再同步保存布局。
+- **配置与工作区原子写入（P1-7）**：新增 `settings::atomic_write_file`（同目录临时文件 + `sync_all` + rename，Windows 使用 bak 交换回退），`AppSettings::save` 与工作区布局写入统一走原子写；损坏的 `settings.toml` / `workspace_layout.json` 会先重命名为 `*.corrupt-<时间戳>.*` 备份而不是直接覆盖。
+- **Git 凭据脱敏（P1-8）**：`SavedRemote` 读写均调用 `redact_url_secrets`，旧目录中的明文 URL 凭据在加载时被清洗；设置页与 Git 库新增远程时也只保存脱敏 URL。（LAN token 仍存在设置文件中的兼容字段，后续可迁移 keyring。）
+
+### 跨课程隔离与异步任务
+- **课程 epoch 隔离（P0-2）**：Anki 导入结果携带 `open_course_seq`；Copilot 任务引入 `course_epoch` + 唯一 job id（`next_job_id`）与 `job_epochs` 映射，切课时取消旧任务、清理预览/补丁/目标沙箱/语音等状态，迟到的旧课程事件直接丢弃。切课重置覆盖 Overview/Health、AI 工具弹窗、清单弹窗、音频弹窗、预览弹窗（替换通道，旧 worker 事件失效）、Git 库（停 LAN 并清缓存）。
+- **后台 worker panic 防护（P1-5）**：保存、校验、Anki 解析、Git 任务、预览 SSH/静态站/SCP、定稿刷新/交付、工坊教材/附件读取均以 `catch_unwind` 包裹，panic 后回传失败状态并解除 UI 的 busy/运行中标志，不再卡死或杀进程。
+- **取消语义修正**：JobTray 中无法真正协作取消的任务改为 `register_non_cancellable_job`（不显示误导性取消按钮，也不再占用 `job_cancels`），仅批量重生成课时/单元保留真实取消标志。
+- **校验过期保护（P1-6）**：`ValidateDone` 携带 `base_revision`，校验期间课程被修改则丢弃过期结果；后台校验前先 flush 教师视图 pending undo。`TriggerAiFix` / `RequestAiFixNode` 改为异步校验后通过 `PendingAiFix` 自动继续 AI 修复流程，不再阻塞 UI 线程。
+
+### UI 线程阻塞收尾（P2-9）
+- 仓库文件预览双击读取改为后台线程 + 通道回传（`spawn_file_view_load` / `poll_file_viewer`）。
+- AI 工坊的拖放/选择教材与附件读取、base64 编码、章节切分移到后台线程，通过 `TextbookLoaded` / `AttachmentLoaded` 事件回 UI；带 `project_id` 校验，加载期间切换项目不会误覆盖当前项目。
+
+### 新增回归测试
+- `turna-course-core`：保存校验失败与后台保存失败均保留内存编辑且磁盘不变。
+- `turna-gui`：Anki/校验过期事件丢弃、Copilot 切课取消并丢弃旧任务结果、恢复草稿 generation 失效拒绝写入与 revision 记账、配置原子写 + 损坏备份、工作区布局损坏备份。
+
+### 仍需人工/CI 验证
+- 本机无 Rust 工具链，全部改动需通过 CI 的 `cargo clippy --locked --workspace --all-targets -- -D warnings` 与 `cargo test --locked --workspace`。
+- 原计划中 P0-2（无头/真机 perf-hud 证据）、P1-3（extra 字段 round-trip fuzz）、P2-1/2/3（提交/依赖/CI 拆 job）未在本轮改动范围内。

@@ -81,8 +81,14 @@ use crate::views::SelectedNode;
 use crate::workspace::{CachedDockStyles, Pane, WorkspacePreset, WorkspaceState};
 
 enum AppBgEvent {
-    GitStatusDone(String),
-    AnkiImportDone(Result<(Vec<turna_course_core::Section>, usize), String>),
+    GitStatusDone {
+        epoch: u64,
+        summary: String,
+    },
+    AnkiImportDone {
+        epoch: u64,
+        result: Result<(Vec<turna_course_core::Section>, usize), String>,
+    },
     CourseLoaded {
         seq: u64,
         dir: PathBuf,
@@ -100,10 +106,12 @@ enum AppBgEvent {
     ValidateDone {
         seq: u64,
         open_course_seq: u64,
+        base_revision: u64,
         problems: Vec<turna_course_core::Problem>,
     },
     RecoveryAutosaved {
         open_course_seq: u64,
+        generation: u64,
         revision: u64,
         ok: bool,
     },
@@ -150,6 +158,12 @@ pub(super) enum DeferredAppAction {
 }
 
 
+#[derive(Clone)]
+enum PendingAiFix {
+    Section(String),
+    Node(SelectedNode),
+}
+
 pub struct TurnaEditorApp {
     rt: Runtime,
     ai_client: Arc<AiClient>,
@@ -180,6 +194,7 @@ pub struct TurnaEditorApp {
     save_seq: u64,
     validate_in_flight: bool,
     validate_seq: u64,
+    pending_ai_fix: Option<PendingAiFix>,
     course_load_seq: u64,
     open_course_seq: u64,
     last_title_key: Option<(bool, bool, u64, u64, bool, u64)>,
@@ -321,6 +336,7 @@ impl TurnaEditorApp {
             save_seq: 0,
             validate_in_flight: false,
             validate_seq: 0,
+            pending_ai_fix: None,
             course_load_seq: 0,
             open_course_seq: 0,
             last_title_key: None,
@@ -457,9 +473,12 @@ impl TurnaEditorApp {
         self.tree_state.reset_for_course_switch();
         self.resources_state.reset_for_course_switch();
         self.teacher_state.reset_for_course_switch();
+        self.overview_state.reset_for_course_switch();
         self.dialogs.delivery_dialog.reset_for_course_switch();
         self.dialogs.audio_dialog.reset_for_course_switch();
         self.dialogs.preview_dialog.reset_for_course_switch();
+        self.dialogs.ai_tools.reset_for_course_switch();
+        self.dialogs.manifest_dialog.reset_for_course_switch();
         self.validation_selected.clear();
         self.last_saved_hhmm = None;
         self.saved_seq = self.saved_seq.wrapping_add(1);
@@ -467,12 +486,14 @@ impl TurnaEditorApp {
         self.save_seq = self.save_seq.wrapping_add(1);
         self.validate_in_flight = false;
         self.validate_seq = self.validate_seq.wrapping_add(1);
+        self.pending_ai_fix = None;
         self.course_load_seq = self.course_load_seq.wrapping_add(1);
         self.last_title_key = None;
         self.cached_problem_counts = None;
         self.cached_humanized_problems.0 = u64::MAX;
         self.cached_course_lang_upper = self.store.bundle.index.language.to_uppercase();
         self.copilot_state.memory.clear_session();
+        self.copilot_state.set_course_epoch(self.open_course_seq);
 
         self.selected = self
             .store
@@ -481,7 +502,6 @@ impl TurnaEditorApp {
             .first()
             .map(|s| SelectedNode::Section(s.id.clone()))
             .unwrap_or(SelectedNode::None);
-        self.overview_state.health.scanned = false;
 
         let persist_proj = self
             .copilot_state
@@ -502,16 +522,28 @@ impl TurnaEditorApp {
     fn poll_app_bg_events(&mut self) {
         while let Ok(ev) = self.app_bg_rx.try_recv() {
             match ev {
-                AppBgEvent::GitStatusDone(summary) => {
+                AppBgEvent::GitStatusDone { epoch, summary } => {
                     self.copilot_state.job_cancels.remove("skill.git_status");
+                    if epoch != self.open_course_seq {
+                        self.copilot_state
+                            .bus
+                            .finish_job("skill.git_status", "已因切换课程忽略");
+                        continue;
+                    }
                     self.copilot_state
                         .bus
                         .finish_job("skill.git_status", "Git 状态已更新");
                     self.copilot_state.last_feedback = Some(summary);
                 }
-                AppBgEvent::AnkiImportDone(res) => {
+                AppBgEvent::AnkiImportDone { epoch, result } => {
                     self.copilot_state.job_cancels.remove("app.anki_import");
-                    match res {
+                    if epoch != self.open_course_seq {
+                        self.copilot_state
+                            .bus
+                            .finish_job("app.anki_import", "已因切换课程忽略");
+                        continue;
+                    }
+                    match result {
                         Ok((sections, card_count)) => {
                             if sections.is_empty() {
                                 self.copilot_state
@@ -605,6 +637,7 @@ impl TurnaEditorApp {
                 AppBgEvent::ValidateDone {
                     seq,
                     open_course_seq,
+                    base_revision,
                     problems,
                 } => {
                     self.copilot_state.job_cancels.remove("app.validate");
@@ -612,6 +645,18 @@ impl TurnaEditorApp {
                         continue;
                     }
                     self.validate_in_flight = false;
+                    if base_revision != self.store.revision() {
+                        self.copilot_state
+                            .bus
+                            .finish_job("app.validate", "课程已有新修改，过期结果已忽略");
+                        self.status_is_error = false;
+                        self.status_message =
+                            "课程在校验期间已修改，已忽略过期校验结果".to_string();
+                        if self.pending_ai_fix.is_some() {
+                            self.do_validate_async();
+                        }
+                        continue;
+                    }
                     let (err_cnt, warn_cnt) = self.store.apply_bg_validation_problems(problems);
                     self.copilot_state
                         .bus
@@ -624,15 +669,19 @@ impl TurnaEditorApp {
                         "校验",
                         format!("{err_cnt} errors / {warn_cnt} warnings"),
                     );
+                    self.consume_pending_ai_fix();
                 }
                 AppBgEvent::RecoveryAutosaved {
                     open_course_seq,
+                    generation,
                     revision,
                     ok,
                 } => {
-                    if open_course_seq == self.open_course_seq {
-                        self.recovery.mark_autosave_finished(revision, ok);
+                    if open_course_seq != self.open_course_seq {
+                        continue;
                     }
+                    let fresh = generation == self.recovery.current_generation();
+                    self.recovery.mark_autosave_finished(revision, ok && fresh);
                 }
             }
         }
@@ -649,20 +698,24 @@ impl TurnaEditorApp {
         let slot_dir = self.recovery.slot_dir_for(&course_dir);
         let revision = self.store.revision();
         let open_course_seq = self.open_course_seq;
+        let guard = self.recovery.snapshot_guard();
+        let generation = guard.expected_generation();
         let bundle = turna_course_core::clone_bundle_parallel(&self.store.bundle);
         let tx = self.app_bg_tx.clone();
-        self.recovery.mark_autosave_started(now);
+        self.recovery.mark_autosave_started(now, revision);
 
         self.rt.spawn_blocking(move || {
-            let ok = crate::recovery::RecoveryManager::write_recovery_snapshot(
+            let ok = crate::recovery::RecoveryManager::write_recovery_snapshot_guarded(
                 &slot_dir,
                 &course_dir,
                 &bundle,
                 revision,
+                &guard,
             )
             .is_ok();
             let _ = tx.send(AppBgEvent::RecoveryAutosaved {
                 open_course_seq,
+                generation,
                 revision,
                 ok,
             });
@@ -743,7 +796,7 @@ impl TurnaEditorApp {
             }
         }
         let auto_suffix = match &pipe.autopilot_summary {
-            Some(a) if a.total_changes() > 0 => format!("（{}）", a.human_summary()),
+            Some(a) if ok && a.total_changes() > 0 => format!("（{}）", a.human_summary()),
             _ => String::new(),
         };
         let concurrent_suffix = if had_concurrent_edits {
@@ -776,7 +829,7 @@ impl TurnaEditorApp {
         }
         self.copilot_state.refresh(&self.store);
         self.op_log.record_with_telemetry(
-            if ok { "保存成功" } else { "保存回滚" },
+            if ok { "保存成功" } else { "保存失败" },
             self.status_message.clone(),
             self.settings.telemetry_enabled,
         );
@@ -833,25 +886,38 @@ impl TurnaEditorApp {
         let wake_ctx = self.last_ctx.clone();
 
         self.set_status("正在后台保存并校验课程...", false);
-        let _ = self
+        self
             .copilot_state
-            .register_cancellable_job("app.save", "后台保存与校验课程", None);
+            .register_non_cancellable_job("app.save", "后台保存与校验课程", None);
 
         self.rt.spawn_blocking(move || {
-            let pipe = match &cli_validator {
-                Some(v) => turna_experience::run_save_pipeline(
-                    &mut worker_store,
-                    v,
-                    run_auto,
-                    include_brief,
-                ),
-                None => turna_experience::run_save_pipeline(
-                    &mut worker_store,
-                    &NativeCourseValidator,
-                    run_auto,
-                    include_brief,
-                ),
-            };
+            let pipe = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                match &cli_validator {
+                    Some(v) => turna_experience::run_save_pipeline(
+                        &mut worker_store,
+                        v,
+                        run_auto,
+                        include_brief,
+                    ),
+                    None => turna_experience::run_save_pipeline(
+                        &mut worker_store,
+                        &NativeCourseValidator,
+                        run_auto,
+                        include_brief,
+                    ),
+                }
+            }))
+            .unwrap_or_else(|_| turna_experience::SavePipelineResult {
+                ok: false,
+                autopilot_summary: None,
+                save_message: "后台保存任务发生内部错误，已取消保存（当前编辑未受影响）"
+                    .to_string(),
+                warnings_count: 0,
+                errors_count: 0,
+                quality_hint: None,
+                save_brief: None,
+                isolated_notes: Vec::new(),
+            });
             let (worker_bundle, worker_saved_snapshot, last_problems) =
                 worker_store.into_bg_save_parts();
             let _ = tx.send(AppBgEvent::SaveDone {
@@ -882,34 +948,39 @@ impl TurnaEditorApp {
         };
         let tx = self.app_bg_tx.clone();
         let wake_ctx = self.last_ctx.clone();
+        let epoch = self.open_course_seq;
         self.set_status(
             format!("正在后台解析 Anki 牌组：{}...", path.display()),
             false,
         );
-        let _ = self.copilot_state.register_cancellable_job(
+        self.copilot_state.register_non_cancellable_job(
             "app.anki_import",
             "解析并导入 Anki 牌组",
             None,
         );
         self.rt.spawn_blocking(move || {
-            let res = parse_apkg(&path)
-                .map(|col| {
-                    let card_count = col.cards.len();
-                    let stem = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("anki");
-                    let sections = convert_apkg_to_sections(&col, stem, 20);
-                    (sections, card_count)
-                })
-                .map_err(|e| e.to_string());
-            let _ = tx.send(AppBgEvent::AnkiImportDone(res));
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                parse_apkg(&path)
+                    .map(|col| {
+                        let card_count = col.cards.len();
+                        let stem = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("anki");
+                        let sections = convert_apkg_to_sections(&col, stem, 20);
+                        (sections, card_count)
+                    })
+                    .map_err(|e| e.to_string())
+            }))
+            .unwrap_or_else(|_| Err("Anki 导入任务发生内部错误".to_string()));
+            let _ = tx.send(AppBgEvent::AnkiImportDone { epoch, result: res });
             if let Some(c) = wake_ctx {
                 c.request_repaint();
             }
         });
     }
 
+    #[cfg(test)]
     fn do_validate(&mut self) {
         let (errs, warns) = match (&self.cli_validator, self.use_cli_validator) {
             (Some(v), true) => self.store.run_validation(v),
@@ -926,10 +997,12 @@ impl TurnaEditorApp {
         if !self.store.is_loaded() || self.validate_in_flight {
             return;
         }
+        self.teacher_state.flush_pending_undo(&mut self.store);
         self.validate_in_flight = true;
         self.validate_seq = self.validate_seq.wrapping_add(1);
         let seq = self.validate_seq;
         let open_course_seq = self.open_course_seq;
+        let base_revision = self.store.revision();
         let mut worker_store = self.store.snapshot_without_history();
         let cli_validator = if self.use_cli_validator {
             self.cli_validator.clone()
@@ -940,28 +1013,86 @@ impl TurnaEditorApp {
         let wake_ctx = self.last_ctx.clone();
 
         self.set_status("正在后台校验课程...", false);
-        let _ = self
+        self
             .copilot_state
-            .register_cancellable_job("app.validate", "后台校验课程", None);
+            .register_non_cancellable_job("app.validate", "后台校验课程", None);
 
         self.rt.spawn_blocking(move || {
-            match &cli_validator {
-                Some(v) => {
-                    let _ = worker_store.run_validation(v);
-                }
-                None => {
-                    let _ = worker_store.run_validation(&NativeCourseValidator);
-                }
-            };
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                match &cli_validator {
+                    Some(v) => {
+                        let _ = worker_store.run_validation(v);
+                    }
+                    None => {
+                        let _ = worker_store.run_validation(&NativeCourseValidator);
+                    }
+                };
+            }));
             let _ = tx.send(AppBgEvent::ValidateDone {
                 seq,
                 open_course_seq,
+                base_revision,
                 problems: worker_store.last_problems,
             });
             if let Some(c) = wake_ctx {
                 c.request_repaint();
             }
         });
+    }
+
+    fn start_ai_fix_for_section(&mut self, sec_id: String) {
+        let probs = self.store.last_problems.clone();
+        self.dialogs.ai_tools.start_fix_problems(
+            &self.store,
+            sec_id,
+            probs,
+            &self.ai_client,
+            &self.cached_ai_cfg,
+            &self.rt,
+        );
+    }
+
+    fn start_ai_fix_for_node(&mut self, node: SelectedNode) {
+        let sid = match &node {
+            SelectedNode::Section(s)
+            | SelectedNode::Unit { section_id: s, .. }
+            | SelectedNode::Lesson { section_id: s, .. } => Some(s.clone()),
+            SelectedNode::None => None,
+        };
+        if let Some(sec_id) = sid {
+            let probs: Vec<_> = self
+                .store
+                .last_problems
+                .iter()
+                .filter(|p| p.path.contains(&sec_id))
+                .cloned()
+                .collect();
+            if probs.is_empty() {
+                self.dialogs.ai_tools.open_node_edit(
+                    node,
+                    "检查并修复当前节点潜在的校验或内容规范问题",
+                );
+            } else {
+                self.dialogs.ai_tools.start_fix_problems(
+                    &self.store,
+                    sec_id,
+                    probs,
+                    &self.ai_client,
+                    &self.cached_ai_cfg,
+                    &self.rt,
+                );
+            }
+        }
+    }
+
+    fn consume_pending_ai_fix(&mut self) {
+        let Some(pending) = self.pending_ai_fix.take() else {
+            return;
+        };
+        match pending {
+            PendingAiFix::Section(sec_id) => self.start_ai_fix_for_section(sec_id),
+            PendingAiFix::Node(node) => self.start_ai_fix_for_node(node),
+        }
     }
 
 }
@@ -995,9 +1126,12 @@ impl eframe::App for TurnaEditorApp {
             }
         }
         crate::media_player::stop_audio();
+        self.dialogs.preview_dialog.stop_server();
+        self.resources_state.git_state.stop_lan();
         self.flush_experience_telemetry();
         self.op_log.flush();
         self.settings.save();
+        self.workspace.flush_writes();
         self.workspace.save_sync();
     }
 }
@@ -1616,6 +1750,45 @@ mod headless_ui_tests {
         }
         assert!(!app.validate_in_flight);
         assert!(app.workspace.is_open(Pane::Validation));
+    }
+
+    #[test]
+    fn headless_stale_background_events_are_dropped() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let course_dir = scaffold_temp_course(tmp.path());
+        let mut app = TurnaEditorApp::new_for_test(
+            Some(course_dir),
+            tmp.path().join("appdata"),
+            AppSettings::default(),
+        );
+        let before_len = app.store.bundle.sections.len();
+
+        // Anki result tagged with another course epoch must not append into the open course.
+        let extra_section = app.store.bundle.sections[0].clone();
+        app.app_bg_tx
+            .send(AppBgEvent::AnkiImportDone {
+                epoch: app.open_course_seq.wrapping_add(1),
+                result: Ok((vec![extra_section], 1)),
+            })
+            .expect("send stale anki event");
+        app.poll_app_bg_events();
+        assert_eq!(app.store.bundle.sections.len(), before_len);
+
+        // Validation result computed against an older store revision must be ignored.
+        app.app_bg_tx
+            .send(AppBgEvent::ValidateDone {
+                seq: app.validate_seq,
+                open_course_seq: app.open_course_seq,
+                base_revision: app.store.revision().wrapping_add(1),
+                problems: Vec::new(),
+            })
+            .expect("send stale validate event");
+        app.poll_app_bg_events();
+        assert!(
+            app.status_message.contains("过期校验结果"),
+            "stale validate should report ignored result, got: {}",
+            app.status_message
+        );
     }
 }
 

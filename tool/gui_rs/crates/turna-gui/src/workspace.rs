@@ -343,24 +343,34 @@ struct WorkspaceSaveJob {
     payload: PersistedWorkspace,
 }
 
-static WORKSPACE_WRITER: OnceLock<mpsc::Sender<WorkspaceSaveJob>> = OnceLock::new();
+enum WorkspaceWriteCmd {
+    Save(WorkspaceSaveJob),
+    Flush(mpsc::Sender<()>),
+}
+
+static WORKSPACE_WRITER: OnceLock<mpsc::Sender<WorkspaceWriteCmd>> = OnceLock::new();
 
 fn write_persisted_workspace(path: &Path, payload: &PersistedWorkspace) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(json) = serialize_workspace(payload) {
-        let _ = fs::write(path, json);
+        let _ = crate::settings::atomic_write_file(path, json.as_bytes());
     }
 }
 
-fn workspace_writer() -> &'static mpsc::Sender<WorkspaceSaveJob> {
+fn workspace_writer() -> &'static mpsc::Sender<WorkspaceWriteCmd> {
     WORKSPACE_WRITER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<WorkspaceSaveJob>();
+        let (tx, rx) = mpsc::channel::<WorkspaceWriteCmd>();
         let _ = std::thread::Builder::new()
             .name("turna-workspace-writer".to_string())
             .spawn(move || {
-                while let Ok(mut latest) = rx.recv() {
+                while let Ok(first) = rx.recv() {
+                    let mut latest = match first {
+                        WorkspaceWriteCmd::Save(job) => job,
+                        WorkspaceWriteCmd::Flush(ack) => {
+                            let _ = ack.send(());
+                            continue;
+                        }
+                    };
+                    let mut flush_ack: Option<mpsc::Sender<()>> = None;
                     // Coalesce bursts of pane toggles / drags within 150ms into a single disk write
                     let deadline = Instant::now() + Duration::from_millis(150);
                     loop {
@@ -369,17 +379,24 @@ fn workspace_writer() -> &'static mpsc::Sender<WorkspaceSaveJob> {
                             break;
                         }
                         match rx.recv_timeout(rem) {
-                            Ok(newer) => {
+                            Ok(WorkspaceWriteCmd::Save(newer)) => {
                                 if newer.path != latest.path {
                                     write_persisted_workspace(&latest.path, &latest.payload);
                                 }
                                 latest = newer;
+                            }
+                            Ok(WorkspaceWriteCmd::Flush(ack)) => {
+                                flush_ack = Some(ack);
+                                break;
                             }
                             Err(mpsc::RecvTimeoutError::Timeout)
                             | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         }
                     }
                     write_persisted_workspace(&latest.path, &latest.payload);
+                    if let Some(ack) = flush_ack {
+                        let _ = ack.send(());
+                    }
                 }
             });
         tx
@@ -404,7 +421,11 @@ impl WorkspaceState {
         let Some(path) = Self::layout_path() else {
             return Self::default();
         };
-        let Ok(raw) = fs::read_to_string(&path) else {
+        Self::load_from_path(&path)
+    }
+
+    fn load_from_path(path: &Path) -> Self {
+        let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
         };
         match serde_json::from_str::<PersistedWorkspace>(&raw) {
@@ -414,7 +435,14 @@ impl WorkspaceState {
                 float_cascade: 0,
                 layout_path_override: None,
             },
-            _ => Self::default(),
+            _ => {
+                let backup = path.with_file_name(format!(
+                    "workspace_layout.corrupt-{}.json",
+                    chrono::Local::now().format("%Y%m%d-%H%M%S")
+                ));
+                let _ = fs::rename(path, backup);
+                Self::default()
+            }
         }
     }
 
@@ -450,7 +478,23 @@ impl WorkspaceState {
             active_preset: self.active_preset,
             dock_state: self.dock_state.clone(),
         };
-        let _ = workspace_writer().send(WorkspaceSaveJob { path, payload });
+        let _ = workspace_writer().send(WorkspaceWriteCmd::Save(WorkspaceSaveJob {
+            path,
+            payload,
+        }));
+    }
+
+    /// Wait briefly for queued background layout writes to finish before a synchronous final save.
+    pub fn flush_writes(&self) {
+        if self.layout_path_override.is_some() {
+            return;
+        }
+        if let Some(tx) = WORKSPACE_WRITER.get() {
+            let (ack_tx, ack_rx) = mpsc::channel();
+            if tx.send(WorkspaceWriteCmd::Flush(ack_tx)).is_ok() {
+                let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+            }
+        }
     }
 
     pub fn is_open(&self, pane: Pane) -> bool {
@@ -783,6 +827,23 @@ pub fn build_dock_style(ctx: &Context) -> Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_workspace_layout_is_backed_up_and_reset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("workspace_layout.json");
+        fs::write(&path, "{ definitely not valid json").unwrap();
+        let ws = WorkspaceState::load_from_path(&path);
+        assert_eq!(ws.active_preset, WorkspacePreset::Authoring);
+        assert!(!path.exists(), "corrupt layout should be moved aside");
+        let backups: Vec<String> = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("workspace_layout.corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "expected corrupt backup, got {backups:?}");
+    }
 
     #[test]
     fn presets_contain_expected_panes() {

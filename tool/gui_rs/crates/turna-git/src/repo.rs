@@ -62,11 +62,24 @@ pub fn load_saved_remotes(catalog_path: &Path) -> Vec<SavedRemote> {
     let Ok(raw) = fs::read_to_string(catalog_path) else {
         return Vec::new();
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    let mut remotes = serde_json::from_str::<Vec<SavedRemote>>(&raw).unwrap_or_default();
+    // Scrub any legacy plaintext URL credentials from older catalogs.
+    for r in &mut remotes {
+        r.url = redact_url_secrets(&r.url);
+    }
+    remotes
 }
 
 pub fn save_saved_remotes(catalog_path: &Path, remotes: &[SavedRemote]) -> Result<(), GitError> {
-    write_json_atomic(catalog_path, &remotes)
+    let sanitized: Vec<SavedRemote> = remotes
+        .iter()
+        .map(|r| {
+            let mut clean = r.clone();
+            clean.url = redact_url_secrets(&clean.url);
+            clean
+        })
+        .collect();
+    write_json_atomic(catalog_path, &sanitized)
         .map_err(|e| GitError::InvalidInput(format!("保存远程目录失败: {e}")))
 }
 
