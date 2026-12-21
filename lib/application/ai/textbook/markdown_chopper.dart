@@ -3,7 +3,7 @@ import 'package:turna/application/ai/textbook/knowledge_schema.dart';
 
 /// Splits a markdown document into chapters by headings.
 ///
-/// Mirrors `retired-python-gui/src/backend/markdown_chopper.py`.
+/// Mirrors `the retired Python editor`.
 class MarkdownChopper {
   const MarkdownChopper();
 

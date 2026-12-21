@@ -36,7 +36,7 @@ class AiCacheStats {
 
 /// In-memory LRU cache of AI chat-completion response bodies.
 ///
-/// Ported from `retired-python-gui/src/backend/ai_cache.py:AiCache`.
+/// Ported from `the retired Python editor`.
 ///
 /// Cache key = `sha256(model | sampling | serialised messages |
 /// response_format)`. The API key is deliberately NOT part of the key material

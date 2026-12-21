@@ -1,7 +1,7 @@
 /// Pedagogy, CEFR, distractor, and language-specific guidance blocks for
 /// in-app AI course generation.
 ///
-/// Ported from `retired-python-gui/src/backend/ai_pedagogy.py` so the in-app generator
+/// Ported from `the retired Python editor` so the in-app generator
 /// produces natural, sentence-driven drills instead of isolated word-gloss
 /// quizzes or malformed distractors.
 abstract final class AiPracticePedagogy {

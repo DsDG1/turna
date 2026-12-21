@@ -5,7 +5,7 @@
 /lib/ @DsDG1
 /test/ @DsDG1
 
-# Python authoring tools and GUI editor
+# Python authoring tools and standalone preview service
 /tool/ @DsDG1
 
 # Rust GUI editor

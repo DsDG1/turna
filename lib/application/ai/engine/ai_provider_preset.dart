@@ -1,5 +1,5 @@
 // Built-in AI provider presets, ported from
-// `retired-python-gui/src/backend/ai_presets.py:BUILTIN_PRESETS`.
+// `the retired Python editor`.
 //
 // Each preset carries enough information to fill the Settings UI (Base URL,
 // default + supported models, reasoning capability, docs link) so users can

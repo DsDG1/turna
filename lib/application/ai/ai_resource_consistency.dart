@@ -2,7 +2,7 @@
 import 'dart:convert';
 
 /// Resource self-consistency helpers mirroring
-/// `retired-python-gui/src/backend/ai_generator.py` resource functions.
+/// `the retired Python editor` resource functions.
 
 /// Ensure words/expressions/grammarPoints are lists (default empty).
 void normalizeResources(Map<String, dynamic> parsed) {

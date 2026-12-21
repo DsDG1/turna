@@ -1,7 +1,7 @@
 /// A single fragment emitted while streaming an OpenAI-compatible
 /// `/chat/completions` response.
 ///
-/// Mirrors the per-line parse output of `retired-python-gui/src/backend/ai_stream.py`
+/// Mirrors the per-line parse output of `the retired Python editor`
 /// (`parse_sse_line` / `parse_sse_usage`). The Dart HTTP client assembles a
 /// stream of these from the raw SSE lines so consumers (chat pages, the depth
 /// tutor sheet) can render tokens as they arrive.

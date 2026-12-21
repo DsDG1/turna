@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'package:turna/l10n/app_strings.dart';
 
 /// Genre tag → lesson template metadata. Mirrors
-/// `retired-python-gui/src/backend/ai_genre.py:GENRE_TEMPLATES`.
+/// `the retired Python editor`.
 class GenreMeta {
   const GenreMeta({
     required this.tag,

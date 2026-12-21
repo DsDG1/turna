@@ -1,6 +1,6 @@
 /// Ready-to-use scenario presets for the in-app custom course designer.
 ///
-/// Mirrors `retired-python-gui/src/backend/lesson_presets.py` in spirit: one tap fills
+/// Mirrors `the retired Python editor` in spirit: one tap fills
 /// recommended template, unit/lesson counts, item density, preferred
 /// interaction types, and a concise pedagogical design brief, while leaving
 /// every field editable by the learner.

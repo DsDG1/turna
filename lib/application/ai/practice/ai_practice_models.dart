@@ -138,7 +138,7 @@ class AiPracticeGenerationResult {
     this.qualityJson,
   });
 
-  /// Canonical section JSON (same contract as retired-python-gui and the asset loader).
+  /// Canonical section JSON (same contract as the retired Python editor and the asset loader).
   final Map<String, dynamic> section;
 
   /// Optional plain-language explanation from the chat model.

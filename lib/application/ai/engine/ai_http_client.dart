@@ -62,7 +62,7 @@ class AiHttpError implements Exception {
 /// OpenAI-compatible HTTP client with streaming, cooperative cancel,
 /// `json_schema` -> `json_object` auto-fallback, and bounded retries.
 ///
-/// Ported from `retired-python-gui/src/backend/ai/client.py` (`request_chat`,
+/// Ported from `the retired Python editor` (`request_chat`,
 /// `read_streaming`, `verify_connection`, `looks_like_json_schema_rejection`).
 ///
 /// Single network entry for the engine. Non-streaming callers use [postJson];

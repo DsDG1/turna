@@ -46,7 +46,7 @@ ignore = [
   "E501",   # long CJK strings / f-strings are deliberate
   "E402",   # sys.path bootstrap seams in scripts/tests are intentional
   "I001",   # import sorting interacts with script sys.path shims
-  "B008",   # function-call defaults are idiomatic for argparse/Qt helpers
+  "B008",   # function-call defaults are idiomatic for argparse helpers
   "B905",   # zip(strict=) is a behaviour change; not a mechanical fix
   "RUF001", "RUF002", "RUF003", # CJK fullwidth punctuation is intentional
 ]

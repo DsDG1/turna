@@ -1,6 +1,6 @@
 /// Parameters describing the course the user wants the AI to author.
 ///
-/// Mirrors `retired-python-gui/src/backend/ai_generator.py:AiCourseSpec`.
+/// Mirrors `the retired Python editor`.
 class AiCourseSpec {
   const AiCourseSpec({
     required this.language,
