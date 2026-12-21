@@ -1,0 +1,204 @@
+name: Quality Gates
+
+on:
+  push:
+    branches:
+      - master
+      - Notwish
+    paths:
+      - "tool/**"
+      - "test/**"
+      - "lib/**"
+      - "openwiki/**"
+      - "schema/**"
+      - "spec/**"
+      - "mkdocs.yml"
+      - "pyproject.toml"
+      - "requirements-*.txt"
+      - "tool/gui/pyproject.toml"
+      - "tool/gui/requirements.lock"
+      - "Makefile"
+      - "AGENTS.md"
+      - "README.md"
+      - "CONTRIBUTING.md"
+      - "OPERATIONS.md"
+      - ".bundle-budgets.json"
+      - ".jscpd.json"
+      - ".markdownlint-cli2.jsonc"
+      - ".pre-commit-config.yaml"
+      - ".github/workflows/quality.yml"
+      - ".github/labels.json"
+  pull_request:
+    branches:
+      - master
+      - Notwish
+    paths:
+      - "tool/**"
+      - "test/**"
+      - "lib/**"
+      - "openwiki/**"
+      - "schema/**"
+      - "spec/**"
+      - "mkdocs.yml"
+      - "pyproject.toml"
+      - "requirements-*.txt"
+      - "tool/gui/pyproject.toml"
+      - "tool/gui/requirements.lock"
+      - "Makefile"
+      - "AGENTS.md"
+      - "README.md"
+      - "CONTRIBUTING.md"
+      - "OPERATIONS.md"
+      - ".bundle-budgets.json"
+      - ".jscpd.json"
+      - ".markdownlint-cli2.jsonc"
+      - ".pre-commit-config.yaml"
+      - ".github/workflows/quality.yml"
+      - ".github/labels.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-quality:
+    name: Python quality gates & coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-tools.txt
+            requirements-dev.txt
+            tool/gui/requirements.lock
+
+      - name: Install pinned Python tooling
+        run: python3 -m pip install -r requirements-tools.txt -r requirements-dev.txt
+
+      - name: Validate AGENTS.md
+        run: python3 tool/check_agents_md.py
+
+      - name: Ruff lint (root tools)
+        run: python3 -m ruff check tool/*.py
+
+      - name: Ruff format check (root tools)
+        run: python3 -m ruff format --check tool/*.py
+
+      - name: Ruff lint (Python GUI editor)
+        run: python3 -m ruff check --config tool/gui/pyproject.toml tool/gui
+
+      - name: Strict type check (automation scripts)
+        run: python3 -m mypy tool/check_*.py
+
+      - name: Dead code detection (vulture)
+        run: python3 -m vulture tool --exclude tool/gui,tool/var,tool/workbuddy --min-confidence 80
+
+      - name: Unused dependency detection (deptry, root)
+        run: python3 -m deptry .
+
+      - name: Unused dependency detection (deptry, GUI)
+        working-directory: tool/gui
+        run: python3 -m deptry .
+
+      - name: Dependency/toolchain version drift
+        run: python3 tool/check_version_drift.py
+
+      - name: N+1 query guard
+        run: python3 tool/check_n_plus_one.py
+
+      - name: Bundle size budgets
+        run: python3 tool/check_bundle_sizes.py
+
+      - name: Root Python tests with coverage and timing
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          python3 -m coverage run --source=tool --omit="tool/gui/*" -m unittest discover -s test -p "*_test.py"
+          python3 -m coverage report --fail-under=55
+          python3 -m coverage xml -o coverage-python.xml
+          end=$(date +%s)
+          printf '{"suite":"root-python","seconds":%s}\n' "$((end-start))" > test-timing-python.json
+          echo "### Root Python tests: $((end-start))s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Python coverage and timing artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-quality-artifacts
+          path: |
+            coverage-python.xml
+            test-timing-python.json
+          retention-days: 14
+
+  docs-quality:
+    name: OpenWiki tests, build & Markdown lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-docs.txt
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Install documentation dependencies
+        run: python3 -m pip install -r requirements-docs.txt
+
+      - name: Run OpenWiki docs tests with timing
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          python3 -m unittest discover -s openwiki/tests -p "test_*.py"
+          end=$(date +%s)
+          printf '{"suite":"openwiki","seconds":%d}\n' "$((end-start))" > test-timing-openwiki.json
+          echo "### OpenWiki tests: $((end-start))s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload OpenWiki test timing
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-timing-openwiki
+          path: test-timing-openwiki.json
+          retention-days: 14
+
+      - name: Build OpenWiki site (strict)
+        run: python3 -m zensical build --strict
+
+      - name: Lint Markdown documentation
+        run: npx --yes markdownlint-cli2@0.25.0 --config .markdownlint-cli2.jsonc
+
+  duplicate-code:
+    name: Duplicate code detection
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Run jscpd
+        run: >
+          npx --yes jscpd@5.4.4 --config .jscpd.json
+          lib tool/gui/src tool/gui_rs/crates tool/*.py openwiki

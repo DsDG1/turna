@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run Python unit tests under test/ with a strict per-module timeout."""
+
 from __future__ import annotations
 
 import argparse
@@ -45,7 +46,16 @@ def main(argv: list[str] | None = None) -> int:
         rel = path.relative_to(REPO_ROOT).as_posix()
         try:
             proc = subprocess.run(
-                [sys.executable, "-m", "unittest", "discover", "-s", str(path.parent), "-p", path.name],
+                [
+                    sys.executable,
+                    "-m",
+                    "unittest",
+                    "discover",
+                    "-s",
+                    str(path.parent),
+                    "-p",
+                    path.name,
+                ],
                 cwd=str(REPO_ROOT),
                 timeout=args.timeout,
                 capture_output=True,

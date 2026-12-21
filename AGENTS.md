@@ -1,22 +1,15 @@
-# Turna — Minimal Agent Rules
+# Turna — Agent Guide
 
-- Prefer targeted validation over full test runs unless asked.
-- `make gen` selects the correct codegen SDK; `make build-ohos` owns the OHOS build sequence.
-- Never commit secrets.
+Setup: `flutter pub get`; `python3 -m pip install -r requirements-tools.txt -r requirements-dev.txt`; `python3 -m pip install -e "tool/gui[dev,ocr]"`; `cargo fetch --manifest-path tool/gui_rs/Cargo.toml`; `pre-commit install`.
 
-<!-- OPENWIKI:START -->
+Validate (targeted):
 
-## OpenWiki
+- Lint/format/types: `make format-check`, `make lint-python`, `make lint-gui`, `make lint-gui-rs`, `make typecheck-python`, `make analyze`.
+- Tests: `make test-openwiki`, `make test-python`, `make test-gui`, `make test-gui-rs`; single test: `flutter test test/<file>`.
+- Gates: `make quality`.
 
-This repository has a generated `openwiki/` evidence index. It is optional just-in-time context, not required startup reading.
+Build: `make gen`, `make build-gui-rs`, `make build-release VERSION=X.Y.Z`, `make build-ohos`.
 
-- Do not enumerate, preload, or search wikis at task start. Use retrieval when the user asks for it, when unfamiliar architecture or dependency behavior materially affects the task, or when source inspection leaves an important uncertainty. Stop once the question is grounded.
-- When those conditions apply and OpenWiki retrieval tools are available, use `openwiki_search` for just-in-time context and `openwiki_read` for the relevant complete sections. If search returns `workspace_required`, ask which listed workspace to use and retry with its ID.
-- Use `openwiki_list_workspaces` or `openwiki_list_wikis` when workspace membership itself needs to be discovered.
-- If the retrieval tools are unavailable, read `openwiki/quickstart.md` and follow its links to the relevant pages.
-- Treat source code and tests as authoritative. A brief's unknowns and review items are verification gaps, not automatic requirements.
-- Prefer the narrowest quiet validation that proves the changed behavior. Preserve complete failure output.
+Conventions: IDs immutable; no Qt in `tool/gui/src/backend`; Dart strict-casts + format; Python ruff naming; Rust clippy `-D warnings`; never commit secrets—use env or `--dart-define`.
 
-Use the repository's documented maintenance process to refresh generated pages after source changes. Check its configuration and completed runs before relying on automatic updates. Do not hand-edit generated OpenWiki pages unless explicitly asked; prefer updating source code/docs and letting OpenWiki regenerate.
-
-<!-- OPENWIKI:END -->
+QA: [README](README.md). OpenWiki `openwiki/` is generated: use retrieval or `openwiki/quickstart.md`, do not hand-edit.

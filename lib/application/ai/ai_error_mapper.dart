@@ -5,6 +5,7 @@ import 'dart:io';
 // Project imports:
 import 'package:turna/application/ai/engine/ai_cancel_token.dart';
 import 'package:turna/application/ai/engine/ai_http_client.dart';
+import 'package:turna/application/ai/engine/circuit_breaker.dart';
 import 'package:turna/l10n/app_strings.dart';
 
 /// Kind of AI failure exposed to UI (no raw exception strings).
@@ -89,6 +90,13 @@ class AiErrorMapper {
         message: AppStrings.aiErrorEndpointRedirect,
         canRetry: false,
         canConfigure: true,
+      );
+    }
+    if (error is CircuitBreakerOpenException) {
+      return AiErrorMapping(
+        kind: AiErrorKind.network,
+        message: AppStrings.aiErrorNetwork,
+        canRetry: true,
       );
     }
     if (error is TimeoutException) {

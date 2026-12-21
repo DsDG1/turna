@@ -2353,6 +2353,35 @@ async fn read_full_http_request(stream: &mut tokio::net::TcpStream) -> Option<(S
     }
 }
 
+/// Resolve a trace id from an incoming HTTP request, or generate one.
+///
+/// Untrusted header content is reduced to a short safe token so it can be
+/// echoed in responses and logs without header-injection risk.
+fn request_id_from_headers(headers: &str) -> String {
+    let incoming = headers
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if !name.trim().eq_ignore_ascii_case("x-request-id") {
+                return None;
+            }
+            let cleaned: String = value
+                .trim()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .take(64)
+                .collect();
+            (!cleaned.is_empty()).then_some(cleaned)
+        })
+        .unwrap_or_default();
+    if incoming.is_empty() {
+        uuid::Uuid::new_v4().simple().to_string()
+    } else {
+        incoming
+    }
+}
+
 /// Start a local interactive HTTP preview server with chunk-safe `POST /api/feedback`
 /// and live `CourseBundle` updates (`handle.update_bundle(...)`).
 pub async fn start_local_preview_server(
@@ -2400,8 +2429,15 @@ pub async fn start_local_preview_server(
                         let method = parts.next().unwrap_or("GET");
                         let raw_path = parts.next().unwrap_or("/");
                         let path = raw_path.split('?').next().unwrap_or("/");
+                        let request_id = request_id_from_headers(&headers);
 
-                        let (status, ctype, body) = if method == "POST" && path == "/api/feedback" {
+                        let (status, ctype, body) = if method == "GET" && path == "/healthz" {
+                            (
+                                "200 OK",
+                                "application/json; charset=utf-8",
+                                "{\"ok\":true}".to_string(),
+                            )
+                        } else if method == "POST" && path == "/api/feedback" {
                             let body_str = String::from_utf8_lossy(&body_bytes);
                             match serde_json::from_str::<Value>(body_str.trim()) {
                                 Ok(v) => {
@@ -2544,9 +2580,13 @@ pub async fn start_local_preview_server(
                              Content-Length: {}\r\n\
                              X-Content-Type-Options: nosniff\r\n\
                              Referrer-Policy: no-referrer\r\n\
+                             X-Request-ID: {request_id}\r\n\
                              Connection: close\r\n\r\n\
                              {body}",
                             body.len()
+                        );
+                        eprintln!(
+                            "course_preview request_id={request_id} {method} {path} -> {status}"
                         );
                         let _ = stream.write_all(resp.as_bytes()).await;
                     });
@@ -2561,4 +2601,24 @@ pub async fn start_local_preview_server(
         html_cache: cache_for_handle,
         shutdown_tx: Some(tx),
     })
+}
+
+#[cfg(test)]
+mod request_id_tests {
+    use super::request_id_from_headers;
+
+    #[test]
+    fn echoes_valid_request_id_header() {
+        let headers = "GET /healthz HTTP/1.1\r\nX-Request-Id: trace-123\r\n\r\n";
+        assert_eq!(request_id_from_headers(headers), "trace-123");
+    }
+
+    #[test]
+    fn sanitizes_and_falls_back_when_header_missing_or_unsafe() {
+        let headers = "GET / HTTP/1.1\r\nX-Request-ID: bad value;injected\r\n\r\n";
+        assert_eq!(request_id_from_headers(headers), "badvalueinjected");
+        let generated = request_id_from_headers("GET / HTTP/1.1\r\n\r\n");
+        assert_eq!(generated.len(), 32);
+        assert!(generated.chars().all(|c| c.is_ascii_hexdigit()));
+    }
 }

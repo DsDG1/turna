@@ -1,0 +1,104 @@
+# Repository-level Python tooling configuration.
+#
+# Covers the standalone automation scripts under `tool/` and the root test
+# suite. The Qt editor lives in `tool/gui/` and keeps its own pyproject.toml
+# (ruff/pytest) because it has a separate dependency set and stricter layout
+# rules.
+
+[project]
+name = "turna-tools"
+version = "0.0.0"
+description = "Turna repository Python tooling (not published)"
+requires-python = ">=3.11"
+dependencies = [
+  "Pillow==13.0.0",
+  "pydub==0.25.1",
+  "PyYAML==6.0.3",
+]
+
+[project.optional-dependencies]
+# Required only when decrypting encrypted Anki .apkg collections.
+anki = [
+  "cryptography==49.0.0",
+  "pycryptodome==3.20.0",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["tool"]
+extend-exclude = ["tool/gui", "native", "third_party", "dist", "test/fixtures"]
+
+[tool.ruff.lint]
+select = [
+  "E", "W",   # pycodestyle
+  "F",        # pyflakes
+  "I",        # isort
+  "UP",       # pyupgrade
+  "B",        # bugbear
+  "C4",       # comprehensions
+  "SIM",      # simplification
+  "N",        # pep8-naming
+  "C90",      # mccabe cyclomatic complexity
+  "RUF",      # ruff-specific
+]
+ignore = [
+  "E501",   # long CJK strings / f-strings are deliberate
+  "E402",   # sys.path bootstrap seams in scripts/tests are intentional
+  "I001",   # import sorting interacts with script sys.path shims
+  "B008",   # function-call defaults are idiomatic for argparse/Qt helpers
+  "B905",   # zip(strict=) is a behaviour change; not a mechanical fix
+  "RUF001", "RUF002", "RUF003", # CJK fullwidth punctuation is intentional
+]
+
+[tool.ruff.lint.mccabe]
+# Initial repository ceiling: the course validator's largest function is ~48.
+# Treat this as a ratchet -- lower it when touching these functions.
+max-complexity = 50
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+exclude = ["^tool/gui/", "^native/", "^third_party/", "^dist/", "^test/"]
+
+[[tool.mypy.overrides]]
+module = ["PIL.*", "pydub.*", "yaml.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["test", "openwiki/tests"]
+python_files = ["*_test.py", "test_*.py"]
+# gui_round_trip_test.py drives the Qt editor and is skipped by the unittest
+# discovery used in CI; ignore it so plain `pytest` stays headless-safe.
+addopts = "-q --durations=15 --ignore=test/tool/gui_round_trip_test.py"
+
+[tool.coverage.run]
+source = ["tool"]
+omit = ["tool/gui/*"]
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.deptry]
+extend_exclude = ["tool/gui", "native", "third_party", "dist", "test", "openwiki"]
+known_first_party = [
+  "course_cli",
+  "course_pedagogy",
+  "course_quality_report",
+  "generate_audio",
+  "run_codegen",
+  "src",
+]
+
+[tool.deptry.package_module_name_map]
+Pillow = "PIL"
+PyYAML = "yaml"
+pydub = "pydub"
+pycryptodome = "Crypto"
+
+[tool.vulture]
+paths = ["tool"]
+exclude = ["tool/gui", "tool/var", "tool/workbuddy"]
+min_confidence = 80

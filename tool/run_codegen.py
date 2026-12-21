@@ -6,6 +6,7 @@ pubspec dependency_overrides are global, so official-SDK codegen leaves a
 package_config that cannot run on HarmonyOS. This script makes the choice
 mechanical instead of relying on instructions.
 """
+
 from __future__ import annotations
 
 import os
@@ -46,12 +47,22 @@ def select_flutter(repo_root: Path = REPO_ROOT) -> list[str]:
     fallback = shutil.which("flutter")
     if fallback:
         return [fallback]
-    raise SystemExit("No Flutter SDK found: ohos/local.properties has no flutter.sdk and flutter is not on PATH")
+    raise SystemExit(
+        "No Flutter SDK found: ohos/local.properties has no flutter.sdk and flutter is not on PATH"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(argv if argv is not None else sys.argv[1:])
-    cmd = select_flutter() + ["pub", "run", "build_runner", "build", "--delete-conflicting-outputs", *args]
+    cmd = [
+        *select_flutter(),
+        "pub",
+        "run",
+        "build_runner",
+        "build",
+        "--delete-conflicting-outputs",
+        *args,
+    ]
     print("[run_codegen] " + " ".join(cmd), flush=True)
     return subprocess.call(cmd, cwd=str(REPO_ROOT))
 

@@ -11,6 +11,7 @@ import 'package:injectable/injectable.dart';
 import 'package:turna/application/ai/engine/ai_cancel_token.dart';
 import 'package:turna/application/ai/engine/ai_engine_config.dart';
 import 'package:turna/application/ai/engine/ai_stream_chunk.dart';
+import 'package:turna/application/ai/engine/circuit_breaker.dart';
 
 /// The endpoint answered with a 3xx redirect and the request was not
 /// followed.
@@ -72,13 +73,19 @@ class AiHttpError implements Exception {
 /// remembers the probe per Base URL so subsequent calls skip the probe.
 @lazySingleton
 class AiHttpClient {
-  AiHttpClient() : _client = http.Client();
+  AiHttpClient()
+      : _client = http.Client(),
+        _circuitBreaker = CircuitBreaker();
 
   /// Test-only constructor that injects a mock [http.Client] (matches the
   /// `MockClient` style in `test/application/ai/ai_course_service_test.dart`).
-  AiHttpClient.withClient(http.Client client) : _client = client;
+  AiHttpClient.withClient(http.Client client, {CircuitBreaker? circuitBreaker})
+      : _client = client,
+        _circuitBreaker = circuitBreaker ?? CircuitBreaker();
 
   final http.Client _client;
+  final CircuitBreaker _circuitBreaker;
+  static int _requestCounter = 0;
 
   /// Process-local capability probe: Base URL -> accepts `json_schema`?
   /// Mirrors `ai/config.py:AiApiConfig._json_schema_supported`, but lifted to
@@ -174,11 +181,17 @@ class AiHttpClient {
     return payload;
   }
 
+  static String _newRequestId() {
+    final tick = DateTime.now().microsecondsSinceEpoch.toRadixString(16);
+    return 'ai-$tick-${_requestCounter++}';
+  }
+
   http.Request _buildRequest(
       AiEngineConfig config, Map<String, dynamic> payload) {
     final req = http.Request('POST', Uri.parse(config.chatCompletionsUrl));
     req.headers['Content-Type'] = 'application/json';
     req.headers['Authorization'] = 'Bearer ${config.apiKey}';
+    req.headers['X-Request-ID'] = _newRequestId();
     // Disable transparent gzip so streamed SSE lines are plain text we can
     // split by line (mirrors `ai/client.py` `Accept-Encoding: identity`).
     req.headers['Accept-Encoding'] = 'identity';
@@ -214,6 +227,7 @@ class AiHttpClient {
     var attempt = 0;
     while (true) {
       attempt++;
+      _circuitBreaker.beforeRequest();
       try {
         final res = await _sendOnce(
           config: config,
@@ -222,6 +236,12 @@ class AiHttpClient {
           cancelToken: cancelToken,
         ).timeout(timeout);
 
+        if (res.statusCode >= 500) {
+          _circuitBreaker.recordFailure();
+        } else {
+          _circuitBreaker.recordSuccess();
+        }
+
         if (attempt < maxAttempts && _isRetryableStatus(res.statusCode)) {
           final hint = _retryAfterOf(res);
           await _discardBody(res);
@@ -229,15 +249,26 @@ class AiHttpClient {
           continue;
         }
         return res;
+      } on CircuitBreakerOpenException {
+        rethrow;
       } on AiRedirectNotFollowed {
+        _circuitBreaker.recordSuccess();
         rethrow;
       } on AiHttpError {
+        _circuitBreaker.recordSuccess();
         rethrow;
       } on AiCancelled {
+        _circuitBreaker.cancelRequest();
         rethrow;
       } on TimeoutException {
+        _circuitBreaker.recordFailure();
         rethrow;
       } catch (e) {
+        if (_isRetryableError(e)) {
+          _circuitBreaker.recordFailure();
+        } else {
+          _circuitBreaker.cancelRequest();
+        }
         if (attempt >= maxAttempts || !_isRetryableError(e)) rethrow;
         await _awaitRetry(attempt, null, cancelToken);
       }

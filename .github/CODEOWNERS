@@ -1,0 +1,21 @@
+# Default owners for the repository.
+* @DsDG1
+
+# App and core domain
+/lib/ @DsDG1
+/test/ @DsDG1
+
+# Python authoring tools and GUI editor
+/tool/ @DsDG1
+
+# Rust GUI editor
+/tool/gui_rs/ @DsDG1
+
+# Native Anki bridge and contract
+/native/ @DsDG1
+
+# Documentation, CI, and repository automation
+/openwiki/ @DsDG1
+/.github/ @DsDG1
+/schema/ @DsDG1
+/spec/ @DsDG1

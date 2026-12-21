@@ -1,0 +1,57 @@
+# Local quality hooks. Install once with `pre-commit install`.
+# The same checks also run in CI (.github/workflows/quality.yml).
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^(native/turna_anki_core/anki/|third_party/|assets/)
+      - id: end-of-file-fixer
+        exclude: ^(native/turna_anki_core/anki/|third_party/|assets/)
+      - id: check-yaml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=2048"]
+        exclude: ^(assets/|test/fixtures/|openwiki/)
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+        files: ^tool/[^/]+\.py$
+      - id: ruff-format
+        files: ^tool/[^/]+\.py$
+
+  - repo: local
+    hooks:
+      - id: ruff-check-gui
+        name: ruff check (Python GUI editor)
+        entry: python3 -m ruff check --fix --config tool/gui/pyproject.toml tool/gui
+        language: system
+        pass_filenames: false
+        files: ^tool/gui/.*\.py$
+      - id: agents-md-validate
+        name: validate AGENTS.md commands and links
+        entry: python3 tool/check_agents_md.py
+        language: system
+        pass_filenames: false
+        files: ^(AGENTS\.md|Makefile)$
+      - id: version-drift
+        name: check dependency version drift across modules
+        entry: python3 tool/check_version_drift.py
+        language: system
+        pass_filenames: false
+        files: ^(tool/.*_rs/.*|native/.*\.toml|tool/gui/pyproject\.toml|pyproject\.toml|.*requirements.*\.txt|\.github/workflows/.*\.yml)$
+      - id: openwiki-docs
+        name: validate OpenWiki links and structure
+        entry: python3 -m unittest discover -s openwiki/tests -p "test_*.py" -q
+        language: system
+        pass_filenames: false
+        files: ^(openwiki/.*|mkdocs\.yml)$
+      - id: n-plus-one-guard
+        name: scan for N+1 query loops
+        entry: python3 tool/check_n_plus_one.py
+        language: system
+        pass_filenames: false
+        files: ^(tool/.*\.py|native/.*\.rs|lib/.*\.dart)$

@@ -42,7 +42,7 @@ def _minimal_course(units: int, lessons_per_unit: int) -> Path:
                                         "id": "mc",
                                         "prompt": "p",
                                         "options": ["a", "b"],
-                                        "correctAnswer": "a",
+                                        "correctIndex": 0,
                                     }
                                 ],
                             }

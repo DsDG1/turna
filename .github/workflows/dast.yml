@@ -1,0 +1,59 @@
+name: DAST Baseline
+
+# Dynamic security smoke suite against the built OpenWiki static site. The
+# scanner starts an ephemeral local HTTP server and probes the running site for
+# exposed dotfiles/secrets, path traversal, reflected XSS and unsafe methods.
+on:
+  push:
+    branches:
+      - master
+      - Notwish
+    paths:
+      - "openwiki/**"
+      - "mkdocs.yml"
+      - "requirements-docs.txt"
+      - "tool/dast_smoke.py"
+      - ".github/workflows/dast.yml"
+  pull_request:
+    branches:
+      - master
+      - Notwish
+    paths:
+      - "openwiki/**"
+      - "mkdocs.yml"
+      - "requirements-docs.txt"
+      - "tool/dast_smoke.py"
+      - ".github/workflows/dast.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dast:
+    name: DAST smoke (OpenWiki site)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-docs.txt
+
+      - name: Install documentation dependencies
+        run: python3 -m pip install -r requirements-docs.txt
+
+      - name: Build site
+        run: python3 -m zensical build --strict
+
+      - name: Run DAST smoke suite
+        run: python3 tool/dast_smoke.py --root dist/openwiki

@@ -5,6 +5,7 @@ This exists so the fork-SDK/pub-get/cache-cleaning ordering is executable
 rather than tribal knowledge. It only removes the two generated cache trees
 that the hvigor bulk-delete guard otherwise stops on.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -37,9 +38,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifact", choices=["hap", "app"], nargs="?", default="hap")
     parser.add_argument("--release", action="store_true", help="build release instead of debug")
-    parser.add_argument("--no-pub", action="store_true", help="skip the preparatory fork-SDK pub get")
+    parser.add_argument(
+        "--no-pub", action="store_true", help="skip the preparatory fork-SDK pub get"
+    )
     parser.add_argument("--skip-cache-clean", action="store_true")
-    parser.add_argument("extra", nargs=argparse.REMAINDER, help="extra flutter build arguments after --")
+    parser.add_argument(
+        "extra", nargs=argparse.REMAINDER, help="extra flutter build arguments after --"
+    )
     args = parser.parse_args(argv)
 
     flutter = select_flutter()
@@ -47,10 +52,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.skip_cache_clean:
         for path in clean_generated_caches():
             print(f"[build_ohos] removed generated cache {path}")
-    if not args.no_pub:
-        if subprocess.call(flutter + ["pub", "get"], cwd=str(REPO_ROOT)) != 0:
-            return 1
-    cmd = flutter + ["build", args.artifact, mode, "--no-pub"]
+    if not args.no_pub and subprocess.call([*flutter, "pub", "get"], cwd=str(REPO_ROOT)) != 0:
+        return 1
+    cmd = [*flutter, "build", args.artifact, mode, "--no-pub"]
     extra = list(args.extra)
     if extra and extra[0] == "--":
         extra = extra[1:]

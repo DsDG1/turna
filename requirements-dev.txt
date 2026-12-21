@@ -1,0 +1,7 @@
+# Pinned repository QA tooling (lint/type/format/dead-code/dependency checks).
+ruff==0.17.8
+mypy==2.5.0
+vulture==2.16
+deptry==0.25.1
+coverage==7.18.0
+pytest==9.1.1

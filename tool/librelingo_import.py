@@ -158,7 +158,7 @@ def _string_list(value: Any) -> list[str]:
             continue
         if isinstance(item, dict):
             # Some courses write ``- foo: bar`` as a one-key mapping.
-            out.extend(str(k) for k in item.keys())
+            out.extend(str(k) for k in item)
             continue
         text = str(item).strip()
         if text:
@@ -249,9 +249,7 @@ def parse_mini_dictionary_target(
             for term, meaning in item.items():
                 term_s = str(term).strip()
                 if isinstance(meaning, list):
-                    meaning_s = ", ".join(
-                        m for m in (str(x).strip() for x in meaning) if m
-                    )
+                    meaning_s = ", ".join(m for m in (str(x).strip() for x in meaning) if m)
                 else:
                     meaning_s = str(meaning or "").strip()
                 if not term_s or not meaning_s:
@@ -441,9 +439,7 @@ class CourseBuilder:
     def multiple_choice(
         self, prompt: str, correct: str, skill_terms: list[str]
     ) -> dict[str, Any] | None:
-        distractors = self.distractors(
-            correct, skill_terms=skill_terms, exclude=prompt
-        )
+        distractors = self.distractors(correct, skill_terms=skill_terms, exclude=prompt)
         if len(distractors) < 3:
             return None
         item_id = self.next_item_id("mc")
@@ -460,7 +456,7 @@ class CourseBuilder:
         return {
             "runtimeType": "fillBlank",
             "id": self.next_item_id("fb"),
-            "sentence": f"_____.",
+            "sentence": "_____.",
             "answer": term,
             "hint": translation,
         }
@@ -514,9 +510,7 @@ class CourseBuilder:
             "correctIndex": mc["correctIndex"],
         }
 
-    def translate_sentence(
-        self, source: str, expected: str, hints: list[str]
-    ) -> dict[str, Any]:
+    def translate_sentence(self, source: str, expected: str, hints: list[str]) -> dict[str, Any]:
         return {
             "runtimeType": "translateSentence",
             "id": self.next_item_id("ts"),
@@ -576,9 +570,7 @@ class CourseBuilder:
         # No/self translation → translation exercises would be degenerate
         # "copy the prompt" items; keep showWord/fillBlank/dictation only.
         if word["translation"] and word["translation"] != word["term"]:
-            hints = list(word.get("synonyms") or []) + list(
-                word.get("also_accepted") or []
-            )
+            hints = list(word.get("synonyms") or []) + list(word.get("also_accepted") or [])
             items.append(
                 self.translate_sentence(
                     word["translation"],
@@ -595,17 +587,13 @@ class CourseBuilder:
                 items.append(mc)
         items.append(self.fill_blank(word["term"], word["translation"]))
         if listening:
-            lap = self.listen_and_pick(
-                wid, word["term"], skill_terms, audio_asset=audio_rel
-            )
+            lap = self.listen_and_pick(wid, word["term"], skill_terms, audio_asset=audio_rel)
             items.append(lap or self.type_the_word(wid, word["term"], audio_asset=audio_rel))
         else:
-            items.append(
-                self.type_the_word(wid, word["term"], audio_asset=audio_rel)
-            )
+            items.append(self.type_the_word(wid, word["term"], audio_asset=audio_rel))
         # Derive the sub-lesson/stage ids from the (already disambiguated)
         # word id — two words sharing a slug get distinct ids this way.
-        frag = wid[len(f"ll-{self.code}-w-"):]
+        frag = wid[len(f"ll-{self.code}-w-") :]
         return {
             "id": prefixed(self.code, "sl", frag),
             "name": word["term"],
@@ -634,19 +622,12 @@ class CourseBuilder:
                 phrase["translation"],
                 alternatives=phrase.get("alternatives"),
             )
-            if (
-                phrase["translation"]
-                and phrase["translation"] != phrase["phrase"]
-            ):
+            if phrase["translation"] and phrase["translation"] != phrase["phrase"]:
                 hints = list(phrase.get("alternatives") or [])
                 items.append(
-                    self.translate_sentence(
-                        phrase["translation"], phrase["phrase"], hints
-                    )
+                    self.translate_sentence(phrase["translation"], phrase["phrase"], hints)
                 )
-                mc = self.multiple_choice(
-                    phrase["translation"], phrase["phrase"], skill_terms
-                )
+                mc = self.multiple_choice(phrase["translation"], phrase["phrase"], skill_terms)
                 if mc is not None:
                     items.append(mc)
             reorder = self.reorder(phrase["phrase"], eid, chip_pool)
@@ -664,17 +645,10 @@ class CourseBuilder:
             )
             audio_rel = self.words_by_id[wid].get("_audio")
             if listening:
-                lap = self.listen_and_pick(
-                    wid, word["term"], skill_terms, audio_asset=audio_rel
-                )
-                items.append(
-                    lap
-                    or self.type_the_word(wid, word["term"], audio_asset=audio_rel)
-                )
+                lap = self.listen_and_pick(wid, word["term"], skill_terms, audio_asset=audio_rel)
+                items.append(lap or self.type_the_word(wid, word["term"], audio_asset=audio_rel))
             else:
-                items.append(
-                    self.type_the_word(wid, word["term"], audio_asset=audio_rel)
-                )
+                items.append(self.type_the_word(wid, word["term"], audio_asset=audio_rel))
         return items
 
     def add_module(
@@ -701,9 +675,9 @@ class CourseBuilder:
                 self.add_word(pair[0], pair[1], tags=["noun"])
             skill_terms = [w["term"] for w in words] + [p["phrase"] for p in phrases]
             chip_pool = [w["term"] for w in self.words_by_id.values()]
-            listening = "listen" in skill_key.lower() or "listen" in str(
-                skill.get("Name") or ""
-            ).lower()
+            listening = (
+                "listen" in skill_key.lower() or "listen" in str(skill.get("Name") or "").lower()
+            )
             self._lesson_seq += 1
             raw_id = skill.get("Id", self._lesson_seq)
             lesson_frag = slugify(str(raw_id))
@@ -721,9 +695,7 @@ class CourseBuilder:
                 sub_lessons = []
                 seen_sub_ids: set[str] = set()
                 for w in words:
-                    sub = self.intro_sublesson(
-                        w, skill_terms, listening=listening
-                    )
+                    sub = self.intro_sublesson(w, skill_terms, listening=listening)
                     if sub["id"] in seen_sub_ids:
                         continue
                     seen_sub_ids.add(sub["id"])
@@ -739,9 +711,7 @@ class CourseBuilder:
                                 "name": "Phrases",
                                 "stages": [
                                     {
-                                        "id": prefixed(
-                                            self.code, "st", f"{lesson_frag}-phrases"
-                                        ),
+                                        "id": prefixed(self.code, "st", f"{lesson_frag}-phrases"),
                                         "name": "Phrases",
                                         "items": p_items,
                                     }
@@ -790,8 +760,7 @@ class CourseBuilder:
         # A LibreLingo module can carry far more skills than the app allows
         # per unit (kMaxLessonsPerUnit = 40) — chunk into units of 30.
         chunks = [
-            lessons[i : i + UNIT_LESSON_CHUNK]
-            for i in range(0, len(lessons), UNIT_LESSON_CHUNK)
+            lessons[i : i + UNIT_LESSON_CHUNK] for i in range(0, len(lessons), UNIT_LESSON_CHUNK)
         ]
         units: list[dict[str, Any]] = []
         for chunk_index, chunk in enumerate(chunks):
@@ -799,9 +768,7 @@ class CourseBuilder:
                 unit_id = prefixed(self.code, "u", str(index + 1))
                 unit_name = module_name
             else:
-                unit_id = prefixed(
-                    self.code, "u", f"{index + 1}-{chunk_index + 1}"
-                )
+                unit_id = prefixed(self.code, "u", f"{index + 1}-{chunk_index + 1}")
                 unit_name = f"{module_name} ({chunk_index + 1})"
             units.append(
                 {
@@ -814,9 +781,7 @@ class CourseBuilder:
             )
         if self.default_level:
             level = self.default_level
-        elif total <= 1:
-            level = "A1"
-        elif index < total / 3:
+        elif total <= 1 or index < total / 3:
             level = "A1"
         elif index < 2 * total / 3:
             level = "A2"
@@ -829,7 +794,9 @@ class CourseBuilder:
             "prerequisiteSectionIds": [prev_section_id] if prev_section_id else [],
             "units": units,
         }
-        self.sections.append({"section": section, "level": level, "file": f"sections/{section_id}.json"})
+        self.sections.append(
+            {"section": section, "level": level, "file": f"sections/{section_id}.json"}
+        )
         return section_id
 
     def to_pack(self) -> dict[str, Any]:
@@ -918,9 +885,7 @@ def convert_course(
     # trailing slashes on module names ("basics/"). Merge both shapes.
     course = {**course_yaml, **(course_yaml.get("Course") or {})}
     language_block = course.get("Language") or {}
-    native_label = str(
-        language_block.get("Name") or display_name
-    )
+    native_label = str(language_block.get("Name") or display_name)
     # Used to pick the Mini-dictionary bucket that is the target language —
     # the "first non-English" heuristic breaks for -from-XX courses.
     target_name = str(language_block.get("Name") or "")
@@ -931,16 +896,9 @@ def convert_course(
     special_chars = "".join(_string_list(course.get("Special characters")))
     license_block = course.get("License") or {}
     license_info = {
-        "name": str(
-            license_block.get("Short name")
-            or license_block.get("Name")
-            or "CC BY-SA 4.0"
-        ),
+        "name": str(license_block.get("Short name") or license_block.get("Name") or "CC BY-SA 4.0"),
         "attribution": "LibreLingo community",
-        "link": str(
-            license_block.get("Link")
-            or "https://creativecommons.org/licenses/by-sa/4.0/"
-        ),
+        "link": str(license_block.get("Link") or "https://creativecommons.org/licenses/by-sa/4.0/"),
     }
     # test-1 nests Modules under Course; real courses (ES-from-EN) put it at
     # the top level with trailing slashes ("basics/"). The merge above covers
@@ -948,12 +906,7 @@ def convert_course(
     modules = _as_list(course.get("Modules"))
     extra_dirs = [Path(d) for d in (media_dirs or [])]
     media = MediaLibrary(
-        extra_dirs
-        + [
-            course_dir / "images",
-            course_dir / "media",
-            course_dir / "audio",
-        ]
+        [*extra_dirs, course_dir / "images", course_dir / "media", course_dir / "audio"]
     )
     builder = CourseBuilder(
         code=code,

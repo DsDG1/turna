@@ -36,9 +36,7 @@ def export_author_workspace(course_dir: Path, output_dir: Path) -> dict:
         raise FileExistsError(f"Output already exists: {output_dir}")
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     report = build_quality_report(course_dir)
-    staging = Path(
-        tempfile.mkdtemp(prefix=f".{output_dir.name}-", dir=output_dir.parent)
-    )
+    staging = Path(tempfile.mkdtemp(prefix=f".{output_dir.name}-", dir=output_dir.parent))
     try:
         target_course = staging / "course"
         shutil.copytree(course_dir, target_course)

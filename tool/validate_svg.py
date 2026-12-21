@@ -26,7 +26,16 @@ NUMBER = r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
 NUMBER_RE = re.compile(NUMBER)
 
 DRAWING_TAGS = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "use"}
-RESOURCE_TAGS = {"defs", "clipPath", "mask", "pattern", "symbol", "linearGradient", "radialGradient", "stop"}
+RESOURCE_TAGS = {
+    "defs",
+    "clipPath",
+    "mask",
+    "pattern",
+    "symbol",
+    "linearGradient",
+    "radialGradient",
+    "stop",
+}
 ALLOWED_TAGS = DRAWING_TAGS | RESOURCE_TAGS | {"svg", "g", "title", "desc"}
 FORBIDDEN_HINTS = {
     "style": "flutter_svg: inline presentation attributes required instead of <style>",
@@ -36,17 +45,65 @@ FORBIDDEN_HINTS = {
     "foreignObject": "HTML <foreignObject> is unsupported in flutter_svg",
 }
 
-ALLOWED_ATTRS = set("""
-    id width height viewBox preserveAspectRatio transform
-    x y x1 y1 x2 y2 cx cy r rx ry d points
-    fill fill-rule fill-opacity stroke stroke-width stroke-linecap stroke-linejoin
-    stroke-miterlimit stroke-dasharray stroke-dashoffset stroke-opacity opacity
-    display visibility clip-path clip-rule mask
-    gradientUnits gradientTransform spreadMethod fx fy fr
-    stop-color stop-opacity offset clipPathUnits maskUnits maskContentUnits
-    patternUnits patternContentUnits patternTransform href
-    role aria-label aria-labelledby aria-describedby aria-hidden
-""".split())
+ALLOWED_ATTRS = {
+    "id",
+    "width",
+    "height",
+    "viewBox",
+    "preserveAspectRatio",
+    "transform",
+    "x",
+    "y",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "cx",
+    "cy",
+    "r",
+    "rx",
+    "ry",
+    "d",
+    "points",
+    "fill",
+    "fill-rule",
+    "fill-opacity",
+    "stroke",
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-opacity",
+    "opacity",
+    "display",
+    "visibility",
+    "clip-path",
+    "clip-rule",
+    "mask",
+    "gradientUnits",
+    "gradientTransform",
+    "spreadMethod",
+    "fx",
+    "fy",
+    "fr",
+    "stop-color",
+    "stop-opacity",
+    "offset",
+    "clipPathUnits",
+    "maskUnits",
+    "maskContentUnits",
+    "patternUnits",
+    "patternContentUnits",
+    "patternTransform",
+    "href",
+    "role",
+    "aria-label",
+    "aria-labelledby",
+    "aria-describedby",
+    "aria-hidden",
+}
 
 PATH_ARITY = {"M": 2, "L": 2, "H": 1, "V": 1, "C": 6, "S": 4, "Q": 4, "T": 2, "A": 7}
 
@@ -57,6 +114,7 @@ class SVGError(ValueError):
 
 class SafeTreeBuilder(ET.TreeBuilder):
     def doctype(self, name, public_id, system_id):
+        del name, public_id, system_id
         raise SVGError("DTDs and entity declarations are not supported")
 
     def pi(self, target, text):
@@ -149,7 +207,7 @@ def inspect_svg(path: Path) -> dict:
         if not isinstance(el.tag, str):
             continue
         nodes.append((el, ancestors))
-        stack.extend((child, ancestors + (el,)) for child in reversed(el))
+        stack.extend((child, (*ancestors, el)) for child in reversed(el))
 
     counts = Counter(local_name(el.tag) for el, _ in nodes)
     ids: dict[str, ET.Element] = {}
@@ -183,7 +241,7 @@ def inspect_svg(path: Path) -> dict:
                 if not val.startswith("#") or len(val) < 2:
                     errors.append(f"{label}: only local #id href references allowed")
                 else:
-                    owners = [a.get("id") for a in ancestors + (el,) if a.get("id")]
+                    owners = [a.get("id") for a in (*ancestors, el) if a.get("id")]
                     refs.append((label, val[1:], owners))
             if name in {"fill", "stroke", "clip-path", "mask"} and "url(" in val:
                 for m in re.finditer(r"url\s*\(([^)]*)\)", val):
@@ -191,7 +249,7 @@ def inspect_svg(path: Path) -> dict:
                     if not target.startswith("#") or len(target) < 2:
                         errors.append(f"{label}: only local url(#id) references allowed")
                     else:
-                        owners = [a.get("id") for a in ancestors + (el,) if a.get("id")]
+                        owners = [a.get("id") for a in (*ancestors, el) if a.get("id")]
                         refs.append((label, target[1:], owners))
 
         if tag == "path":
@@ -213,9 +271,13 @@ def inspect_svg(path: Path) -> dict:
         errors.append(f"Cyclic reference detected: {exc}")
 
     if counts["g"] == 0 and sum(counts[t] for t in DRAWING_TAGS) > 4:
-        warnings.append("Recommend grouping semantic parts with <g id='...'> for easier local editing")
+        warnings.append(
+            "Recommend grouping semantic parts with <g id='...'> for easier local editing"
+        )
     if len(nodes) > 120:
-        warnings.append(f"High element count ({len(nodes)}); keep flat illustrations concise (<80 preferred)")
+        warnings.append(
+            f"High element count ({len(nodes)}); keep flat illustrations concise (<80 preferred)"
+        )
 
     return {
         "valid": not errors,

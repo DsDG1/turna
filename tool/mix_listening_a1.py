@@ -32,7 +32,6 @@ import argparse
 import csv
 import sys
 from pathlib import Path
-from typing import Dict, List
 
 
 def require_pydub() -> None:
@@ -59,9 +58,9 @@ MAIN_NORMALIZATION_DB = -3.0  # Prevent clipping after mixing
 FADE_OUT_MS = 800  # Gentle fade out at the end of the BGM/main mix
 
 
-def load_show_mapping(mapping_path: Path | None) -> Dict[str, str]:
+def load_show_mapping(mapping_path: Path | None) -> dict[str, str]:
     """Load lesson_id -> variant mapping from CSV."""
-    mapping: Dict[str, str] = {}
+    mapping: dict[str, str] = {}
     if mapping_path is None or not mapping_path.exists():
         return mapping
 
@@ -136,7 +135,7 @@ def build_lesson_audio(
     final.export(output_path, format="mp3", parameters=["-q:a", "4"])
 
 
-def collect_main_files(main_dir: Path) -> List[Path]:
+def collect_main_files(main_dir: Path) -> list[Path]:
     """Return all .mp3 files in main_dir, sorted."""
     if not main_dir.exists():
         raise FileNotFoundError(f"Main directory not found: {main_dir}")
@@ -171,7 +170,7 @@ def cmd_all(args: argparse.Namespace) -> int:
     mapping = load_show_mapping(args.mapping)
 
     # Pre-load all three BGM variants so we don't re-read them per file.
-    bgm_variants: Dict[str, AudioSegment] = {}
+    bgm_variants: dict[str, AudioSegment] = {}
     for variant in SUPPORTED_VARIANTS:
         bgm_path = resolve_variant_file(variant, "bgm", args.bgm_dir, "bgm")
         bgm_variants[variant] = AudioSegment.from_mp3(bgm_path)
@@ -183,7 +182,7 @@ def cmd_all(args: argparse.Namespace) -> int:
 
     processed = 0
     skipped = 0
-    errors: List[str] = []
+    errors: list[str] = []
 
     for main_path in main_files:
         lesson_id = main_path.stem  # e.g. S1U1L01A
@@ -248,9 +247,7 @@ def cmd_one(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     require_pydub()
 
-    parser = argparse.ArgumentParser(
-        description="Batch mix A1 listening lesson audio"
-    )
+    parser = argparse.ArgumentParser(description="Batch mix A1 listening lesson audio")
     parser.add_argument(
         "--main-dir",
         type=Path,
@@ -301,14 +298,10 @@ def main(argv: list[str] | None = None) -> int:
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    p_all = subparsers.add_parser(
-        "all", help="Batch process all main files in --main-dir"
-    )
+    p_all = subparsers.add_parser("all", help="Batch process all main files in --main-dir")
     p_all.set_defaults(func=cmd_all)
 
-    p_one = subparsers.add_parser(
-        "one", help="Process a single main file"
-    )
+    p_one = subparsers.add_parser("one", help="Process a single main file")
     p_one.add_argument("main_path", type=Path, help="Path to main MP3 file")
     p_one.add_argument(
         "--variant",

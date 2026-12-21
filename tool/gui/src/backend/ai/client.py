@@ -14,6 +14,7 @@ import json
 import re
 import urllib.error
 import urllib.request
+import uuid
 from typing import Any
 from collections.abc import Callable
 
@@ -251,6 +252,7 @@ def request_chat(
     if stream and on_chunk is not None:
         payload_obj["stream"] = True
     payload = json.dumps(payload_obj).encode("utf-8")
+    request_id = f"ai-{uuid.uuid4().hex[:16]}"
 
     req = urllib.request.Request(
         config.chat_completions_url,
@@ -258,6 +260,7 @@ def request_chat(
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {config.api_key}",
+            "X-Request-ID": request_id,
             # Disable urllib's transparent Accept-Encoding gzip so that the
             # streamed SSE lines are plain text we can iterate by line. (urllib
             # does not auto-decompress streamed reads.)
@@ -305,6 +308,7 @@ def request_chat(
                 headers={
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {config.api_key}",
+                    "X-Request-ID": request_id,
                     "Accept-Encoding": "identity",
                 },
                 method="POST",

@@ -1,0 +1,32 @@
+# Path-based PR labels applied by .github/workflows/labeler.yml.
+"area/flutter":
+  - changed-files:
+      - any-glob-to-any-file: ["lib/**", "assets/**", "test/**/*.dart", "pubspec.*"]
+
+"area/python-gui":
+  - changed-files:
+      - any-glob-to-any-file: ["tool/gui/**"]
+
+"area/rust-gui":
+  - changed-files:
+      - any-glob-to-any-file: ["tool/gui_rs/**"]
+
+"area/tooling":
+  - changed-files:
+      - any-glob-to-any-file: ["tool/*.py", "pyproject.toml", "requirements-*.txt", "Makefile"]
+
+"area/native-anki":
+  - changed-files:
+      - any-glob-to-any-file: ["native/**"]
+
+"area/content":
+  - changed-files:
+      - any-glob-to-any-file: ["assets/courses/**", "openwiki/content/**"]
+
+"area/ci":
+  - changed-files:
+      - any-glob-to-any-file: [".github/**", "schema/**", "spec/**", "openwiki/**", "AGENTS.md", "README.md", "CONTRIBUTING.md", "OPERATIONS.md"]
+
+"type/docs":
+  - changed-files:
+      - any-glob-to-any-file: ["openwiki/**", "*.md", "schema/README.md"]

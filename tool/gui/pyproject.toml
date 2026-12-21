@@ -13,26 +13,29 @@ dependencies = [
   # Cap below 6.12: shiboken6 6.12.0 introduces a GC/refcount segfault during
   # dialog teardown in Python 3.11/3.12 (see test_ai_generator_dialog /
   # test_node_edit_dialog / test_guide_editor_and_preview).
-  "PySide6>=6.5,<6.12",
-  "PyPDF2>=3.0",
-  "python-docx>=1.1",
-  "keyring>=24.0",
+  "PySide6==6.11.2",
+  "shiboken6==6.11.2",
+  "PyPDF2==3.0.1",
+  "python-docx==1.2.0",
+  "keyring==25.7.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-  "ruff>=0.6",
+  "ruff==0.17.8",
+  "coverage==7.18.0",
+  "pyinstaller==6.22.3",
 ]
 ocr = [
-  "pytesseract>=0.3.10",
+  "pytesseract==0.3.13",
   # Image OCR requires PIL; scanned-PDF OCR renders pages via PyMuPDF.
-  "Pillow>=10.0",
-  "PyMuPDF>=1.24",
+  "Pillow==13.0.0",
+  "PyMuPDF==1.26.7",
 ]
 voice = [
   # Voice skill (experience/voice_skill.py) lazy-imports both.
-  "SpeechRecognition>=3.10",
-  "PyAudio>=0.2.14",
+  "SpeechRecognition==3.18.0",
+  "PyAudio==0.2.14",
 ]
 
 [build-system]
@@ -48,11 +51,20 @@ packages = []
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+addopts = "-q --durations=15"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
 
 [tool.ruff]
 target-version = "py311"
 line-length = 100
 src = ["src"]
+extend-exclude = ["var", "templates"]
 
 [tool.ruff.lint]
 select = [
@@ -63,6 +75,7 @@ select = [
   "B",        # bugbear
   "C4",       # comprehensions
   "SIM",      # simplification
+  "C90",      # mccabe cyclomatic complexity (initial ceiling, ratchet down)
   "RUF",      # ruff-specific
 ]
 ignore = [
@@ -76,5 +89,30 @@ ignore = [
   "B905",   # zip(strict=) is a behavior change; not a mechanical fix
 ]
 
+[tool.ruff.lint.mccabe]
+max-complexity = 50
+
+[tool.ruff.format]
+# Formatter config (run `ruff format` on touched GUI files).
+quote-style = "double"
+
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["E402"]  # sys.path bootstrap before imports is the test convention
+
+[tool.deptry]
+# Local application layout: deptry should only scan the editor package.
+extend_exclude = ["tool", "var", "templates", "src/icons/svg"]
+known_first_party = ["course_cli", "course_pedagogy", "generate_audio", "src"]
+optional_dependencies_dev_groups = ["dev"]
+# Dev tooling is invoked by CI/scripts rather than imported by application code.
+# build_gui.py is a packaging entrypoint, not application code.
+per_rule_ignores = { DEP002 = ["ruff", "coverage", "pyinstaller"], DEP004 = ["PyInstaller"] }
+
+[tool.deptry.package_module_name_map]
+PySide6 = "PySide6"
+PyPDF2 = "PyPDF2"
+python-docx = "docx"
+Pillow = "PIL"
+PyMuPDF = "fitz"
+SpeechRecognition = "speech_recognition"
+pyinstaller = "PyInstaller"

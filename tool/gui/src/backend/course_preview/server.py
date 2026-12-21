@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import secrets
 import time
 from collections import defaultdict, deque
 from http import HTTPStatus
@@ -17,6 +19,8 @@ from .document import build_document
 
 logger = logging.getLogger(__name__)
 _MAX_FORM_BYTES = 16_384
+_REQUEST_ID_HEADER = "X-Request-ID"
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 class PreviewHttpServer(ThreadingHTTPServer):
@@ -42,9 +46,21 @@ class PreviewHttpServer(ThreadingHTTPServer):
 
 class PreviewRequestHandler(BaseHTTPRequestHandler):
     server: PreviewHttpServer
+    request_id: str = ""
 
     def log_message(self, format: str, *args: Any) -> None:
-        logger.info("course_preview http " + format, *args)
+        request_id = getattr(self, "request_id", "") or "-"
+        logger.info(
+            "course_preview http request_id=%s " + format,
+            request_id,
+            *args,
+        )
+
+    def _resolve_request_id(self) -> str:
+        incoming = self.headers.get(_REQUEST_ID_HEADER, "").strip()
+        if incoming and _REQUEST_ID_RE.fullmatch(incoming):
+            return incoming
+        return secrets.token_hex(8)
 
     def _headers(self, status: int, content_type: str, length: int, *, cache: bool = False) -> None:
         self.send_response(status)
@@ -55,6 +71,7 @@ class PreviewRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("X-Robots-Tag", "noindex, nofollow, noarchive")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(_REQUEST_ID_HEADER, self.request_id or "-")
         self.send_header(
             "Content-Security-Policy",
             "default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self' data:; "
@@ -78,6 +95,8 @@ class PreviewRequestHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.SEE_OTHER)
         self.send_header("Location", location)
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header(_REQUEST_ID_HEADER, self.request_id or "-")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -92,6 +111,7 @@ class PreviewRequestHandler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self) -> None:
+        self.request_id = self._resolve_request_id()
         try:
             self._get()
         except KeyError:
@@ -99,7 +119,7 @@ class PreviewRequestHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._text(str(exc), 400)
         except (OSError, json.JSONDecodeError):
-            logger.exception("course preview GET failed")
+            logger.exception("course preview GET failed request_id=%s", self.request_id)
             self._text("暂时无法读取预览，请稍后重试。", 500)
 
     def _get(self) -> None:
@@ -156,6 +176,7 @@ class PreviewRequestHandler(BaseHTTPRequestHandler):
         self._text("没有此页面。", 404)
 
     def do_POST(self) -> None:
+        self.request_id = self._resolve_request_id()
         try:
             self._post()
         except KeyError:
@@ -163,7 +184,7 @@ class PreviewRequestHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._text(str(exc), 400)
         except (OSError, json.JSONDecodeError):
-            logger.exception("course preview POST failed")
+            logger.exception("course preview POST failed request_id=%s", self.request_id)
             self._text("暂时无法保存反馈，请稍后重试。", 500)
 
     def _post(self) -> None:

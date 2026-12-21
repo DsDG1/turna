@@ -1,0 +1,30 @@
+{
+  "budgets": {
+    "flutter_assets": {
+      "paths": ["assets"],
+      "max_bytes": 15728640
+    },
+    "flutter_release_apk": {
+      "globs": [
+        "build/releases/*/turna-*-release.apk",
+        "build/app/outputs/flutter-apk/*.apk"
+      ],
+      "max_bytes": 157286400
+    },
+    "rust_gui_release_binary": {
+      "globs": [
+        "tool/gui_rs/target/release/turna-gui",
+        "tool/gui_rs/target/release/turna-gui.exe"
+      ],
+      "max_bytes": 104857600
+    },
+    "python_gui_bundle": {
+      "globs": [
+        "dist/turna-gui",
+        "dist/turna-gui.exe",
+        "dist/turna-gui/**"
+      ],
+      "max_bytes": 209715200
+    }
+  }
+}

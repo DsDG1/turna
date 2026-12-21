@@ -1,0 +1,8 @@
+# Pinned dependencies for the standalone repository tooling under tool/.
+# Keep in sync with the [project] section in pyproject.toml.
+Pillow==13.0.0
+pydub==0.25.1
+PyYAML==6.0.3
+# Optional Anki .apkg decryption helper (tool/anki_decrypt_apkg.py).
+cryptography==49.0.0
+pycryptodome==3.20.0

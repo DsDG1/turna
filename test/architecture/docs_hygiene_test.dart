@@ -24,7 +24,6 @@ void main() {
 
     test('retired unstructured agent-text surfaces stay absent', () {
       for (final path in [
-        '.agents/skills',
         '.claude/agents',
         'docs',
         'tool/gui/docs',

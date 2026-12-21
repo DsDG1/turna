@@ -107,14 +107,10 @@ def has_unsupported_fill_blank_media(item: dict[str, Any]) -> bool:
     return False
 
 
-def is_ambiguous_fill_blank(
-    item: dict[str, Any], role_map: dict[str, str]
-) -> bool:
+def is_ambiguous_fill_blank(item: dict[str, Any], role_map: dict[str, str]) -> bool:
     if item.get("runtimeType") != "fillBlank" or not role_map:
         return False
-    choices = [
-        str(c).strip() for c in (item.get("choices") or []) if str(c).strip()
-    ]
+    choices = [str(c).strip() for c in (item.get("choices") or []) if str(c).strip()]
     ans = str(item.get("answer") or "").strip()
     if len(choices) < 2 or not ans:
         return False
@@ -141,10 +137,7 @@ def is_ambiguous_fill_blank(
     sent_words = {t.casefold() for t in latin_tokens(sent_lower)}
     if ans.casefold() in sent_words:
         return False
-    return not (
-        (sent_words & _NEGATION_WORDS)
-        and all(p.casefold() in sent_words for p in peers)
-    )
+    return not ((sent_words & _NEGATION_WORDS) and all(p.casefold() in sent_words for p in peers))
 
 
 def is_ambiguous_listen_pick(item: dict[str, Any], transcript: str) -> bool:
@@ -253,9 +246,7 @@ def _check_container_pedagogy(
     check_choice_ambiguity: bool = True,
 ) -> None:
     pseudo_ids = [
-        str(item.get("id") or "<unknown>")
-        for item in items
-        if is_pseudo_fill_blank(item)
+        str(item.get("id") or "<unknown>") for item in items if is_pseudo_fill_blank(item)
     ]
     if pseudo_ids:
         findings.append(
@@ -339,9 +330,7 @@ def sub_lesson_items(sub_lesson: dict[str, Any]) -> list[dict[str, Any]]:
 def lesson_items(lesson: dict[str, Any]) -> list[dict[str, Any]]:
     content = lesson.get("content") or {}
     items = [
-        item
-        for sub_lesson in lesson_sub_lessons(lesson)
-        for item in sub_lesson_items(sub_lesson)
+        item for sub_lesson in lesson_sub_lessons(lesson) for item in sub_lesson_items(sub_lesson)
     ]
     items.extend(
         item
@@ -372,7 +361,9 @@ def evaluate_lesson_pedagogy(
     role_map = _vocab_role_map(vocab)
     if template in {"intro", "practice"}:
         min_ratio = INTRO_MIN_SENTENCE_RATIO if template == "intro" else PRACTICE_MIN_SENTENCE_RATIO
-        max_mcq = INTRO_MAX_WORD_MEANING_MCQ if template == "intro" else PRACTICE_MAX_WORD_MEANING_MCQ
+        max_mcq = (
+            INTRO_MAX_WORD_MEANING_MCQ if template == "intro" else PRACTICE_MAX_WORD_MEANING_MCQ
+        )
         for sub_lesson in lesson_sub_lessons(lesson):
             sub_id = str(sub_lesson.get("id") or "<unknown>")
             items = sub_lesson_items(sub_lesson)
@@ -487,8 +478,10 @@ def evaluate_lesson_pedagogy(
                             "present in transcript",
                         )
                     )
-    elif template == "legacy" and len(items) >= 4 and all(
-        item.get("runtimeType") == "readAloud" for item in items
+    elif (
+        template == "legacy"
+        and len(items) >= 4
+        and all(item.get("runtimeType") == "readAloud" for item in items)
     ):
         _check_container_pedagogy(
             items,

@@ -1,0 +1,19 @@
+[
+  { "name": "priority/P0", "color": "b60205", "description": "Critical: blocks release or corrupts user data" },
+  { "name": "priority/P1", "color": "d93f0b", "description": "High: urgent fix needed" },
+  { "name": "priority/P2", "color": "fbca04", "description": "Medium: scheduled fix" },
+  { "name": "priority/P3", "color": "0e8a16", "description": "Low: nice to have" },
+  { "name": "type/bug", "color": "d73a4a", "description": "Something is broken" },
+  { "name": "type/feature", "color": "a2eeef", "description": "New capability or enhancement" },
+  { "name": "type/chore", "color": "cfd3d7", "description": "Maintenance or refactor" },
+  { "name": "type/docs", "color": "0075ca", "description": "Documentation or OpenWiki" },
+  { "name": "type/security", "color": "ee0701", "description": "Security or dependency advisory" },
+  { "name": "area/flutter", "color": "1d76db", "description": "Flutter app (lib/, assets/)" },
+  { "name": "area/python-gui", "color": "5319e7", "description": "Python course editor (tool/gui)" },
+  { "name": "area/rust-gui", "color": "bfdadc", "description": "Rust desktop editor (tool/gui_rs)" },
+  { "name": "area/tooling", "color": "c2e0c6", "description": "Course CLI and repository tools (tool/)" },
+  { "name": "area/native-anki", "color": "f9d0c4", "description": "Native Anki bridge (native/)" },
+  { "name": "area/content", "color": "fef2c0", "description": "Course content and assets" },
+  { "name": "area/ci", "color": "ededed", "description": "CI, workflows, release automation" },
+  { "name": "ci-failure", "color": "b60205", "description": "Automatically opened from a failed CI workflow" }
+]
