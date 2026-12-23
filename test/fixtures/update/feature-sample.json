@@ -1,0 +1,84 @@
+{
+  "format": "turna-feature-bundle/1",
+  "runtimeSchema": 1,
+  "requires": [
+    "block:markdown@1",
+    "block:card@1",
+    "block:list@1",
+    "block:link@1",
+    "block:divider@1",
+    "block:selfCheck@1",
+    "action:openRoute@1"
+  ],
+  "pages": [
+    {
+      "id": "welcome",
+      "title": "云端功能示例",
+      "blocks": [
+        {
+          "id": "intro",
+          "type": "markdown",
+          "text": "# 欢迎\n这是通过签名更新下发的声明式功能页。"
+        },
+        {
+          "id": "card",
+          "type": "card",
+          "title": "提示",
+          "body": "页面来自当前激活发布。"
+        },
+        {
+          "id": "steps",
+          "type": "list",
+          "ordered": true,
+          "items": [
+            "打开设置",
+            "切换开关",
+            "返回"
+          ]
+        },
+        {
+          "id": "settings",
+          "type": "link",
+          "label": "前往高级设置",
+          "subtitle": "打开设置页",
+          "action": {
+            "type": "openRoute",
+            "route": "settings",
+            "destination": "advanced"
+          }
+        },
+        {
+          "id": "check",
+          "type": "selfCheck",
+          "question": "远端功能包是否需要签名？",
+          "options": [
+            "需要",
+            "不需要"
+          ],
+          "answerIndex": 0,
+          "explanation": "清单由 Ed25519 签名校验。"
+        },
+        {
+          "id": "divider",
+          "type": "divider"
+        }
+      ]
+    }
+  ],
+  "entries": [
+    {
+      "id": "entry.settings",
+      "surface": "settings",
+      "title": "云端功能示例",
+      "subtitle": "示例入口",
+      "icon": "spark",
+      "pageId": "welcome"
+    },
+    {
+      "id": "entry.play",
+      "surface": "play",
+      "title": "云端练习示例",
+      "pageId": "welcome"
+    }
+  ]
+}

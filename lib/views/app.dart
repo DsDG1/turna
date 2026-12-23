@@ -14,6 +14,7 @@ import 'package:turna/application/accessibility_provider.dart';
 import 'package:turna/application/audio_controller.dart';
 import 'package:turna/application/settings_provider.dart';
 import 'package:turna/application/providers.dart';
+import 'package:turna/application/update/update_controller.dart';
 import 'package:turna/application/theme_provider.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/routing/routing.dart';
@@ -61,9 +62,18 @@ class _AppShellState extends State<_AppShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (getIt.isRegistered<UpdateController>()) {
+        unawaited(getIt<UpdateController>().onAppResumed());
+      }
+      return;
+    }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      if (getIt.isRegistered<UpdateController>()) {
+        getIt<UpdateController>().onAppPaused();
+      }
       unawaited(getIt<AudioController>().stopSystemTts());
       unawaited(getIt<AudioController>().stopSpeechPlayer());
     }

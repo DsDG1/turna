@@ -44,7 +44,7 @@ class TurnaSnackBar {
     final solidGlass =
         (a11y?.highContrast ?? false) || (a11y?.focusMode ?? false);
 
-    final radius = TurnaTheme.borderRadius;
+    const radius = TurnaTheme.borderRadius;
     final fill = solidGlass
         ? TurnaTheme.bottomNavBg(context)
         : TurnaTheme.floatingBarFill(context);

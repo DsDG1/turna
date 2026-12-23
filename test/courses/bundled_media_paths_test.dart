@@ -31,6 +31,41 @@ void main() {
     expect(rewriteBundledMediaRef(null, dir), isNull);
   });
 
+  test('remote resolver wins over bundled path and falls back when absent', () {
+    expect(
+      rewriteBundledMediaRef(
+        'media/images/logo.png',
+        dir,
+        resolveMedia: (relative) => relative == 'images/logo.png'
+            ? 'turna-media://${'a' * 64}.png'
+            : null,
+      ),
+      'turna-media://${'a' * 64}.png',
+    );
+    expect(
+      rewriteBundledMediaRef(
+        'media/images/other.png',
+        dir,
+        resolveMedia: (_) => null,
+      ),
+      'assets/courses/turkish/media/images/other.png',
+    );
+    final tree = rewriteBundledMediaTree(
+      {
+        'audioAsset': 'media/audio/hello.mp3',
+        'imageAssets': ['media/images/logo.png'],
+      },
+      dir,
+      resolveMedia: (relative) => relative == 'audio/hello.mp3'
+          ? 'turna-media://${'b' * 64}.mp3'
+          : null,
+    ) as Map<String, dynamic>;
+    expect(tree['audioAsset'], 'turna-media://${'b' * 64}.mp3');
+    expect(tree['imageAssets'], [
+      'assets/courses/turkish/media/images/logo.png',
+    ]);
+  });
+
   test('trees rewrite media fields and lists only', () {
     final rewritten = rewriteBundledMediaTree(
       {

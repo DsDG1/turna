@@ -142,6 +142,9 @@ abstract final class BackupManifestPolicy {
     BackupPrefEntry(LocalStateKeys.dailyReminderMinute, BackupPrefType.int_),
     BackupPrefEntry(
         LocalStateKeys.contentVersionAcknowledged, BackupPrefType.string),
+    // Explicit user values for remote-defined settings. Definitions and remote
+    // defaults live in the active update generation and never enter backups.
+    BackupPrefEntry(LocalStateKeys.remoteConfigValues, BackupPrefType.string),
     // ── accessibility / ui ──
     BackupPrefEntry(LocalStateKeys.autoRotate, BackupPrefType.bool_),
     BackupPrefEntry(LocalStateKeys.uiLocale, BackupPrefType.string),

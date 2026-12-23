@@ -8,6 +8,7 @@ import 'package:auto_route/auto_route.dart';
 import 'package:turna/application/settings/settings_destination.dart';
 import 'package:turna/core/turna_icon_id.dart';
 import 'package:turna/l10n/app_strings.dart';
+import 'package:turna/views/settings/components/remote_settings_section.dart';
 import 'package:turna/views/settings/components/settings_appearance_section.dart';
 import 'package:turna/views/settings/components/settings_common.dart';
 import 'package:turna/views/settings/components/settings_sound_section.dart';
@@ -73,7 +74,7 @@ class AppearanceSoundSettingsPage extends StatelessWidget {
                 const SettingsTtsEngineTile(),
               ],
             ),
-            const SizedBox(height: 24),
+            const RemoteSettingsSection(destinationId: 'appearanceAndSound'),
           ],
         ),
       ),

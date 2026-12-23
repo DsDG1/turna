@@ -27,6 +27,7 @@ import 'package:turna/l10n/app_strings.dart';
 import 'package:turna/routing/routing.gr.dart';
 import 'package:turna/service/export_service.dart';
 import 'package:turna/utils/validated_file_picker.dart';
+import 'package:turna/views/settings/components/remote_settings_section.dart';
 import 'package:turna/views/settings/components/settings_common.dart';
 import 'package:turna/views/settings/pages/settings_category_body.dart';
 import 'package:turna/views/widgets/turna_icon.dart';
@@ -146,7 +147,7 @@ class DataBackupSettingsPage extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 24),
+            const RemoteSettingsSection(destinationId: 'dataAndBackup'),
           ],
         ),
       ),
@@ -275,7 +276,10 @@ class DataBackupSettingsPage extends StatelessWidget {
     try {
       pickedPath = (await ValidatedFilePicker.pickFiles(
         allowedExtensions: const ['zip'],
-      ))?.files.single.path;
+      ))
+          ?.files
+          .single
+          .path;
     } on ValidatedFilePickerInvalidExtension {
       if (context.mounted) {
         _showSnack(context, AppStrings.settingsMigrationPackZipOnly);
@@ -356,7 +360,10 @@ class DataBackupSettingsPage extends StatelessWidget {
     try {
       pickedPath = (await ValidatedFilePicker.pickFiles(
         allowedExtensions: const ['json'],
-      ))?.files.single.path;
+      ))
+          ?.files
+          .single
+          .path;
     } on ValidatedFilePickerInvalidExtension {
       // Non-JSON selection is a user error worth explaining, not a silent
       // return that looks like the import did nothing.

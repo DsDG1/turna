@@ -1,0 +1,42 @@
+{
+  "format": "turna-config/1",
+  "settings": [
+    {
+      "id": "remote.demoGreeting",
+      "schemaVersion": 1,
+      "type": "bool",
+      "default": true,
+      "scope": "user",
+      "control": "switch",
+      "copy": {"title": "示例开关", "description": "远端配置示例"},
+      "destination": "appearanceAndSound",
+      "order": 10
+    },
+    {
+      "id": "remote.demoChoice",
+      "schemaVersion": 1,
+      "type": "choice",
+      "default": "normal",
+      "constraints": {"choices": ["normal", "compact"]},
+      "scope": "user",
+      "control": "choice",
+      "copy": {"title": "布局密度", "description": "示例"},
+      "destination": "appearanceAndSound",
+      "order": 20,
+      "visibility": {"flag": "remote.demoFlag", "equals": true}
+    },
+    {
+      "id": "remote.demoLimit",
+      "schemaVersion": 1,
+      "type": "int",
+      "default": 10,
+      "constraints": {"min": 0, "max": 50, "step": 5},
+      "scope": "user",
+      "control": "slider",
+      "copy": {"title": "示例数值"},
+      "destination": "advanced",
+      "order": 1
+    }
+  ],
+  "flags": {"remote.demoFlag": true, "remote.demoCount": 3}
+}

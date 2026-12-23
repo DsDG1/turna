@@ -17,8 +17,11 @@ import 'package:turna/core/logger.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/application/settings_provider.dart';
 import 'package:turna/application/system_health_monitor.dart';
+import 'package:turna/application/update/feature_runtime.dart';
+import 'package:turna/application/update/remote_config_store.dart';
 import 'package:turna/service/app_startup.dart';
 import 'package:turna/service/locator.dart';
+import 'package:turna/service/remote_update/update_engine.dart';
 import 'package:turna/views/app.dart';
 
 /// Install global error handlers so uncaught framework and platform errors
@@ -53,6 +56,35 @@ Future<void> main() async {
   // AppPrefs (and other async-native services) must be registered before the
   // first frame because MultiProvider creates ThemeProvider immediately.
   await setupLocator();
+
+  // Recover a crashed/pending update before fast boot reads course content.
+  if (getIt.isRegistered<UpdateEngine>()) {
+    try {
+      await getIt<UpdateEngine>().recoverOnStartup();
+    } catch (e, st) {
+      logger.w('Update recovery failed', error: e, stackTrace: st);
+    }
+  }
+
+  // Load the active generation's config sections before the first frame so
+  // overlays on compiled settings are in effect from the first read.
+  if (getIt.isRegistered<RemoteConfigStore>()) {
+    try {
+      await getIt<RemoteConfigStore>().load();
+      if (getIt.isRegistered<SettingsProvider>()) {
+        getIt<SettingsProvider>().reload();
+      }
+    } catch (e, st) {
+      logger.w('Remote config load failed', error: e, stackTrace: st);
+    }
+  }
+  if (getIt.isRegistered<FeatureRuntime>()) {
+    try {
+      await getIt<FeatureRuntime>().load();
+    } catch (e, st) {
+      logger.w('Feature runtime load failed', error: e, stackTrace: st);
+    }
+  }
 
   // When companion explain prefs change (language/depth), drop engine cache so
   // stale replies in the wrong language are not replayed.

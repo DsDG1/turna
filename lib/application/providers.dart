@@ -34,6 +34,9 @@ import 'package:turna/application/srs_provider.dart';
 import 'package:turna/application/study_stats_provider.dart';
 import 'package:turna/application/system_health_monitor.dart';
 import 'package:turna/application/theme_provider.dart';
+import 'package:turna/application/update/feature_runtime.dart';
+import 'package:turna/application/update/remote_config_store.dart';
+import 'package:turna/application/update/update_controller.dart';
 import 'package:turna/di/injection.dart';
 
 /// App-wide [ChangeNotifier] graph. Every `getIt<T>()` here must resolve the
@@ -112,6 +115,30 @@ final providers = [
   ChangeNotifierProvider<SettingsProvider>(
     create: (_) => getIt<SettingsProvider>(),
   ),
+  if (getIt.isRegistered<UpdateController>())
+    ChangeNotifierProvider<UpdateController>(
+      create: (_) {
+        final controller = getIt<UpdateController>();
+        unawaited(controller.init());
+        return controller;
+      },
+    ),
+  if (getIt.isRegistered<RemoteConfigStore>())
+    ChangeNotifierProvider<RemoteConfigStore>(
+      create: (_) {
+        final store = getIt<RemoteConfigStore>();
+        unawaited(store.load());
+        return store;
+      },
+    ),
+  if (getIt.isRegistered<FeatureRuntime>())
+    ChangeNotifierProvider<FeatureRuntime>(
+      create: (_) {
+        final runtime = getIt<FeatureRuntime>();
+        unawaited(runtime.load());
+        return runtime;
+      },
+    ),
   ChangeNotifierProvider<AccessibilityProvider>(
     create: (_) => getIt<AccessibilityProvider>(),
   ),

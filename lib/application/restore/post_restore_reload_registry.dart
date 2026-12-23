@@ -16,10 +16,12 @@ import 'package:turna/application/mistake_provider.dart';
 import 'package:turna/application/settings_provider.dart';
 import 'package:turna/application/srs_provider.dart';
 import 'package:turna/application/study_stats_provider.dart';
+import 'package:turna/application/update/remote_config_store.dart';
 import 'package:turna/core/logger.dart';
 import 'package:turna/domain/repositories/i_study_log_repository.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/service/local_reminder_service.dart';
+import 'package:turna/service/remote_update/media_resolver.dart';
 
 /// Result of a post-restore runtime reload sweep.
 class PostRestoreReloadReport {
@@ -68,6 +70,14 @@ class PostRestoreReloadRegistry {
 
   void _addDefaultSteps() {
     // ── settings / theme / language ──
+    // Remote config values must reload before settings so compiled-setting
+    // overlays read the restored explicit values.
+    _registerIf(
+      'remoteConfig',
+      () => getIt.isRegistered<RemoteConfigStore>(),
+      () async => getIt<RemoteConfigStore>().reloadFromDisk(),
+    );
+    register('mediaResolver', () async => MediaResolver.invalidate());
     _registerIf(
       'settings',
       () => getIt.isRegistered<SettingsProvider>(),

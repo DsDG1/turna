@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:turna/core/theme.dart';
 import 'package:turna/views/settings/components/settings_common.dart';
-import 'package:turna/views/widgets/turna_controls.dart';
 
 void main() {
   testWidgets('TurnaSwitch keeps tap behavior, semantics and 4px geometry', (

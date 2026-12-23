@@ -102,5 +102,6 @@ class AppRouter extends RootStackRouter {
         AutoRoute(page: AdvancedSettingsRoute.page),
         AutoRoute(page: LegacyCompatibilityRoute.page),
         AutoRoute(page: AboutSettingsRoute.page),
+        AutoRoute(page: RemoteFeatureRoute.page),
       ];
 }

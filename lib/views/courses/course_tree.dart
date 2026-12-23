@@ -20,10 +20,12 @@ import 'package:turna/domain/course/lesson.dart';
 import 'package:turna/domain/course/mistake_entry.dart';
 import 'package:turna/domain/course/section.dart';
 import 'package:turna/domain/course/unit.dart';
+import 'package:turna/domain/update/feature_bundle.dart';
 import 'package:turna/l10n/app_strings.dart';
 import 'package:turna/routing/routing.gr.dart';
 import 'package:turna/views/courses/components/course_tree_models.dart';
 import 'package:turna/views/courses/components/course_tree_rows.dart';
+import 'package:turna/views/feature/components/remote_feature_entries.dart';
 import 'package:turna/views/widgets/turna_geometry.dart';
 
 export 'package:turna/views/courses/components/course_tree_models.dart'
@@ -313,6 +315,9 @@ class _CourseTreeState extends State<CourseTree> with TickerProviderStateMixin {
       physics: const BouncingScrollPhysics(),
       slivers: [
         ...slivers,
+        const SliverToBoxAdapter(
+          child: RemoteFeatureEntries(surface: FeatureSurface.home),
+        ),
         // 目录底部：安全区 + 底部继续条的余量（继续条在滚动视图外）。
         SliverToBoxAdapter(
           child: SizedBox(

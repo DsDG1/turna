@@ -16,6 +16,7 @@ import 'package:turna/application/anki_official/official_anki_composition.dart';
 import 'package:turna/application/course_provider.dart';
 import 'package:turna/application/game_provider.dart';
 import 'package:turna/application/settings_provider.dart';
+import 'package:turna/application/update/update_controller.dart';
 import 'package:turna/core/logger.dart';
 import 'package:turna/core/ohos_target.dart';
 import 'package:turna/di/injection.dart';
@@ -26,6 +27,22 @@ import 'package:turna/service/locator.dart';
 import 'package:turna/service/tts_availability_checker.dart';
 
 bool _startupRunning = false;
+bool _updateStartupNotified = false;
+
+Future<void> _notifyUpdateStartupReady() async {
+  if (_updateStartupNotified) return;
+  _updateStartupNotified = true;
+  if (!getIt.isRegistered<UpdateController>()) return;
+  try {
+    await getIt<UpdateController>().onStartupReady();
+  } catch (error, stackTrace) {
+    logger.w(
+      'Update startup hook failed',
+      error: error,
+      stackTrace: stackTrace,
+    );
+  }
+}
 
 /// Splash copy for the post-frame seed. Database open/migrate stays before
 /// [runApp] so a failed migrate can swap the handle before anything reads it.
@@ -112,6 +129,7 @@ Future<void> continueTurnaStartup({bool retrySeed = false}) async {
     } finally {
       _startupRunning = false;
     }
+    unawaited(_notifyUpdateStartupReady());
     return;
   }
 
@@ -131,6 +149,7 @@ Future<void> continueTurnaStartup({bool retrySeed = false}) async {
     turnaStartupProgress.update(TurnaStartupPhase.ready);
     _scheduleBackgroundHydration();
     await _runDeferredStartupTasks();
+    unawaited(_notifyUpdateStartupReady());
   } catch (e, st) {
     logger.e(
       'Startup continuation failed; splash stays until retry',

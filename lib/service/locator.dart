@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 // Package imports:
 import 'package:drift/native.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -15,6 +16,11 @@ import 'package:streaming_shared_preferences/streaming_shared_preferences.dart';
 import 'package:turna/application/anki_official/storage/official_anki_database.dart';
 import 'package:turna/application/anki_official/storage/official_anki_sqlite.dart';
 import 'package:turna/application/restore_normalization_service.dart';
+import 'package:turna/application/settings_provider.dart';
+import 'package:turna/application/update/feature_runtime.dart';
+import 'package:turna/application/update/remote_config_store.dart';
+import 'package:turna/application/update/update_controller.dart';
+import 'package:turna/domain/update/capabilities.dart';
 import 'package:turna/core/logger.dart';
 import 'package:turna/core/verbose.dart';
 import 'package:turna/application/anki_official/introduction/card_introduction_store.dart';
@@ -36,6 +42,17 @@ import 'package:turna/service/remote_backup/restore_applier.dart';
 import 'package:turna/service/remote_backup/webdav_client.dart';
 import 'package:turna/service/remote_backup/webdav_remote_backup_store.dart';
 import 'package:turna/service/course_db_ready.dart';
+import 'package:turna/service/remote_update/config_artifact_handler.dart';
+import 'package:turna/service/remote_update/course_artifact_handler.dart';
+import 'package:turna/service/remote_update/ed25519_verifier.dart';
+import 'package:turna/service/remote_update/feature_artifact_handler.dart';
+import 'package:turna/service/remote_update/media_artifact_handler.dart';
+import 'package:turna/service/remote_update/media_resolver.dart';
+import 'package:turna/service/remote_update/release_downloader.dart';
+import 'package:turna/service/remote_update/update_channel_config.dart';
+import 'package:turna/service/remote_update/update_engine.dart';
+import 'package:turna/service/remote_update/update_store.dart';
+import 'package:turna/service/remote_update/update_url_policy.dart';
 
 class AppPrefs {
   final StreamingSharedPreferences preferences;
@@ -66,29 +83,56 @@ class AppPrefs {
   /// imported Anki deck. See [CourseProvider.courseScope].
   final Preference<String> courseScope;
 
+  static const String _explicitPrefix = 'explicit.';
+
+  /// Whether [key] was explicitly written through an [AppPrefs] setter.
+  /// Markers are tracked only for `settings.*` keys so bulk state writes do
+  /// not double the prefs write volume.
+  bool isExplicitlySet(String key) {
+    if (!key.startsWith('settings.')) return false;
+    return preferences
+        .getBool('$_explicitPrefix$key', defaultValue: false)
+        .getValue();
+  }
+
+  Future<void> _markExplicit(String key) async {
+    if (!key.startsWith('settings.')) return;
+    await preferences.setBool('$_explicitPrefix$key', true);
+  }
+
   Future<bool> setBool(String key, {required bool value}) async {
     printBefore(value: value, key: key);
-    return preferences.setBool(key, value);
+    final result = await preferences.setBool(key, value);
+    await _markExplicit(key);
+    return result;
   }
 
   Future<bool> setDouble(String key, double value) async {
     printBefore(value: value, key: key);
-    return preferences.setDouble(key, value);
+    final result = await preferences.setDouble(key, value);
+    await _markExplicit(key);
+    return result;
   }
 
   Future<bool> setInt(String key, int value) async {
     printBefore(value: value, key: key);
-    return preferences.setInt(key, value);
+    final result = await preferences.setInt(key, value);
+    await _markExplicit(key);
+    return result;
   }
 
   Future<bool> setString(String key, String value) async {
     printBefore(value: value, key: key);
-    return preferences.setString(key, value);
+    final result = await preferences.setString(key, value);
+    await _markExplicit(key);
+    return result;
   }
 
   Future<bool> setStringList(String key, List<String> value) async {
     printBefore(value: value, key: key);
-    return preferences.setStringList(key, value);
+    final result = await preferences.setStringList(key, value);
+    await _markExplicit(key);
+    return result;
   }
 
   Future<bool> setCustomValue(
@@ -327,6 +371,17 @@ abstract final class LocalStateKeys {
   /// when `-wal` is non-empty on a same-version restart (never skips on app
   /// upgrade, downgrade, or after a remote restore).
   static const String courseDbSchemaVersion = 'courseDb.lastSchemaVersion';
+
+  // Signed remote update channel config. Device-local, never backed up.
+  static const String updateChannel = 'update.channel';
+  static const String updateEndpoint = 'update.endpoint';
+  static const String updateDeviceId = 'update.deviceId';
+  static const String updateAutoApply = 'update.autoApply';
+  static const String updateLastCheckAt = 'update.lastCheckAt';
+
+  /// Explicit user values for remote-defined settings, as a versioned JSON
+  /// document. Generation-derived definitions/defaults never live in prefs.
+  static const String remoteConfigValues = 'remoteConfig.values.v1';
 }
 
 /// Manual track of the two-track DI bootstrap.
@@ -490,6 +545,65 @@ Future<void> setupLocator() async {
           ),
         );
       });
+    }
+
+    if (!getIt.isRegistered<UpdateStore>()) {
+      final documents = appDocuments!;
+      final store = UpdateStore(
+        root: Directory(p.join(documents.path, 'turna_updates')),
+        contentUpdatesRoot:
+            Directory(p.join(documents.path, 'content_updates')),
+      );
+      getIt.registerSingleton<UpdateStore>(store);
+      MediaResolver.configure(store);
+      final channelConfig = UpdateChannelConfigStore(getIt<AppPrefs>());
+      getIt.registerSingleton<UpdateChannelConfigStore>(channelConfig);
+      final remoteConfig = RemoteConfigStore(
+        updateStore: store,
+        prefs: getIt<AppPrefs>(),
+        compiledValueLookup: (id) {
+          if (!getIt.isRegistered<SettingsProvider>()) return null;
+          return getIt<SettingsProvider>().compiledValueFor(id);
+        },
+      );
+      getIt.registerSingleton<RemoteConfigStore>(remoteConfig);
+      getIt.registerSingleton<FeatureRuntime>(
+        FeatureRuntime(updateStore: store),
+      );
+      UpdatePublicKeys publicKeys;
+      try {
+        publicKeys = UpdatePublicKeys.fromDefine(kUpdatePublicKeysDefine);
+      } catch (error) {
+        logger.w('Invalid TURNA_UPDATE_PUBLIC_KEYS define', error: error);
+        publicKeys = UpdatePublicKeys.empty();
+      }
+      final urlPolicy = UpdateUrlPolicy(allowInsecureHttp: kDebugMode);
+      final engine = UpdateEngine(
+        store: store,
+        channelConfig: channelConfig,
+        downloader: ReleaseDownloader(
+          client: http.Client(),
+          urlPolicy: urlPolicy,
+        ),
+        verifier: ReleaseSignatureVerifier(publicKeys),
+        handlers: [
+          CourseArtifactHandler(store: store),
+          ConfigArtifactHandler(),
+          FeatureArtifactHandler(),
+          MediaArtifactHandler(store: store),
+        ],
+        capabilities: UpdateCapabilities.shell,
+        urlPolicy: urlPolicy,
+      );
+      getIt.registerSingleton<UpdateEngine>(engine);
+      getIt.registerSingleton<UpdateController>(
+        UpdateController(
+          engine: engine,
+          store: store,
+          configStore: channelConfig,
+          activityGate: getIt<StudyActivityGate>(),
+        ),
+      );
     }
   }
 

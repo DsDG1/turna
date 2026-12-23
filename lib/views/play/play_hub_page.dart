@@ -23,11 +23,13 @@ import 'package:turna/application/srs_provider.dart';
 import 'package:turna/application/study_stats_provider.dart';
 import 'package:turna/application/weak_word_quiz_assembler.dart';
 import 'package:turna/domain/course/mistake_entry.dart';
+import 'package:turna/domain/update/feature_bundle.dart';
 import 'package:turna/domain/study/daily_stats.dart';
 import 'package:turna/routing/routing.gr.dart';
 import 'package:turna/l10n/app_strings.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/service/tab_router.dart';
+import 'package:turna/views/feature/components/remote_feature_entries.dart';
 import 'package:turna/views/play/components/info_popup.dart';
 import 'package:turna/views/play/components/play_info_panels.dart';
 import 'package:turna/views/widgets/directory_rows.dart';
@@ -220,9 +222,8 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
         (GrammarReviewProvider p) => p.totalRegistered,
       ),
       legacyAnkiDue: legacyAnkiDue,
-      officialAnkiDue: ankiUnavailable
-          ? null
-          : dueRepo.snapshot.introducedOfficialDue,
+      officialAnkiDue:
+          ankiUnavailable ? null : dueRepo.snapshot.introducedOfficialDue,
       ankiUnavailable: ankiUnavailable,
       weakWords: _cachedWeakWords,
       ankiCourse: ankiCourse,
@@ -275,18 +276,17 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
     final snapshot = _gatherSnapshot(context);
     final totalDue = snapshot.totalDue;
     final ankiCourse = snapshot.ankiCourse;
-    final ankiChipCount = snapshot.ankiUnavailable
-        ? null
-        : snapshot.ankiDueCount;
+    final ankiChipCount =
+        snapshot.ankiUnavailable ? null : snapshot.ankiDueCount;
     final engineReady = context.select(
       (AiEngineConfigHolder h) => h.config.isComplete,
     );
     ({bool active, int ready}) practiceStatus = (active: false, ready: 0);
     try {
-      practiceStatus = context
-          .select<AiPracticeJobQueue, ({bool active, int ready})>(
-            (q) => (active: q.hasActiveJob, ready: q.readyCount),
-          );
+      practiceStatus =
+          context.select<AiPracticeJobQueue, ({bool active, int ready})>(
+        (q) => (active: q.hasActiveJob, ready: q.readyCount),
+      );
     } catch (_) {
       // Optional dependency: widget tests pump the hub without the queue.
     }
@@ -398,9 +398,8 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
                           icon: TurnaIconId.repeat,
                           accent: TurnaTheme.brandTeal,
                           title: AppStrings.playReviewTitle,
-                          countLabel: snapshot.srsDue > 0
-                              ? '${snapshot.srsDue}'
-                              : null,
+                          countLabel:
+                              snapshot.srsDue > 0 ? '${snapshot.srsDue}' : null,
                           onTap: () =>
                               context.router.push(const SrsReviewRoute()),
                         ),
@@ -439,8 +438,8 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
                           countLabel: snapshot.ankiUnavailable
                               ? '—'
                               : (ankiChipCount != null && ankiChipCount > 0
-                                    ? '$ankiChipCount'
-                                    : null),
+                                  ? '$ankiChipCount'
+                                  : null),
                           onTap: () => unawaited(_openAnkiReview(context)),
                         ),
                       ),
@@ -461,10 +460,10 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
                           title: AppStrings.playSmartPracticeTitle,
                           countLabel: engineReady
                               ? (practiceStatus.active
-                                    ? '…'
-                                    : practiceStatus.ready > 0
-                                    ? '${practiceStatus.ready}'
-                                    : null)
+                                  ? '…'
+                                  : practiceStatus.ready > 0
+                                      ? '${practiceStatus.ready}'
+                                      : null)
                               : AppStrings.playAiEngineNotConfigured,
                           onTap: () => context.router.push(const AiHubRoute()),
                         ),
@@ -532,6 +531,9 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
                 ],
               ),
             ),
+          ),
+          const SliverToBoxAdapter(
+            child: RemoteFeatureEntries(surface: FeatureSurface.play),
           ),
           SliverToBoxAdapter(
             child: SizedBox(height: 16 + MediaQuery.paddingOf(context).bottom),
@@ -678,9 +680,8 @@ class _TodayGlassPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final estimateMinutes = totalDue > 0
-        ? (totalDue * _secondsPerItem / 60).ceil()
-        : 0;
+    final estimateMinutes =
+        totalDue > 0 ? (totalDue * _secondsPerItem / 60).ceil() : 0;
 
     return Semantics(
       container: true,
@@ -712,14 +713,13 @@ class _TodayGlassPanel extends StatelessWidget {
                   Text(
                     '$totalDue',
                     key: const Key('play-today-hero-number'),
-                    style:
-                        AppTextStyles.metricHero(
-                          context,
-                          color: TurnaTheme.brandTealDark,
-                        ).copyWith(
-                          fontSize: 46,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
+                    style: AppTextStyles.metricHero(
+                      context,
+                      color: TurnaTheme.brandTealDark,
+                    ).copyWith(
+                      fontSize: 46,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                   const SizedBox(width: AppSpacing.xs + 2),
                   Text(

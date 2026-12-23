@@ -2851,4 +2851,60 @@ class AppStrings {
       '$received / $total 字节';
 
   static String cosmeticCompletionStaticLabel(String label) => '$label（静态效果）';
+
+  // ── Signed remote updates ──
+  static String get settingsAdvancedAppUpdatesTitle => '应用更新';
+  static String get settingsAdvancedAppUpdatesSubtitle => '更新通道、版本检查与回滚';
+  static String get appUpdatesTitle => '应用更新';
+  static String get appUpdatesSubtitle => '从云端通道获取签名更新';
+  static String get appUpdatesChannelLabel => '更新通道';
+  static String get appUpdatesActiveVersionLabel => '当前版本';
+  static String get appUpdatesLastCheckLabel => '上次检查';
+  static String get appUpdatesMediaCacheLabel => '媒体缓存';
+  static String appUpdatesMediaCacheSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  static String get appUpdatesNotesLabel => '更新说明';
+  static String get appUpdatesCheckNow => '检查更新';
+  static String get appUpdatesPreview => '预览';
+  static String get appUpdatesApplyPending => '应用待定更新';
+  static String get appUpdatesRollback => '回滚上一版本';
+  static String get appUpdatesBuiltinVersion => '内置版本';
+  static String get appUpdatesNotChecked => '尚未检查';
+  static String get appUpdatesAutoApply => '自动下载并应用';
+  static String get appUpdatesDevSection => '开发通道（仅调试可用）';
+  static String get appUpdatesDevEndpointLabel => '开发通道地址';
+  static String get appUpdatesSaveEndpoint => '保存地址';
+  static String get appUpdatesDeviceIdLabel => '设备 ID';
+  static String get appUpdatesPhaseChecking => '正在检查更新…';
+  static String get appUpdatesPhaseDownloading => '正在下载更新…';
+  static String get appUpdatesPhaseValidating => '正在校验更新…';
+  static String get appUpdatesPhaseApplying => '正在应用更新…';
+  static String get appUpdatesPhaseRollingBack => '正在回滚…';
+  static String appUpdatesProgress(int received, int total) =>
+      total > 0 ? '$received / $total 字节' : '$received 字节';
+
+  // ── Remote-defined settings ──
+  static String get settingsRemoteSectionTitle => '云端设置';
+  static String get settingsRemoteReset => '恢复默认';
+  static String get settingsRemoteOutOfRangeNote => '当前值与云端推荐范围不同，已保留本地选择。';
+
+  // ── Declarative feature bundles ──
+  static String get featureEntriesSectionTitle => '云端功能';
+  static String get featurePageUnavailableTitle => '功能不可用';
+  static String get featurePageMissingTitle => '找不到页面';
+  static String get featurePageMissingBody => '该功能页已不可用或尚未加载。';
+  static String get featureUnsupportedBlockTitle => '无法显示的内容';
+  static String featureUnsupportedBlock(String kind) => '暂不支持的内容类型：$kind';
+  static String get featureSelfCheckCorrect => '回答正确';
+  static String get featureSelfCheckIncorrect => '回答不正确';
+  static String get featureOpenUrlConfirmTitle => '打开外部链接？';
+  static String featureOpenUrlConfirmMessage(String url) => '将使用外部浏览器打开：$url';
+  static String get featureOpenUrlAction => '打开';
+  static String get featureSettingApplied => '设置已更新';
+  static String get featureSettingRejected => '当前设置不可用';
+  static String get featureActionUnavailable => '该操作暂不可用';
 }

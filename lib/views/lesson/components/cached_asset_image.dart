@@ -10,6 +10,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 // Project imports:
 import 'package:turna/application/course_pack/course_pack_media.dart';
 import 'package:turna/core/theme.dart';
+import 'package:turna/service/remote_update/media_resolver.dart';
 
 /// A memory-bounded image for interaction prompts.
 ///
@@ -33,37 +34,39 @@ class CachedAssetImage extends StatefulWidget {
 }
 
 class _CachedAssetImageState extends State<CachedAssetImage> {
-  Future<String?>? _packPath;
+  Future<String?>? _localPath;
 
   @override
   void initState() {
     super.initState();
-    _resolvePackPath();
+    _resolveLocalPath();
   }
 
   @override
   void didUpdateWidget(covariant CachedAssetImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.asset != widget.asset) _resolvePackPath();
+    if (oldWidget.asset != widget.asset) _resolveLocalPath();
   }
 
-  void _resolvePackPath() {
-    _packPath = CoursePackMedia.isPackAsset(widget.asset)
-        ? CoursePackMedia.resolveFile(widget.asset)
-        : null;
+  void _resolveLocalPath() {
+    final asset = widget.asset;
+    _localPath =
+        CoursePackMedia.isPackAsset(asset) || MediaResolver.isRemoteMedia(asset)
+            ? MediaResolver.resolveFile(asset)
+            : null;
   }
 
   @override
   Widget build(BuildContext context) {
     final dpr = MediaQuery.devicePixelRatioOf(context);
-    final cacheWidth = (MediaQuery.sizeOf(context).width.clamp(0, 600) * dpr)
-        .round();
+    final cacheWidth =
+        (MediaQuery.sizeOf(context).width.clamp(0, 600) * dpr).round();
     final cacheHeight = (widget.maxHeight * dpr).round();
     final isSvg = widget.asset.toLowerCase().endsWith('.svg');
-    final packPath = _packPath;
-    if (packPath != null) {
+    final localPath = _localPath;
+    if (localPath != null) {
       return FutureBuilder<String?>(
-        future: packPath,
+        future: localPath,
         builder: (context, snapshot) {
           final path = snapshot.data;
           if (path == null) return const SizedBox.shrink();

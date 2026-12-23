@@ -13,6 +13,7 @@ import 'package:drift/drift.dart' hide Expression;
 import 'package:turna/application/language_registry.dart';
 import 'package:turna/core/logger.dart';
 import 'package:turna/courses/bundled_media_paths.dart';
+import 'package:turna/service/remote_update/media_resolver.dart';
 import 'package:turna/courses/course_content_source.dart';
 import 'package:turna/courses/course_loader.dart';
 import 'package:turna/courses/course_validator.dart';
@@ -428,6 +429,9 @@ class DatabaseSeeder {
     required Map<String, dynamic> index,
   }) async {
     final code = language.code;
+    await MediaResolver.prepareLogicalIndex();
+    String? resolveMedia(String relative) =>
+        MediaResolver.resolveLogicalMediaRef(relative, languageCode: code);
     final vocabRaw = await _loadAsset(CourseLoader.vocabAssetFor(code));
     final vocab = parseVocabulary(vocabRaw);
     final grammarPoints = await _loadGrammarPointsAsset(code);
@@ -473,9 +477,22 @@ class DatabaseSeeder {
       }
       throw CourseValidationException(poolErrors);
     }
-    await _seedSections(language, index: index, vocab: vocab);
-    await _seedGrammarPoints(language, grammarPoints);
-    await _seedExpressions(language, expressions);
+    await _seedSections(
+      language,
+      index: index,
+      vocab: vocab,
+      resolveMedia: resolveMedia,
+    );
+    await _seedGrammarPoints(
+      language,
+      grammarPoints,
+      resolveMedia: resolveMedia,
+    );
+    await _seedExpressions(
+      language,
+      expressions,
+      resolveMedia: resolveMedia,
+    );
   }
 
   /// Every id in [table] owned by another non-Anki language — the prime set
@@ -496,6 +513,7 @@ class DatabaseSeeder {
     LanguageDescriptor language, {
     required Map<String, dynamic> index,
     required List<WordEntry> vocab,
+    MediaRefResolver? resolveMedia,
   }) async {
     final entries = (index['sections'] as List).cast<Map<String, dynamic>>();
     final code = language.code;
@@ -512,7 +530,13 @@ class DatabaseSeeder {
             term: Value(w.term),
             translation: Value(w.translation),
             pronunciation: Value(w.pronunciation),
-            audioAsset: Value(rewriteBundledMediaRef(w.audioAsset, baseDir)),
+            audioAsset: Value(
+              rewriteBundledMediaRef(
+                w.audioAsset,
+                baseDir,
+                resolveMedia: resolveMedia,
+              ),
+            ),
             pos: Value(PosTag.parse(w.pos)?.name),
             tags: Value(jsonEncode(w.tags)),
           ),
@@ -673,7 +697,11 @@ class DatabaseSeeder {
                   languageCode: Value(code),
                   contentJson: Value(
                     jsonEncode(
-                      rewriteBundledMediaTree(l.content.toJson(), baseDir),
+                      rewriteBundledMediaTree(
+                        l.content.toJson(),
+                        baseDir,
+                        resolveMedia: resolveMedia,
+                      ),
                     ),
                   ),
                 ),
@@ -781,8 +809,9 @@ class DatabaseSeeder {
 
   Future<void> _seedGrammarPoints(
     LanguageDescriptor language,
-    List<GrammarPoint> points,
-  ) async {
+    List<GrammarPoint> points, {
+    MediaRefResolver? resolveMedia,
+  }) async {
     if (points.isEmpty) return;
     final code = language.code;
 
@@ -802,6 +831,7 @@ class DatabaseSeeder {
                 rewriteBundledMediaTree(
                   gp.practiceItems.map((i) => i.toJson()).toList(),
                   CourseLoader.baseDirFor(code),
+                  resolveMedia: resolveMedia,
                 ),
               ),
             ),
@@ -815,8 +845,9 @@ class DatabaseSeeder {
 
   Future<void> _seedExpressions(
     LanguageDescriptor language,
-    List<Expression> expressions,
-  ) async {
+    List<Expression> expressions, {
+    MediaRefResolver? resolveMedia,
+  }) async {
     if (expressions.isEmpty) return;
     final code = language.code;
 
@@ -832,7 +863,10 @@ class DatabaseSeeder {
             pronunciation: Value(e.pronunciation),
             audioAsset: Value(
               rewriteBundledMediaRef(
-                  e.audioAsset, CourseLoader.baseDirFor(code)),
+                e.audioAsset,
+                CourseLoader.baseDirFor(code),
+                resolveMedia: resolveMedia,
+              ),
             ),
             tags: Value(jsonEncode(e.tags)),
           ),

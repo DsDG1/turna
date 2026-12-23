@@ -20,6 +20,7 @@ import 'package:turna/domain/audio/vocab_audio_resolver.dart';
 import 'package:turna/domain/course/language_codes.dart';
 import 'package:turna/gen/assets.gen.dart';
 import 'package:turna/service/audio_backend.dart';
+import 'package:turna/service/remote_update/media_resolver.dart';
 import 'package:turna/service/speech_backend.dart';
 import 'package:turna/service/tts_availability_checker.dart';
 
@@ -495,14 +496,16 @@ class AudioController {
   }
 
   Future<TtsSpeakResult> _speakWordWithResult(String wordId) async {
-    if (CoursePackMedia.isPackAsset(wordId)) {
-      return _mediaSpeakResult(await playCoursePackMedia(wordId));
+    if (CoursePackMedia.isPackAsset(wordId) ||
+        MediaResolver.isRemoteMedia(wordId)) {
+      return _mediaSpeakResult(await playMediaRef(wordId));
     }
     final resolved = _vocabAudioResolver.resolve(wordId);
     final asset = resolved.audioAsset;
     if (asset != null && asset.isNotEmpty) {
-      if (CoursePackMedia.isPackAsset(asset)) {
-        if (await playCoursePackMedia(asset)) {
+      if (CoursePackMedia.isPackAsset(asset) ||
+          MediaResolver.isRemoteMedia(asset)) {
+        if (await playMediaRef(asset)) {
           return const TtsSpeakResult(source: TtsSpeakSource.system);
         }
         // Extracted media missing (e.g. backup restored without the
@@ -574,6 +577,22 @@ class AudioController {
     }
   }
 
+  /// Play a pack or remote update media ref (`turnapack://` / `turna-media://`).
+  Future<bool> playMediaRef(String ref) async {
+    if (CoursePackMedia.isPackAsset(ref)) return playCoursePackMedia(ref);
+    if (!MediaResolver.isRemoteMedia(ref)) return false;
+    try {
+      final path = await MediaResolver.resolveFile(ref);
+      if (path == null) return false;
+      await _speech.stop();
+      await _speech.playFile(path);
+      return true;
+    } catch (e) {
+      logger.w('Error playing remote media: $e');
+      return false;
+    }
+  }
+
   /// Listen-only / mixed content helper: [audioAsset] may be an asset path,
   /// a bundled listening id, or a logical word id. Path detection lives here
   /// so renderers only call this (or plain [speak] / [speakFromAsset] /
@@ -608,8 +627,9 @@ class AudioController {
     final text = transcript.trim();
 
     if (asset != null && asset.isNotEmpty) {
-      if (CoursePackMedia.isPackAsset(asset)) {
-        if (await playCoursePackMedia(asset)) {
+      if (CoursePackMedia.isPackAsset(asset) ||
+          MediaResolver.isRemoteMedia(asset)) {
+        if (await playMediaRef(asset)) {
           return const TtsSpeakResult(source: TtsSpeakSource.system);
         }
         if (text.isNotEmpty) return speakWithResult(text);

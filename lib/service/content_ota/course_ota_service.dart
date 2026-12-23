@@ -1,9 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -12,6 +10,10 @@ import 'package:turna/courses/course_content_source.dart';
 import 'package:turna/domain/course/language_codes.dart';
 import 'package:turna/service/content_ota/course_ota_models.dart';
 import 'package:turna/service/remote_backup/archive_io.dart';
+import 'package:turna/service/remote_update/archive_extract.dart';
+import 'package:turna/service/remote_update/atomic_directory_install.dart';
+import 'package:turna/service/remote_update/release_downloader.dart';
+import 'package:turna/service/remote_update/update_url_policy.dart';
 
 export 'course_ota_models.dart';
 
@@ -29,26 +31,55 @@ typedef CourseOtaRename = Future<void> Function(
 /// `CourseProvider.refreshBuiltinContent` so the existing progress policy and
 /// study/backup gates remain authoritative.
 class CourseOtaService {
-  CourseOtaService({
+  factory CourseOtaService({
     http.Client? client,
     Future<Directory> Function()? updatesDirectory,
     Future<CourseContentVersion> Function(String languageCode)? currentVersion,
     void Function(String languageCode)? invalidateSource,
     CourseOtaRename? renameDirectory,
-    this.allowInsecureHttp = false,
-  })  : _client = client ?? http.Client(),
-        _ownsClient = client == null,
-        _updatesDirectory = updatesDirectory ?? _defaultUpdatesDirectory,
-        _currentVersion =
-            currentVersion ?? CourseContentSource.instance.versionFor,
-        _invalidateSource = invalidateSource ??
-            ((code) => CourseContentSource.instance.invalidate(code)),
-        _renameDirectory = renameDirectory ?? _defaultRename;
+    bool allowInsecureHttp = false,
+  }) {
+    final resolvedClient = client ?? http.Client();
+    final urlPolicy = UpdateUrlPolicy(allowInsecureHttp: allowInsecureHttp);
+    return CourseOtaService._(
+      client: resolvedClient,
+      ownsClient: client == null,
+      updatesDirectory: updatesDirectory ?? _defaultUpdatesDirectory,
+      currentVersion: currentVersion ?? CourseContentSource.instance.versionFor,
+      invalidateSource: invalidateSource ??
+          ((code) => CourseContentSource.instance.invalidate(code)),
+      renameDirectory: renameDirectory,
+      allowInsecureHttp: allowInsecureHttp,
+      urlPolicy: urlPolicy,
+    );
+  }
+
+  CourseOtaService._({
+    required http.Client client,
+    required bool ownsClient,
+    required Future<Directory> Function() updatesDirectory,
+    required Future<CourseContentVersion> Function(String) currentVersion,
+    required void Function(String) invalidateSource,
+    required CourseOtaRename? renameDirectory,
+    required this.allowInsecureHttp,
+    required UpdateUrlPolicy urlPolicy,
+  })  : _client = client,
+        _ownsClient = ownsClient,
+        _updatesDirectory = updatesDirectory,
+        _currentVersion = currentVersion,
+        _invalidateSource = invalidateSource,
+        _urlPolicy = urlPolicy,
+        _downloader = ReleaseDownloader(
+          client: client,
+          urlPolicy: urlPolicy,
+        ),
+        _installer = AtomicDirectoryInstaller(
+          rename: renameDirectory ?? _defaultRename,
+        );
 
   static const int maxFeedBytes = 1024 * 1024;
   static const int maxPackageBytes = 80 * 1024 * 1024;
   static const int maxUncompressedBytes = 200 * 1024 * 1024;
-  static const Duration _connectTimeout = Duration(seconds: 30);
 
   /// Explicit opt-in for debug/LAN use. HTTPS is always required otherwise.
   final bool allowInsecureHttp;
@@ -58,7 +89,9 @@ class CourseOtaService {
   final Future<Directory> Function() _updatesDirectory;
   final Future<CourseContentVersion> Function(String) _currentVersion;
   final void Function(String) _invalidateSource;
-  final CourseOtaRename _renameDirectory;
+  final UpdateUrlPolicy _urlPolicy;
+  final ReleaseDownloader _downloader;
+  final AtomicDirectoryInstaller _installer;
   final Map<String, Future<void>> _operations = {};
 
   Future<CourseOtaResult> updateFromUrl(
@@ -248,48 +281,15 @@ class CourseOtaService {
   }
 
   Future<void> _extractJsonPackage(File package, Directory destination) async {
-    final Archive archive;
+    final extractor = SafeArchiveExtractor(
+      label: '课程包',
+      allowedExtensions: const {'.json'},
+      maxUncompressedBytes: maxUncompressedBytes,
+    );
     try {
-      archive = ZipDecoder().decodeBytes(await package.readAsBytes());
-    } catch (error) {
-      throw CourseOtaException('课程包不是有效 ZIP', cause: error);
-    }
-    final names = <String>{};
-    var totalBytes = 0;
-    for (final entry in archive) {
-      if (!entry.isFile) continue;
-      final name = entry.name;
-      _validateZipEntryName(name);
-      if (!name.toLowerCase().endsWith('.json')) {
-        throw CourseOtaException('课程包只能包含 JSON 文件: $name');
-      }
-      if (!names.add(name.toLowerCase())) {
-        throw CourseOtaException('课程包包含重复路径: $name');
-      }
-      final content = entry.content as List<int>;
-      totalBytes += content.length;
-      if (totalBytes > maxUncompressedBytes) {
-        throw const CourseOtaException('课程包解压后超过 200 MB 限制');
-      }
-      final output = File(p.joinAll([destination.path, ...name.split('/')]));
-      if (!p.isWithin(destination.path, output.path)) {
-        throw const CourseOtaException('课程包路径越界');
-      }
-      await output.parent.create(recursive: true);
-      await output.writeAsBytes(content, flush: true);
-    }
-  }
-
-  static void _validateZipEntryName(String name) {
-    if (name.isEmpty ||
-        name.startsWith('/') ||
-        name.contains('\\') ||
-        name.contains(':') ||
-        name.codeUnits.any((unit) => unit < 32) ||
-        name
-            .split('/')
-            .any((part) => part.isEmpty || part == '.' || part == '..')) {
-      throw CourseOtaException('课程包包含不安全路径: $name');
+      await extractor.extractZip(package, destination);
+    } on UpdateArchiveException catch (error) {
+      throw CourseOtaException(error.message, cause: error.cause);
     }
   }
 
@@ -300,51 +300,23 @@ class CourseOtaService {
     String code,
   ) async {
     final backup = Directory(p.join(root.path, '$code.backup'));
-    if (await backup.exists()) {
-      throw const CourseOtaException('存在未恢复的课程备份，请先重试更新');
-    }
-    var oldMoved = false;
-    if (await target.exists()) {
-      await _renameDirectory(target, backup);
-      oldMoved = true;
-    }
     try {
-      await _renameDirectory(content, target);
-    } catch (error) {
-      if (oldMoved && await backup.exists() && !await target.exists()) {
-        try {
-          await _renameDirectory(backup, target);
-        } catch (rollbackError, stackTrace) {
-          // Keep the backup for boot/next-update recovery; never delete it.
-          logger.w(
-            'Course OTA rollback failed; backup retained',
-            error: rollbackError,
-            stackTrace: stackTrace,
-          );
-        }
-      }
-      throw CourseOtaException('课程目录切换失败，旧版本已保留', cause: error);
-    }
-    if (await backup.exists()) {
-      try {
-        await backup.delete(recursive: true);
-      } catch (error) {
-        // Both directories are valid; recovery keeps the new target next time.
-        logger.w('Failed to remove old course backup', error: error);
-      }
+      await _installer.install(
+        content: content,
+        target: target,
+        backup: backup,
+        backupPendingMessage: '存在未恢复的课程备份，请先重试更新',
+        switchFailedMessage: '课程目录切换失败，旧版本已保留',
+      );
+    } on AtomicDirectoryException catch (error) {
+      throw CourseOtaException(error.message, cause: error.cause);
     }
   }
 
   Future<void> _recoverInterruptedInstall(Directory root, String code) async {
     final target = Directory(p.join(root.path, code));
     final backup = Directory(p.join(root.path, '$code.backup'));
-    if (await backup.exists()) {
-      if (await target.exists()) {
-        await backup.delete(recursive: true);
-      } else {
-        await _renameDirectory(backup, target);
-      }
-    }
+    await _installer.recover(target: target, backup: backup);
     await for (final entity in root.list(followLinks: false)) {
       if (p.basename(entity.path).startsWith('$code.tmp-')) {
         await entity.delete(recursive: true);
@@ -352,21 +324,14 @@ class CourseOtaService {
     }
   }
 
-  Future<({List<int> bytes, Uri uri})> _getBytes(Uri uri, int limit) async {
-    final fetched = await _send(uri);
-    final response = fetched.response;
-    if (response.contentLength != null && response.contentLength! > limit) {
-      await response.stream.drain<void>();
-      throw const CourseOtaException('课程清单过大');
+  Future<DownloadedBytes> _getBytes(Uri uri, int limit) async {
+    try {
+      return await _downloader.getBytes(uri, limit: limit);
+    } on UpdateDownloadException catch (error) {
+      throw CourseOtaException(error.message, cause: error.cause);
+    } on UpdateUrlException catch (error) {
+      throw CourseOtaException(error.message, cause: error.cause);
     }
-    final bytes = BytesBuilder(copy: false);
-    await for (final chunk in response.stream) {
-      bytes.add(chunk);
-      if (bytes.length > limit) {
-        throw const CourseOtaException('课程清单过大');
-      }
-    }
-    return (bytes: bytes.takeBytes(), uri: fetched.uri);
   }
 
   Future<void> _downloadToFile(
@@ -375,135 +340,27 @@ class CourseOtaService {
     required int expectedTotal,
     required CourseOtaProgress onProgress,
   }) async {
-    final fetched = await _send(uri);
-    final response = fetched.response;
-    final contentLength = response.contentLength;
-    final total = expectedTotal > 0
-        ? expectedTotal
-        : (contentLength != null && contentLength > 0 ? contentLength : 0);
-    if (total > maxPackageBytes ||
-        (expectedTotal > 0 &&
-            contentLength != null &&
-            contentLength >= 0 &&
-            contentLength != expectedTotal)) {
-      await response.stream.drain<void>();
-      throw const CourseOtaException('课程包大小与清单或下载限制不一致');
-    }
-    final sink = destination.openWrite();
-    var received = 0;
     try {
-      await for (final chunk in response.stream) {
-        received += chunk.length;
-        if (received > maxPackageBytes ||
-            (expectedTotal > 0 && received > expectedTotal)) {
-          throw const CourseOtaException('课程包超过清单声明的大小');
-        }
-        sink.add(chunk);
-        onProgress(received, total);
-      }
-      await sink.flush();
-      await sink.close();
-    } catch (_) {
-      try {
-        await sink.close();
-      } catch (_) {
-        // Best-effort cleanup after the original transport failure.
-      }
-      rethrow;
+      await _downloader.downloadToFile(
+        uri,
+        destination,
+        expectedTotal: expectedTotal,
+        maxBytes: maxPackageBytes,
+        onProgress: (received, total) => onProgress(received, total),
+      );
+    } on UpdateDownloadException catch (error) {
+      throw CourseOtaException(error.message, cause: error.cause);
+    } on UpdateUrlException catch (error) {
+      throw CourseOtaException(error.message, cause: error.cause);
     }
-    if (expectedTotal > 0 && received != expectedTotal) {
-      throw const CourseOtaException('课程包下载不完整');
-    }
-    if (contentLength != null &&
-        contentLength >= 0 &&
-        received != contentLength) {
-      throw const CourseOtaException('课程包下载不完整');
-    }
-  }
-
-  Future<({http.StreamedResponse response, Uri uri})> _send(Uri initial) async {
-    var uri = initial;
-    for (var redirects = 0; redirects <= 5; redirects++) {
-      uri = _resolveUrl(uri.toString());
-      final request = http.Request('GET', uri)..followRedirects = false;
-      final response = await _client.send(request).timeout(_connectTimeout);
-      if (_isRedirect(response.statusCode)) {
-        if (redirects == 5) {
-          await response.stream.drain<void>();
-          throw const CourseOtaException('课程下载重定向次数过多');
-        }
-        final location = response.headers[HttpHeaders.locationHeader];
-        if (location == null) {
-          await response.stream.drain<void>();
-          throw const CourseOtaException('课程下载重定向缺少目标地址');
-        }
-        await response.stream.drain<void>();
-        uri = _resolveUrl(location, base: uri);
-        continue;
-      }
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        await response.stream.drain<void>();
-        throw CourseOtaException('课程下载失败（HTTP ${response.statusCode}）');
-      }
-      return (response: response, uri: uri);
-    }
-    throw StateError('unreachable');
   }
 
   Uri _resolveUrl(String raw, {Uri? base}) {
-    if (raw.isEmpty ||
-        raw.contains('\\') ||
-        raw.codeUnits.any((unit) => unit <= 32 || unit == 127)) {
-      throw const CourseOtaException('课程下载地址无效');
-    }
-    final Uri parsed;
-    final Uri uri;
     try {
-      parsed = Uri.parse(raw);
-      uri = base == null ? parsed : base.resolveUri(parsed);
-      // Accessing port also validates malformed/overflowing port values.
-      final _ = uri.port;
-    } on FormatException catch (error) {
-      throw CourseOtaException('课程下载地址无效', cause: error);
-    } on UnsupportedError catch (error) {
-      throw CourseOtaException('课程下载地址无效', cause: error);
+      return _urlPolicy.resolve(raw, base: base);
+    } on UpdateUrlException catch (error) {
+      throw CourseOtaException(error.message, cause: error.cause);
     }
-    if ((uri.scheme != 'https' && uri.scheme != 'http') ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty ||
-        uri.hasQuery ||
-        uri.hasFragment) {
-      throw const CourseOtaException('课程下载地址必须为无凭据、无查询参数的 HTTPS URL');
-    }
-    if (uri.scheme == 'http' &&
-        (!allowInsecureHttp || !_isLoopbackOrPrivateHost(uri.host))) {
-      throw const CourseOtaException('HTTP 仅允许显式启用并用于回环或局域网地址');
-    }
-    return uri;
-  }
-
-  static bool _isRedirect(int statusCode) =>
-      statusCode == 301 ||
-      statusCode == 302 ||
-      statusCode == 303 ||
-      statusCode == 307 ||
-      statusCode == 308;
-
-  static bool _isLoopbackOrPrivateHost(String host) {
-    final normalized = host.toLowerCase();
-    if (normalized == 'localhost' || normalized.endsWith('.local')) return true;
-    final address = InternetAddress.tryParse(normalized);
-    if (address == null || address.isLoopback || address.isLinkLocal) {
-      return address != null;
-    }
-    if (address.type == InternetAddressType.IPv4) {
-      final parts = normalized.split('.').map(int.parse).toList();
-      return parts[0] == 10 ||
-          (parts[0] == 172 && parts[1] >= 16 && parts[1] <= 31) ||
-          (parts[0] == 192 && parts[1] == 168);
-    }
-    final firstByte = int.tryParse(normalized.split(':').first, radix: 16);
-    return firstByte != null && firstByte & 0xfe00 == 0xfc00;
   }
 
   static Future<Directory> _defaultUpdatesDirectory() async {

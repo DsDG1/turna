@@ -15,6 +15,7 @@ import 'package:turna/core/turna_icon_id.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/l10n/app_strings.dart';
 import 'package:turna/views/settings/components/settings_common.dart';
+import 'package:turna/views/settings/components/remote_settings_section.dart';
 import 'package:turna/views/settings/components/settings_course_restore_tile.dart';
 import 'package:turna/views/settings/components/settings_course_update_tile.dart';
 import 'package:turna/views/settings/components/settings_learning_section.dart';
@@ -46,8 +47,7 @@ class _LearningSettingsPageState extends State<LearningSettingsPage> {
     final confirmed = await showTurnaConfirmDialog(
       context: context,
       title: AppStrings.settingsResetLearningDefaultsDialogTitle,
-      message:
-          '${AppStrings.settingsResetLearningDefaultsDialogMessage}\n\n'
+      message: '${AppStrings.settingsResetLearningDefaultsDialogMessage}\n\n'
           '${AppStrings.settingsResetLearningKeptScopes(ResetLearningSettingsCommand.notResetScopes)}',
       confirmLabel: AppStrings.settingsResetLearningDefaultsConfirm,
       destructive: true,
@@ -122,7 +122,7 @@ class _LearningSettingsPageState extends State<LearningSettingsPage> {
                 ),
               ],
             ),
-            const SizedBox(height: 24),
+            const RemoteSettingsSection(destinationId: 'learning'),
           ],
         ),
       ),
