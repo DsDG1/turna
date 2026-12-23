@@ -22,6 +22,7 @@ import 'package:turna/application/mistake_provider.dart';
 import 'package:turna/application/settings_provider.dart';
 import 'package:turna/application/srs_provider.dart';
 import 'package:turna/application/study_stats_provider.dart';
+import 'package:turna/application/update/feature_flags.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/l10n/app_strings.dart';
 import 'package:turna/routing/routing.gr.dart';
@@ -198,8 +199,8 @@ class _HomePageState extends State<HomePage> {
     final version = _contentUpdateVersion;
     if (version == null) return;
     await context.read<CourseProvider>().acknowledgeSpecificContentVersion(
-      version,
-    );
+          version,
+        );
     if (mounted) setState(() => _contentUpdateVersion = null);
   }
 
@@ -252,6 +253,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    final flags = _maybeProviderWatch<FeatureFlags>(context);
     final mq = MediaQuery.of(context);
     final bg = currentIndex == 0
         ? TurnaTheme.scaffoldBg(context)
@@ -289,7 +291,8 @@ class _HomePageState extends State<HomePage> {
           ),
           child: Column(
             children: [
-              if (_contentUpdateVersion != null)
+              if ((flags?.homeBannerEnabled ?? true) &&
+                  _contentUpdateVersion != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                     AppSpacing.pageMarginCompact,
@@ -417,5 +420,13 @@ class _HomePageState extends State<HomePage> {
       _hidePolicy.reveal();
       _visited[index] = true;
     });
+  }
+}
+
+T? _maybeProviderWatch<T>(BuildContext context) {
+  try {
+    return context.watch<T>();
+  } on ProviderNotFoundException {
+    return null;
   }
 }

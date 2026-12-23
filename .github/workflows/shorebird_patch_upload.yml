@@ -1,0 +1,148 @@
+name: Shorebird Code Patch (Self-Hosted Mirror)
+
+# Manual-only workflow for building a Dart patch against Shorebird Cloud on an
+# isolated mirror track and mirroring it to a self-hosted patch server.
+# Never triggered by tag pushes. Requires an existing Shorebird-compatible
+# baseline release built with the same RSA public key.
+#
+# Required GitHub Secrets:
+#   SHOREBIRD_TOKEN           - Shorebird Cloud CI token for building on Shorebird Cloud
+#   PATCH_UPLOAD_TOKEN        - Scoped Bearer API token (patches:upload) for upload_url
+#   PATCH_SIGNING_PUBLIC_KEY  - RSA public key PEM (matching shorebird.yaml patch_public_key)
+#   PATCH_SIGNING_PRIVATE_KEY - RSA private key PEM (or configure --sign-cmd / KMS externally)
+#
+# Optional GitHub Variables:
+#   SHOREBIRD_HOSTED_URL      - Defaults to https://api.shorebird.dev (Shorebird Cloud)
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Target platform to patch
+        required: true
+        type: choice
+        options:
+          - android
+          - ios
+        default: android
+      release_version:
+        description: Existing baseline release version (e.g. 0.9.1)
+        required: true
+        type: string
+      track:
+        description: Logical rollout track label recorded with uploaded metadata
+        required: false
+        type: string
+        default: stable
+      upload_url:
+        description: Full HTTPS URL of /admin/api/v1/code-patches on your server
+        required: true
+        type: string
+      arch:
+        description: Shorebird target architecture reported by devices
+        required: false
+        type: string
+        default: aarch64
+
+concurrency:
+  group: shorebird-patch-${{ inputs.platform }}-${{ inputs.release_version }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mirror_patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      SHOREBIRD_HOSTED_URL: ${{ vars.SHOREBIRD_HOSTED_URL || 'https://api.shorebird.dev' }}
+      SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up NDK (android)
+        if: inputs.platform == 'android'
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r28c
+
+      - name: Set up Rust (android native bridge)
+        if: inputs.platform == 'android'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk (android)
+        if: inputs.platform == 'android'
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Fetch pinned protoc (android)
+        if: inputs.platform == 'android'
+        run: bash native/turna_anki_core/build-android/fetch_protoc.sh
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.5
+          cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Official Shorebird installer; installs into ~/.shorebird/bin and does not
+      # touch the project's Flutter SDK. Pin SHOREBIRD_VERSION via repository
+      # variable if you want an exact Shorebird CLI revision.
+      - name: Install Shorebird CLI
+        env:
+          SHOREBIRD_VERSION: ${{ vars.SHOREBIRD_VERSION }}
+        run: |
+          curl --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/shorebirdtech/install/main/install.sh -sSf | bash
+          echo "$HOME/.shorebird/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch Flutter dependencies
+        run: flutter pub get
+
+      - name: Write ephemeral signing keys to runner temp
+        env:
+          PATCH_PUB_PEM: ${{ secrets.PATCH_SIGNING_PUBLIC_KEY }}
+          PATCH_PRIV_PEM: ${{ secrets.PATCH_SIGNING_PRIVATE_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$PATCH_PUB_PEM" > "$RUNNER_TEMP/patch_sign.pub"
+          printf '%s\n' "$PATCH_PRIV_PEM" > "$RUNNER_TEMP/patch_sign.pem"
+
+      - name: Build mirror patch and upload
+        env:
+          PATCH_UPLOAD_TOKEN: ${{ secrets.PATCH_UPLOAD_TOKEN }}
+          INPUT_PLATFORM: ${{ inputs.platform }}
+          INPUT_ARCH: ${{ inputs.arch }}
+          INPUT_TRACK: ${{ inputs.track }}
+          INPUT_RELEASE_VERSION: ${{ inputs.release_version }}
+          INPUT_UPLOAD_URL: ${{ inputs.upload_url }}
+        run: |
+          python3 tool/publish_shorebird_patch.py \
+            --platform "$INPUT_PLATFORM" \
+            --arch "$INPUT_ARCH" \
+            --track "$INPUT_TRACK" \
+            --release-version "$INPUT_RELEASE_VERSION" \
+            --upload-url "$INPUT_UPLOAD_URL" \
+            --public-key-path "$RUNNER_TEMP/patch_sign.pub" \
+            --private-key-path "$RUNNER_TEMP/patch_sign.pem"
+
+      - name: Remove ephemeral signing keys
+        if: always()
+        run: rm -f "$RUNNER_TEMP/patch_sign.pub" "$RUNNER_TEMP/patch_sign.pem"

@@ -51,6 +51,32 @@ class StagedUpdatePreview {
   final List<FeaturePreviewTarget> featureTargets;
 }
 
+/// Result of [UpdateController.applyStagedWithRefresh].
+class UpdateApplyRefreshResult {
+  const UpdateApplyRefreshResult({
+    required this.applied,
+    this.deferred = false,
+    this.release,
+    this.message,
+  });
+
+  final bool applied;
+  final bool deferred;
+  final UpdateReleaseRef? release;
+  final String? message;
+}
+
+/// Thrown when apply-time refresh fails and rollback has been attempted.
+class UpdateApplyRefreshException extends UpdateEngineException {
+  const UpdateApplyRefreshException(
+    super.message, {
+    required this.rolledBack,
+    super.cause,
+  });
+
+  final bool rolledBack;
+}
+
 /// UI-facing state machine around [UpdateEngine].
 class UpdateController extends ChangeNotifier {
   UpdateController({
@@ -418,20 +444,70 @@ class UpdateController extends ChangeNotifier {
     }
   }
 
-  Future<void> _applyStagedInternal() async {
-    if (!_engine.hasStaged) {
-      _statusMessage = '没有待应用的更新';
-      return;
+  /// Shared staged-apply path used by manual apply and the foreground command
+  /// coordinator.
+  ///
+  /// Throws [StateError] with `'update_busy'` when manual or another apply is
+  /// already running (`isBusy` can also be polled). When [background] is true,
+  /// user-facing `_phase` / `_statusMessage` / `_receivedBytes` are left alone and
+  /// only disk-derived state is refreshed (with a single `notifyListeners`).
+  ///
+  /// Returns [UpdateApplyRefreshResult] (`applied: false, deferred: true` when
+  /// deferred by study activity). On refresh failure rolls back and throws
+  /// [UpdateApplyRefreshException] carrying `rolledBack`.
+  Future<UpdateApplyRefreshResult> applyStagedWithRefresh({
+    bool updateChannelMeta = true,
+    bool background = false,
+  }) async {
+    if (!_initialized) await init();
+    if (_busy) {
+      throw StateError('update_busy');
     }
-    _phase = UpdateJobPhase.applying;
-    notifyListeners();
+    _busy = true;
+    try {
+      return await _applyStagedCore(
+        updateChannelMeta: updateChannelMeta,
+        background: background,
+      );
+    } finally {
+      _busy = false;
+    }
+  }
+
+  Future<void> _applyStagedInternal() async {
+    await _applyStagedCore(updateChannelMeta: true, background: false);
+  }
+
+  Future<UpdateApplyRefreshResult> _applyStagedCore({
+    required bool updateChannelMeta,
+    required bool background,
+  }) async {
+    if (!_engine.hasStaged) {
+      if (!background) _statusMessage = '没有待应用的更新';
+      return const UpdateApplyRefreshResult(
+        applied: false,
+        message: '没有待应用的更新',
+      );
+    }
+    if (!background) {
+      _phase = UpdateJobPhase.applying;
+      notifyListeners();
+    }
     final outcome = await _engine.applyStaged(
       isBusy: () => _activityGate.isBusy,
+      updateChannelPointerMeta: updateChannelMeta,
     );
     if (!outcome.applied) {
-      _pendingRelease = outcome.release;
-      _statusMessage = outcome.message;
-      return;
+      if (!background) {
+        _pendingRelease = outcome.release;
+        _statusMessage = outcome.message;
+      }
+      return UpdateApplyRefreshResult(
+        applied: false,
+        deferred: true,
+        release: outcome.release,
+        message: outcome.message,
+      );
     }
     try {
       for (final language in outcome.courseLanguages) {
@@ -458,11 +534,31 @@ class UpdateController extends ChangeNotifier {
         }
       }
       await _refreshRemoteConfigSafely();
-      throw UpdateEngineException('应用更新后刷新课程失败，已回滚', cause: error);
+      await _refreshFromDisk();
+      if (!background) {
+        _phase = UpdateJobPhase.idle;
+      }
+      notifyListeners();
+      throw UpdateApplyRefreshException(
+        '应用更新后刷新课程失败，已回滚',
+        rolledBack: rollback.rolledBack,
+        cause: error,
+      );
     }
     _availableManifest = null;
     _pendingRelease = null;
-    _statusMessage = '更新已应用';
+    if (!background) {
+      _statusMessage = '更新已应用';
+    }
+    await _refreshFromDisk();
+    if (!background) {
+      _phase = UpdateJobPhase.idle;
+    }
+    notifyListeners();
+    return UpdateApplyRefreshResult(
+      applied: true,
+      release: outcome.release,
+    );
   }
 
   Future<void> _refreshFromDisk() async {

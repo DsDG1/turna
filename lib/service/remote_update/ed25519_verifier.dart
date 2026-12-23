@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:turna/core/crypto/ed25519.dart';
+import 'package:turna/domain/update/signed_command.dart';
 import 'package:turna/domain/update/release_manifest.dart';
 
 /// Publishes the pinned Ed25519 verification keys injected at build time.
@@ -62,6 +63,51 @@ class ReleaseSignatureVerifier {
       publicKey,
     );
   }
+
+  /// Verifies a `turna-signed-command/1` envelope and parses its payload.
+  ///
+  /// Verifies Ed25519 over the exact [SignedCommandEnvelope.payloadBytes]
+  /// before parsing inner JSON; rejects unknown keys, bad signatures and
+  /// cross-domain payloads (e.g. a signed `turna-release/1` manifest).
+  Future<TurnaCommand> verifyCommandEnvelope(
+    SignedCommandEnvelope envelope,
+  ) async {
+    if (envelope.format != kSignedCommandEnvelopeFormat ||
+        envelope.alg != 'ed25519') {
+      throw const FormatException('Unsupported command envelope format or alg');
+    }
+    final publicKey = _keys[envelope.keyId];
+    if (publicKey == null || publicKey.length != 32) {
+      throw FormatException('Unknown command signing key: ${envelope.keyId}');
+    }
+    if (envelope.signatureBytes.length != 64) {
+      throw const FormatException('Invalid command signature length');
+    }
+    final valid = Ed25519.verify(
+      envelope.payloadBytes,
+      envelope.signatureBytes,
+      publicKey,
+    );
+    if (!valid) {
+      throw const FormatException('Command signature verification failed');
+    }
+    return parseCommandPayload(envelope.payloadBytes);
+  }
+}
+
+/// Dedicated command verifier for dependency injection into coordinators.
+class CommandSignatureVerifier {
+  CommandSignatureVerifier(UpdatePublicKeys keys)
+      : _delegate = ReleaseSignatureVerifier(keys);
+
+  final ReleaseSignatureVerifier _delegate;
+
+  Future<TurnaCommand> verifyCommandEnvelope(
+    SignedCommandEnvelope envelope,
+  ) =>
+      _delegate.verifyCommandEnvelope(envelope);
+
+  bool verify(SignedReleaseEnvelope envelope) => _delegate.verify(envelope);
 }
 
 Uint8List? _decodeKey(String raw) {

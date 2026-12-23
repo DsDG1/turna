@@ -21,6 +21,7 @@ import 'package:turna/application/mistake_provider.dart';
 import 'package:turna/application/play/play_review_eligibility.dart';
 import 'package:turna/application/srs_provider.dart';
 import 'package:turna/application/study_stats_provider.dart';
+import 'package:turna/application/update/feature_flags.dart';
 import 'package:turna/application/weak_word_quiz_assembler.dart';
 import 'package:turna/domain/course/mistake_entry.dart';
 import 'package:turna/domain/update/feature_bundle.dart';
@@ -30,6 +31,7 @@ import 'package:turna/l10n/app_strings.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/service/tab_router.dart';
 import 'package:turna/views/feature/components/remote_feature_entries.dart';
+import 'package:turna/views/feature/components/remote_inline_slots.dart';
 import 'package:turna/views/play/components/info_popup.dart';
 import 'package:turna/views/play/components/play_info_panels.dart';
 import 'package:turna/views/widgets/directory_rows.dart';
@@ -273,6 +275,7 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
   }
 
   Widget _buildHub(BuildContext context) {
+    final flags = _maybeProviderWatch<FeatureFlags>(context);
     final snapshot = _gatherSnapshot(context);
     final totalDue = snapshot.totalDue;
     final ankiCourse = snapshot.ankiCourse;
@@ -447,7 +450,8 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
                   // 智能练习：按错题/弱词生成定制练习（AI 伴学的入排位置）。
                   // 鸿蒙伴生版不随包 AI 模块（华为审核合规，ADR 0056），
                   // 整行不渲染。
-                  if (!isDegraded(OhosDegradation.aiGeneration))
+                  if ((flags?.aiPracticeEnabled ?? true) &&
+                      !isDegraded(OhosDegradation.aiGeneration))
                     Builder(
                       builder: (rowContext) => _PopupAnchor(
                         semanticsLabel: AppStrings.playSmartPracticeTitle,
@@ -499,13 +503,15 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   // 每日挑战原是孤儿路由（功能在、入口丢），在此恢复
-                  // 练习台入口（题目取自已学课时）。
-                  _ToolIndexLink(
-                    label: AppStrings.playDailyTitle,
-                    onTap: () =>
-                        context.router.push(const DailyChallengeRoute()),
-                  ),
-                  const _ToolIndexDot(),
+                  // 练习台入口（题目取自已学课时）。入口与间隔点同生共隐。
+                  if (flags?.dailyChallengeEnabled ?? true) ...[
+                    _ToolIndexLink(
+                      label: AppStrings.playDailyTitle,
+                      onTap: () =>
+                          context.router.push(const DailyChallengeRoute()),
+                    ),
+                    const _ToolIndexDot(),
+                  ],
                   Builder(
                     builder: (linkContext) => _ToolIndexLink(
                       label: AppStrings.playWeakWordsTitle,
@@ -531,6 +537,9 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
                 ],
               ),
             ),
+          ),
+          const SliverToBoxAdapter(
+            child: RemoteInlineSlot(surface: FeatureSurface.playInline),
           ),
           const SliverToBoxAdapter(
             child: RemoteFeatureEntries(surface: FeatureSurface.play),
@@ -680,8 +689,10 @@ class _TodayGlassPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final flags = _maybeProviderWatch<FeatureFlags>(context);
+    final secondsPerItem = flags?.secondsPerItem ?? _secondsPerItem;
     final estimateMinutes =
-        totalDue > 0 ? (totalDue * _secondsPerItem / 60).ceil() : 0;
+        totalDue > 0 ? (totalDue * secondsPerItem / 60).ceil() : 0;
 
     return Semantics(
       container: true,
@@ -880,5 +891,13 @@ class _AnkiDueRetryBar extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+T? _maybeProviderWatch<T>(BuildContext context) {
+  try {
+    return context.watch<T>();
+  } on ProviderNotFoundException {
+    return null;
   }
 }

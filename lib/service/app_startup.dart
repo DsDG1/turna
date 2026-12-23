@@ -16,6 +16,7 @@ import 'package:turna/application/anki_official/official_anki_composition.dart';
 import 'package:turna/application/course_provider.dart';
 import 'package:turna/application/game_provider.dart';
 import 'package:turna/application/settings_provider.dart';
+import 'package:turna/application/update/foreground_update_coordinator.dart';
 import 'package:turna/application/update/update_controller.dart';
 import 'package:turna/core/logger.dart';
 import 'package:turna/core/ohos_target.dart';
@@ -32,15 +33,27 @@ bool _updateStartupNotified = false;
 Future<void> _notifyUpdateStartupReady() async {
   if (_updateStartupNotified) return;
   _updateStartupNotified = true;
-  if (!getIt.isRegistered<UpdateController>()) return;
-  try {
-    await getIt<UpdateController>().onStartupReady();
-  } catch (error, stackTrace) {
-    logger.w(
-      'Update startup hook failed',
-      error: error,
-      stackTrace: stackTrace,
-    );
+  if (getIt.isRegistered<UpdateController>()) {
+    try {
+      await getIt<UpdateController>().onStartupReady();
+    } catch (error, stackTrace) {
+      logger.w(
+        'Update startup hook failed',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+  }
+  if (getIt.isRegistered<ForegroundUpdateCoordinator>()) {
+    try {
+      getIt<ForegroundUpdateCoordinator>().onStartupReady();
+    } catch (error, stackTrace) {
+      logger.w(
+        'Foreground update startup hook failed',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
   }
 }
 

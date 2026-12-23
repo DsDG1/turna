@@ -1,0 +1,23 @@
+# Shorebird configuration bundled as a Flutter asset.
+# IMPORTANT BEFORE FIRST SHOREBIRD BASELINE BUILD:
+# 1. Replace app_id with your own Shorebird app id (create with `shorebird init` or console).
+# 2. Set base_url to your self-hosted Shorebird gateway path (HTTPS required by updater).
+#    Example below is a placeholder domain — change it at deploy time.
+#    Keep SHOREBIRD_HOSTED_URL=https://api.shorebird.dev in CI/shell when running
+#    `shorebird release` or `shorebird patch` against Shorebird Cloud as build factory.
+# 3. Generate your OWN RSA key pair and set patch_public_key below to base64 of
+#    PKCS#1 RSAPublicKey DER (every engine parses PKCS#1; SPKI needs newer engine):
+#      openssl rsa -pubin -in public_key.pem -RSAPublicKey_out -outform DER | openssl base64 -A
+#    Pass --public-key-path on release/patch builds. `strict` with an omitted
+#    patch_public_key cannot verify patch signatures. Never commit private keys.
+# 4. The `channel` key is NOT compiled into the asset (defaults to stable on device);
+#    the Dart coordinator always passes `track` explicitly to checkForUpdate/update.
+# 5. auto_update is false so Dart controls rollout timing; applied patches execute on the
+#    next cold process start. crash_reporting is false to keep diagnostics explicit.
+
+app_id: ea182509-804e-4490-9f42-c6558fafeea4
+base_url: https://turnalangua.xyz/sb
+auto_update: false
+patch_verification: strict
+crash_reporting: false
+# patch_public_key: "MIIBCgKCAQEA..." # REQUIRED: replace with own base64 PKCS#1 DER RSA public key

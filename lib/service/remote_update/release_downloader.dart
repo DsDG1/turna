@@ -72,6 +72,29 @@ class ReleaseDownloader {
         notModified: true,
       );
     }
+    return _readBounded(response, fetched.uri, limit);
+  }
+
+  /// Fetches exact raw response bytes for [uri] without `If-None-Match` or
+  /// conditional 304 handling. Redirect and URL-policy checks still apply.
+  Future<DownloadedBytes> getRawBytes(
+    Uri uri, {
+    required int limit,
+    Map<String, String>? headers,
+  }) async {
+    final fetched = await _send(
+      uri,
+      headers: headers,
+      acceptNotModified: false,
+    );
+    return _readBounded(fetched.response, fetched.uri, limit);
+  }
+
+  Future<DownloadedBytes> _readBounded(
+    http.StreamedResponse response,
+    Uri uri,
+    int limit,
+  ) async {
     if (response.contentLength != null && response.contentLength! > limit) {
       await response.stream.drain<void>();
       throw const UpdateDownloadException('更新清单过大');
@@ -84,7 +107,7 @@ class ReleaseDownloader {
       }
     }
     return DownloadedBytes(
-      uri: fetched.uri,
+      uri: uri,
       bytes: bytes.takeBytes(),
       etag: response.headers[HttpHeaders.etagHeader],
     );

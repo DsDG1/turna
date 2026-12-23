@@ -15,11 +15,16 @@ class CourseArtifactHandler implements UpdateArtifactHandler {
   CourseArtifactHandler({
     required UpdateStore store,
     AtomicDirectoryInstaller? installer,
+    Future<CourseContentVersion?> Function(String languageCode)? bundledVersion,
   })  : _store = store,
-        _installer = installer ?? AtomicDirectoryInstaller();
+        _installer = installer ?? AtomicDirectoryInstaller(),
+        _bundledVersion =
+            bundledVersion ?? CourseContentSource.instance.bundledVersionFor;
 
   final UpdateStore _store;
   final AtomicDirectoryInstaller _installer;
+  final Future<CourseContentVersion?> Function(String languageCode)
+      _bundledVersion;
 
   @override
   Set<ReleaseArtifactKind> get kinds => const {ReleaseArtifactKind.course};
@@ -42,10 +47,28 @@ class CourseArtifactHandler implements UpdateArtifactHandler {
   Future<void> validate(StagedArtifact staged) async {
     final language = _languageFor(staged.artifact);
     try {
-      await CourseContentSource.validateDownloadedDirectory(
+      final downloaded = await CourseContentSource.validateDownloadedDirectory(
         staged.directory,
         language,
       );
+      if (staged.artifact.version != downloaded.index) {
+        throw UpdateArtifactException(
+          '课程外层版本 ${staged.artifact.version} 与包内版本 ${downloaded.index} 不一致',
+        );
+      }
+      final bundledAssetVersion = await _bundledVersion(language);
+      if (bundledAssetVersion == null) {
+        throw UpdateArtifactException('无法读取 $language 内置课程版本');
+      }
+      if (CourseContentSource.compareVersions(
+            downloaded,
+            bundledAssetVersion,
+          ) <=
+          0) {
+        throw const UpdateArtifactException('课程包版本不高于内置课程版本');
+      }
+    } on UpdateArtifactException {
+      rethrow;
     } on FormatException catch (error) {
       throw UpdateArtifactException('课程包内容校验失败', cause: error);
     }

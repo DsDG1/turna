@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FileProvider roots for native APK fallback installation.
+  `files-path` maps to Context.getFilesDir(), which path_provider's
+  getApplicationSupportDirectory() returns on Android. Downloaded APKs live in
+  `<filesDir>/update_packages/<apkSha256>.apk` and are shared only through
+  one-time FLAG_GRANT_READ_URI_PERMISSION content:// grants.
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="update_packages" path="update_packages/" />
+</paths>

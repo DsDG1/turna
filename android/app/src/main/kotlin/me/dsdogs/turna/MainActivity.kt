@@ -9,10 +9,12 @@ import me.dsdogs.turna.anki.reviewer.OfficialAnkiReviewerPlugin
 
 class MainActivity : FlutterActivity() {
     private val ttsSettingsChannel = "turna/tts_settings"
+    private var packageInstallerChannel: PackageInstallerChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         OfficialAnkiReviewerPlugin.register(this, flutterEngine)
+        packageInstallerChannel = PackageInstallerChannel.register(this, flutterEngine)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             ttsSettingsChannel,
@@ -44,5 +46,11 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun onDestroy() {
+        packageInstallerChannel?.dispose()
+        packageInstallerChannel = null
+        super.onDestroy()
     }
 }

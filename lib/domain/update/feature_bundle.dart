@@ -42,10 +42,25 @@ class FeatureBundleException implements Exception {
 enum FeatureSurface {
   settings('settings'),
   play('play'),
-  home('home');
+  home('home'),
+  homeInline('home_inline'),
+  playInline('play_inline');
 
   const FeatureSurface(this.id);
   final String id;
+
+  String? get requiredCapability {
+    switch (this) {
+      case FeatureSurface.homeInline:
+        return 'surface:homeInline@1';
+      case FeatureSurface.playInline:
+        return 'surface:playInline@1';
+      case FeatureSurface.settings:
+      case FeatureSurface.play:
+      case FeatureSurface.home:
+        return null;
+    }
+  }
 
   static FeatureSurface? tryParse(Object? raw) {
     if (raw is! String) return null;
@@ -256,10 +271,17 @@ class FeatureBundle {
   final List<FeaturePage> pages;
   final List<FeatureEntry> entries;
 
-  Set<String> get allRequirements => {
-        ...requires,
-        for (final entry in entries) ...entry.requires,
-      };
+  Set<String> get allRequirements {
+    final result = <String>{
+      ...requires,
+      for (final entry in entries) ...entry.requires,
+    };
+    for (final entry in entries) {
+      final surfaceCapability = entry.surface.requiredCapability;
+      if (surfaceCapability != null) result.add(surfaceCapability);
+    }
+    return Set<String>.unmodifiable(result);
+  }
 
   bool isSupportedBy(UpdateCapabilities capabilities) {
     if (runtimeSchema > capabilities.runtimeSchema) return false;
@@ -281,7 +303,7 @@ class FeatureBundle {
 
 final RegExp _idPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$');
 final RegExp _capabilityPattern = RegExp(
-    r'^(?:block|action|feature):[A-Za-z0-9][A-Za-z0-9._-]{0,47}@[0-9]+$');
+    r'^(?:block|action|feature|surface):[A-Za-z0-9][A-Za-z0-9._-]{0,47}@[0-9]+$');
 final RegExp _settingIdPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$');
 final RegExp _sha256Pattern = RegExp(r'^[a-f0-9]{64}$');
 const Set<String> _imageExtensions = {

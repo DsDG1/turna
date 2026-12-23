@@ -3,10 +3,12 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
 import 'package:turna/core/logger.dart';
 import 'package:turna/domain/update/capabilities.dart';
 import 'package:turna/domain/update/feature_bundle.dart';
+import 'package:turna/domain/update/release_channel.dart';
 import 'package:turna/domain/update/release_manifest.dart';
 import 'package:turna/domain/update/remote_config.dart';
 import 'package:turna/domain/update/update_status.dart';
@@ -29,6 +31,11 @@ class UpdateEngineException implements Exception {
   String toString() => cause == null
       ? 'UpdateEngineException: $message'
       : 'UpdateEngineException: $message ($cause)';
+}
+
+/// Thrown when a cooperative staging cancellation request is honored.
+class UpdateCancelledException extends UpdateEngineException {
+  const UpdateCancelledException([super.message = '更新下载已取消']);
 }
 
 class _StagedEntry {
@@ -69,6 +76,7 @@ class UpdateEngine {
     UpdateUrlPolicy urlPolicy = const UpdateUrlPolicy(),
     DateTime Function()? now,
     Random? random,
+    int Function()? currentBuildNumber,
   })  : _store = store,
         _channelConfig = channelConfig,
         _downloader = downloader,
@@ -76,7 +84,8 @@ class UpdateEngine {
         _capabilities = capabilities,
         _urlPolicy = urlPolicy,
         _now = now ?? DateTime.now,
-        _random = random ?? Random.secure() {
+        _random = random ?? Random.secure(),
+        _currentBuildNumber = currentBuildNumber {
     for (final handler in handlers) {
       for (final kind in handler.kinds) {
         _handlers.putIfAbsent(kind, () => handler);
@@ -92,6 +101,7 @@ class UpdateEngine {
   final UpdateUrlPolicy _urlPolicy;
   final DateTime Function() _now;
   final Random _random;
+  final int Function()? _currentBuildNumber;
   final Map<ReleaseArtifactKind, UpdateArtifactHandler> _handlers = {};
 
   ReleaseManifest? _pendingManifest;
@@ -290,8 +300,125 @@ class UpdateEngine {
     );
   }
 
+  /// Checks a specific immutable release manifest for a signed command.
+  ///
+  /// Verifies the raw envelope SHA-256 against [manifestSha256] before signature
+  /// verification or JSON parsing. Unlike [check], this never writes channel
+  /// `lastCheckAt` or `etagByChannel` state, and sets `_pendingEtag` to null so
+  /// applying a targeted release never overwrites the channel pointer ETag.
+  ///
+  /// Incompatibility is reported as `UpdateCheckOutcome.incompatible` (same as
+  /// [check]); already-seen releases return `UpdateCheckOutcome.upToDate`.
+  Future<UpdateCheckResult> checkTarget({
+    required int releaseId,
+    required String manifestSha256,
+    required ReleaseChannel channel,
+  }) async {
+    final endpoint = _channelConfig.loadEndpoint(channel);
+    final normalized = endpoint?.replaceAll(RegExp(r'/+$'), '');
+    if (normalized == null || normalized.isEmpty) {
+      return const UpdateCheckResult(
+        outcome: UpdateCheckOutcome.notConfigured,
+        message: '未配置更新通道地址',
+      );
+    }
+    final rawUrl = '$normalized/${channel.id}/releases/$releaseId/release.json';
+    final Uri manifestUri;
+    try {
+      manifestUri = _urlPolicy.resolve(rawUrl);
+    } on UpdateUrlException catch (error) {
+      throw UpdateEngineException(error.message, cause: error.cause);
+    }
+
+    final DownloadedBytes response;
+    try {
+      response = await _downloader.getRawBytes(
+        manifestUri,
+        limit: kMaxReleaseManifestBytes,
+      );
+    } on UpdateUrlException catch (error) {
+      throw UpdateEngineException(error.message, cause: error.cause);
+    } on UpdateDownloadException catch (error) {
+      throw UpdateEngineException(error.message, cause: error.cause);
+    } on TimeoutException catch (error) {
+      throw UpdateEngineException('检查目标更新超时', cause: error);
+    } catch (error) {
+      throw UpdateEngineException('检查目标更新失败', cause: error);
+    }
+
+    final expectedSha = manifestSha256.toLowerCase();
+    final actualSha = crypto.sha256.convert(response.bytes).toString();
+    if (!_sha256Equals(actualSha, expectedSha)) {
+      throw const UpdateEngineException('目标更新清单 SHA-256 校验失败');
+    }
+
+    final SignedReleaseEnvelope envelope;
+    final ReleaseManifest manifest;
+    try {
+      envelope = parseSignedReleaseEnvelope(response.bytes);
+    } on ReleaseManifestException catch (error) {
+      throw UpdateEngineException(error.message, cause: error.cause);
+    }
+    if (!_verifier.verify(envelope)) {
+      throw const UpdateEngineException('更新清单签名校验失败');
+    }
+    try {
+      manifest = parseReleaseManifest(envelope.payloadBytes);
+    } on ReleaseManifestException catch (error) {
+      throw UpdateEngineException(error.message, cause: error.cause);
+    }
+    if (manifest.channel != channel) {
+      throw const UpdateEngineException('更新清单通道不一致');
+    }
+    if (manifest.releaseId != releaseId) {
+      throw const UpdateEngineException('更新清单版本号与目标不一致');
+    }
+
+    final ref = UpdateReleaseRef(
+      channel: manifest.channel,
+      releaseId: manifest.releaseId,
+    );
+    final incompatibility = _incompatibilityMessage(manifest);
+    if (incompatibility != null) {
+      return UpdateCheckResult(
+        outcome: UpdateCheckOutcome.incompatible,
+        release: ref,
+        manifest: manifest,
+        message: incompatibility,
+      );
+    }
+    final state = await _store.loadState();
+    if (manifest.releaseId <= state.lastSeenFor(channel)) {
+      return UpdateCheckResult(
+        outcome: UpdateCheckOutcome.upToDate,
+        release: ref,
+        manifest: manifest,
+      );
+    }
+
+    _pendingManifest = manifest;
+    _pendingManifestUri = response.uri;
+    _pendingPayloadBytes = Uint8List.fromList(envelope.payloadBytes);
+    _pendingEtag = null;
+    return UpdateCheckResult(
+      outcome: UpdateCheckOutcome.available,
+      release: ref,
+      manifest: manifest,
+    );
+  }
+
+  static bool _sha256Equals(String a, String b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+
   Future<UpdateReleaseRef> downloadAndStage({
     UpdateDownloadProgress? onProgress,
+    bool Function()? shouldCancel,
   }) async {
     final manifest = _pendingManifest;
     final manifestUri = _pendingManifestUri;
@@ -311,6 +438,9 @@ class UpdateEngine {
     final entries = <_StagedEntry>[];
     try {
       for (final artifact in _orderedArtifacts(manifest.artifacts)) {
+        if (shouldCancel?.call() == true) {
+          throw const UpdateCancelledException();
+        }
         final handler = _handlers[artifact.kind];
         if (handler == null) {
           throw UpdateEngineException(
@@ -371,6 +501,9 @@ class UpdateEngine {
         }
         entries.add(_StagedEntry(staged: staged, handler: handler));
       }
+      if (shouldCancel?.call() == true) {
+        throw const UpdateCancelledException();
+      }
     } catch (_) {
       await _store.deleteDirectoryQuietly(work);
       rethrow;
@@ -385,7 +518,10 @@ class UpdateEngine {
     return ref;
   }
 
-  Future<UpdateApplyOutcome> applyStaged({bool Function()? isBusy}) async {
+  Future<UpdateApplyOutcome> applyStaged({
+    bool Function()? isBusy,
+    bool updateChannelPointerMeta = true,
+  }) async {
     final staged = _stagedRelease;
     if (staged == null) {
       throw const UpdateEngineException('没有已下载待应用的更新');
@@ -444,18 +580,22 @@ class UpdateEngine {
         lastSeen[staged.ref.channel.id] = staged.ref.releaseId;
       }
       final etags = Map<String, String>.from(state.etagByChannel);
-      if (staged.etag != null) {
-        etags[staged.ref.channel.id] = staged.etag!;
-      } else {
-        etags.remove(staged.ref.channel.id);
+      if (updateChannelPointerMeta) {
+        if (staged.etag != null) {
+          etags[staged.ref.channel.id] = staged.etag!;
+        } else {
+          etags.remove(staged.ref.channel.id);
+        }
       }
       await _store.saveState(
         UpdateState(
           active: staged.ref,
           lastKnownGood: state.lastKnownGood,
           lastSeenReleaseIdByChannel: Map<String, int>.unmodifiable(lastSeen),
-          etagByChannel: Map<String, String>.unmodifiable(etags),
-          lastCheckAt: _now(),
+          etagByChannel: updateChannelPointerMeta
+              ? Map<String, String>.unmodifiable(etags)
+              : state.etagByChannel,
+          lastCheckAt: updateChannelPointerMeta ? _now() : state.lastCheckAt,
         ),
       );
     } catch (error) {
@@ -660,6 +800,16 @@ class UpdateEngine {
   }
 
   String? _incompatibilityMessage(ReleaseManifest manifest) {
+    final minBuild = manifest.minBuild;
+    if (minBuild != null) {
+      final build = _currentBuildNumber?.call();
+      if (build == null) {
+        return '当前版本号未知，无法验证最低版本要求（需 build >= $minBuild）';
+      }
+      if (build < minBuild) {
+        return '当前版本号 $build 低于最低要求 build $minBuild';
+      }
+    }
     if (!_capabilities.supports(manifest)) {
       return '当前客户端版本不支持该更新';
     }

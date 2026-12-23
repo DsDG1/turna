@@ -14,6 +14,7 @@ import 'package:turna/application/accessibility_provider.dart';
 import 'package:turna/application/audio_controller.dart';
 import 'package:turna/application/settings_provider.dart';
 import 'package:turna/application/providers.dart';
+import 'package:turna/application/update/foreground_update_coordinator.dart';
 import 'package:turna/application/update/update_controller.dart';
 import 'package:turna/application/theme_provider.dart';
 import 'package:turna/di/injection.dart';
@@ -66,6 +67,9 @@ class _AppShellState extends State<_AppShell> with WidgetsBindingObserver {
       if (getIt.isRegistered<UpdateController>()) {
         unawaited(getIt<UpdateController>().onAppResumed());
       }
+      if (getIt.isRegistered<ForegroundUpdateCoordinator>()) {
+        getIt<ForegroundUpdateCoordinator>().onAppResumed();
+      }
       return;
     }
     if (state == AppLifecycleState.paused ||
@@ -73,6 +77,9 @@ class _AppShellState extends State<_AppShell> with WidgetsBindingObserver {
         state == AppLifecycleState.detached) {
       if (getIt.isRegistered<UpdateController>()) {
         getIt<UpdateController>().onAppPaused();
+      }
+      if (getIt.isRegistered<ForegroundUpdateCoordinator>()) {
+        getIt<ForegroundUpdateCoordinator>().onAppPaused();
       }
       unawaited(getIt<AudioController>().stopSystemTts());
       unawaited(getIt<AudioController>().stopSpeechPlayer());

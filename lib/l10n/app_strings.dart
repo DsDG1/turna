@@ -2887,6 +2887,64 @@ class AppStrings {
   static String appUpdatesProgress(int received, int total) =>
       total > 0 ? '$received / $total 字节' : '$received 字节';
 
+  // ── Composite version, code patches & native package updates ──
+  static String get appUpdatesCompositeVersionLabel => '完整版本';
+  static String get appUpdatesBuiltinContentLabel => '内置内容';
+  static String appUpdatesContentReleaseLabel(int releaseId) =>
+      '内容 r$releaseId';
+  static String appUpdatesCodePatchLabel(int patchNumber) =>
+      '代码补丁 #$patchNumber';
+  static String appUpdatesCompositeVersion(
+    String base,
+    String? patchLabel,
+    String contentLabel,
+  ) =>
+      patchLabel == null || patchLabel.isEmpty
+          ? '$base · $contentLabel'
+          : '$base · $patchLabel · $contentLabel';
+  static String get appUpdatesCodePatchRestartHint => '代码补丁已下载，下次启动 App 生效';
+  static String get appUpdatesRestartEffectiveNote =>
+      '代码补丁在下次冷启动 App 时生效，不会在下载后立即替换运行中的代码';
+  static String get appUpdatesCodePatchSectionTitle => '代码补丁';
+  static String get appUpdatesCodePatchCurrentLabel => '当前代码补丁';
+  static String get appUpdatesCodePatchNextLabel => '待生效代码补丁';
+  static String get appUpdatesCodePatchNone => '未安装代码补丁';
+  static String get appUpdatesCodePatchUnavailable => '当前安装包不支持代码补丁热更新';
+  static String get appUpdatesSyncNow => '立即同步指令与代码补丁';
+  static String get appUpdatesSyncing => '正在同步…';
+  static String get appUpdatesLastSyncLabel => '上次同步';
+  static String get appUpdatesSyncFailedHint => '同步未完成，请检查网络后重试';
+  static String get appUpdatesSyncDone => '已完成一次更新同步';
+  static String get appUpdatesNativeSectionTitle => '完整安装包更新';
+  static String get appUpdatesNativeTargetLabel => '目标版本';
+  static String appUpdatesNativeTargetVersion(String version, int? build) =>
+      build == null ? version : '$version ($build)';
+  static String appUpdatesNativeTargetBuild(int build) => 'Build $build';
+  static String get appUpdatesNativeStatusAvailable => '发现新版本完整安装包';
+  static String get appUpdatesNativeStatusDownloading => '正在下载安装包';
+  static String get appUpdatesNativeStatusReady => '安装包已下载并校验完成';
+  static String get appUpdatesNativeStatusInstalling => '正在调起系统安装器…';
+  static String get appUpdatesNativeStatusInstallIntent => '已交给系统安装器，请按提示完成安装';
+  static String get appUpdatesNativeStatusStore => '新版本需前往应用商店或下载页获取';
+  static String get appUpdatesNativeStatusStoreOpened => '已打开商店/下载页，完成后请返回 App';
+  static String get appUpdatesNativeStatusFailed => '安装包下载或安装失败，请重试';
+  static String appUpdatesNativeErrorCode(String code) => '错误代码：$code';
+  static String appUpdatesNativeProgressPercent(int percent) =>
+      '下载进度 $percent%';
+  static String get appUpdatesNativeDownload => '下载完整安装包';
+  static String get appUpdatesNativeRetryDownload => '重试下载';
+  static String get appUpdatesNativeInstallNow => '安装新版本';
+  static String get appUpdatesNativeOpenStore => '打开应用商店/下载页';
+  static String get appUpdatesNativeInstallNote =>
+      '安装需系统确认且安装后重启 App 生效，安装前会校验安装包完整性与签名证书';
+  static String get appUpdatesPermissionNote =>
+      '若系统提示需要“安装未知来源应用”权限，请在系统设置中允许后返回重试安装';
+  static String get appUpdatesNativeMandatoryBanner =>
+      '重要版本更新：建议尽快升级完整安装包。此提示不会中断当前使用，安装仍需系统确认并在重启后生效。';
+  static String get appUpdatesNativeMandatoryTileBadge => '重要更新：有新版本完整安装包';
+  static String get appUpdatesNativeReadyTileBadge => '新版本安装包已就绪，点击安装';
+  static String get appUpdatesNativeStoreOpenFailed => '无法打开商店或下载链接，请稍后重试';
+
   // ── Remote-defined settings ──
   static String get settingsRemoteSectionTitle => '云端设置';
   static String get settingsRemoteReset => '恢复默认';

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -38,6 +39,7 @@ class CourseOtaService {
     void Function(String languageCode)? invalidateSource,
     CourseOtaRename? renameDirectory,
     bool allowInsecureHttp = false,
+    bool? legacyOtaEnabled,
   }) {
     final resolvedClient = client ?? http.Client();
     final urlPolicy = UpdateUrlPolicy(allowInsecureHttp: allowInsecureHttp);
@@ -50,6 +52,7 @@ class CourseOtaService {
           ((code) => CourseContentSource.instance.invalidate(code)),
       renameDirectory: renameDirectory,
       allowInsecureHttp: allowInsecureHttp,
+      legacyOtaEnabled: legacyOtaEnabled,
       urlPolicy: urlPolicy,
     );
   }
@@ -62,12 +65,14 @@ class CourseOtaService {
     required void Function(String) invalidateSource,
     required CourseOtaRename? renameDirectory,
     required this.allowInsecureHttp,
+    required bool? legacyOtaEnabled,
     required UpdateUrlPolicy urlPolicy,
   })  : _client = client,
         _ownsClient = ownsClient,
         _updatesDirectory = updatesDirectory,
         _currentVersion = currentVersion,
         _invalidateSource = invalidateSource,
+        _legacyOtaEnabled = legacyOtaEnabled,
         _urlPolicy = urlPolicy,
         _downloader = ReleaseDownloader(
           client: client,
@@ -81,6 +86,23 @@ class CourseOtaService {
   static const int maxPackageBytes = 80 * 1024 * 1024;
   static const int maxUncompressedBytes = 200 * 1024 * 1024;
 
+  /// Test-only override for simulating release builds in widget/unit tests.
+  @visibleForTesting
+  static bool? debugIsLegacyOtaEnabledOverride;
+
+  /// Unsigned legacy course OTA is limited to debug builds or explicit opt-in.
+  static bool get isLegacyOtaEnabled =>
+      debugIsLegacyOtaEnabledOverride ??
+      (kDebugMode ||
+          const bool.fromEnvironment('TURNA_ENABLE_LEGACY_COURSE_OTA'));
+
+  static const CourseOtaException legacyOtaDisabledException =
+      CourseOtaException(
+    '旧版未签名课程更新已在正式版中禁用，请使用官方签名更新',
+  );
+
+  bool get _otaAllowed => _legacyOtaEnabled ?? isLegacyOtaEnabled;
+
   /// Explicit opt-in for debug/LAN use. HTTPS is always required otherwise.
   final bool allowInsecureHttp;
 
@@ -89,6 +111,7 @@ class CourseOtaService {
   final Future<Directory> Function() _updatesDirectory;
   final Future<CourseContentVersion> Function(String) _currentVersion;
   final void Function(String) _invalidateSource;
+  final bool? _legacyOtaEnabled;
   final UpdateUrlPolicy _urlPolicy;
   final ReleaseDownloader _downloader;
   final AtomicDirectoryInstaller _installer;
@@ -100,6 +123,9 @@ class CourseOtaService {
     CourseOtaPhaseCallback? onPhase,
     CourseOtaProgress? onProgress,
   }) {
+    if (!_otaAllowed) {
+      throw legacyOtaDisabledException;
+    }
     final code = LanguageCodes.canonicalize(languageCode);
     if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(code)) {
       throw const CourseOtaException('课程语言代码无效');

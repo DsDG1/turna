@@ -44,6 +44,8 @@ class CourseContentSource {
   final AssetBundle _bundle;
   final Future<Directory?> Function() _updatesDirectory;
   final Map<(String, String), Future<_ContentSnapshot>> _selections = {};
+  final Map<(String, String), Future<CourseContentVersion?>> _bundledVersions =
+      {};
 
   /// Compares versions by index first, then by expressions.
   static int compareVersions(CourseContentVersion a, CourseContentVersion b) {
@@ -121,6 +123,37 @@ class CourseContentSource {
   Future<CourseContentVersion> versionFor(String languageCode) async {
     final (_, content) = await _contentFor(languageCode);
     return content.version;
+  }
+
+  /// Returns the version from bundled assets only, ignoring downloaded OTA
+  /// directories. Returns `null` when the language or its bundled metadata is
+  /// unavailable.
+  Future<CourseContentVersion?> bundledVersionFor(String languageCode) async {
+    final registry = LanguageRegistry.instance;
+    if (!registry.isLoaded) await registry.load(bundle: _bundle);
+    final code = LanguageCodes.canonicalize(languageCode);
+    if (!registry.languages.any((language) => language.code == code)) {
+      return null;
+    }
+    final baseDir = registry.byCode(code).assetBaseDir;
+    final key = (code, baseDir);
+    return _bundledVersions.putIfAbsent(key, () async {
+      try {
+        final bundled = await _readMetadata(
+          (path) => _bundle.loadString('$baseDir/$path'),
+          code,
+          downloaded: false,
+        );
+        return bundled.version;
+      } catch (error, stackTrace) {
+        logger.w(
+          'Bundled course metadata unavailable for $code',
+          error: error,
+          stackTrace: stackTrace,
+        );
+        return null;
+      }
+    });
   }
 
   /// Lightweight metadata-only peek (`index.json` + optional `expressions.json`)
@@ -218,10 +251,12 @@ class CourseContentSource {
   void invalidate([String? languageCode]) {
     if (languageCode == null) {
       _selections.clear();
+      _bundledVersions.clear();
       return;
     }
     final code = LanguageCodes.canonicalize(languageCode);
     _selections.removeWhere((key, _) => key.$1 == code);
+    _bundledVersions.removeWhere((key, _) => key.$1 == code);
   }
 
   Future<(String, _ContentSnapshot)> _contentFor(String languageCode) async {

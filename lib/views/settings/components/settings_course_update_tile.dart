@@ -58,12 +58,17 @@ class _SettingsCourseUpdateTileState extends State<SettingsCourseUpdateTile> {
   }
 
   @override
-  Widget build(BuildContext context) => SettingsActionTile(
-    iconId: TurnaIconId.download,
-    title: AppStrings.settingsCourseUpdateTitle,
-    subtitle: AppStrings.settingsCourseUpdateSubtitle,
-    onTap: (_) => _showUpdateDialog(),
-  );
+  Widget build(BuildContext context) {
+    if (!CourseOtaService.isLegacyOtaEnabled) {
+      return const SizedBox.shrink();
+    }
+    return SettingsActionTile(
+      iconId: TurnaIconId.download,
+      title: AppStrings.settingsCourseUpdateTitle,
+      subtitle: AppStrings.settingsCourseUpdateSubtitle,
+      onTap: (_) => _showUpdateDialog(),
+    );
+  }
 
   Future<void> _showUpdateDialog() async {
     var busy = false;
@@ -101,13 +106,11 @@ class _SettingsCourseUpdateTileState extends State<SettingsCourseUpdateTile> {
               total = 0;
               phase = CourseOtaPhase.checking;
             });
-            final refresh =
-                widget.refreshContent ??
+            final refresh = widget.refreshContent ??
                 context.read<CourseProvider>().refreshBuiltinContent;
             try {
               if (installed == null) {
-                final code =
-                    widget.languageCode ??
+                final code = widget.languageCode ??
                     context.read<LanguageProvider>().selectedLanguageCode;
                 installed = await _update(
                   rawUrl,
@@ -177,8 +180,7 @@ class _SettingsCourseUpdateTileState extends State<SettingsCourseUpdateTile> {
               if (busy) ...[
                 const SizedBox(height: 20),
                 LinearProgressIndicator(
-                  value:
-                      !applying &&
+                  value: !applying &&
                           phase == CourseOtaPhase.downloadingPackage &&
                           total > 0
                       ? (received / total).clamp(0.0, 1.0)
@@ -225,8 +227,8 @@ class _SettingsCourseUpdateTileState extends State<SettingsCourseUpdateTile> {
                       pendingResult != null
                           ? AppStrings.settingsCourseUpdateRetryApply
                           : busy
-                          ? AppStrings.settingsCourseUpdateWorking
-                          : AppStrings.settingsCourseUpdateAction,
+                              ? AppStrings.settingsCourseUpdateWorking
+                              : AppStrings.settingsCourseUpdateAction,
                     ),
                   ),
                 ],
@@ -240,13 +242,13 @@ class _SettingsCourseUpdateTileState extends State<SettingsCourseUpdateTile> {
   }
 
   static String _phaseLabel(CourseOtaPhase phase) => switch (phase) {
-    CourseOtaPhase.checking => AppStrings.settingsCourseUpdateChecking,
-    CourseOtaPhase.downloadingFeed => AppStrings.settingsCourseUpdateFeed,
-    CourseOtaPhase.downloadingPackage =>
-      AppStrings.settingsCourseUpdateDownloading,
-    CourseOtaPhase.validating => AppStrings.settingsCourseUpdateValidating,
-    CourseOtaPhase.installing => AppStrings.settingsCourseUpdateInstalling,
-  };
+        CourseOtaPhase.checking => AppStrings.settingsCourseUpdateChecking,
+        CourseOtaPhase.downloadingFeed => AppStrings.settingsCourseUpdateFeed,
+        CourseOtaPhase.downloadingPackage =>
+          AppStrings.settingsCourseUpdateDownloading,
+        CourseOtaPhase.validating => AppStrings.settingsCourseUpdateValidating,
+        CourseOtaPhase.installing => AppStrings.settingsCourseUpdateInstalling,
+      };
 
   static String _errorText(Object error) =>
       error is CourseOtaException ? error.message : error.toString();

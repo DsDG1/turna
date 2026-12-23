@@ -22,6 +22,8 @@ class UpdateCapabilities {
       'config:1',
       'feature:1',
       'media:1',
+      'surface:homeInline@1',
+      'surface:playInline@1',
       'block:markdown@1',
       'block:card@1',
       'block:image@1',

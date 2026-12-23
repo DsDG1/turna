@@ -1,4 +1,5 @@
 // Flutter imports:
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -17,9 +18,14 @@ import 'package:turna/application/anki_official/storage/official_anki_database.d
 import 'package:turna/application/anki_official/storage/official_anki_sqlite.dart';
 import 'package:turna/application/restore_normalization_service.dart';
 import 'package:turna/application/settings_provider.dart';
+import 'package:turna/application/update/code_patch_coordinator.dart';
+import 'package:turna/application/update/feature_flags.dart';
 import 'package:turna/application/update/feature_runtime.dart';
+import 'package:turna/application/update/foreground_update_coordinator.dart';
+import 'package:turna/application/update/native_update_service.dart';
 import 'package:turna/application/update/remote_config_store.dart';
 import 'package:turna/application/update/update_controller.dart';
+import 'package:turna/domain/repositories/i_credential_store.dart';
 import 'package:turna/domain/update/capabilities.dart';
 import 'package:turna/core/logger.dart';
 import 'package:turna/core/verbose.dart';
@@ -42,16 +48,21 @@ import 'package:turna/service/remote_backup/restore_applier.dart';
 import 'package:turna/service/remote_backup/webdav_client.dart';
 import 'package:turna/service/remote_backup/webdav_remote_backup_store.dart';
 import 'package:turna/service/course_db_ready.dart';
+import 'package:turna/service/remote_update/code_patch_client.dart';
+import 'package:turna/service/remote_update/command_delivery_store.dart';
 import 'package:turna/service/remote_update/config_artifact_handler.dart';
 import 'package:turna/service/remote_update/course_artifact_handler.dart';
 import 'package:turna/service/remote_update/ed25519_verifier.dart';
 import 'package:turna/service/remote_update/feature_artifact_handler.dart';
 import 'package:turna/service/remote_update/media_artifact_handler.dart';
 import 'package:turna/service/remote_update/media_resolver.dart';
+import 'package:turna/service/remote_update/native_package_downloader.dart';
+import 'package:turna/service/remote_update/package_installer_channel.dart';
 import 'package:turna/service/remote_update/release_downloader.dart';
 import 'package:turna/service/remote_update/update_channel_config.dart';
 import 'package:turna/service/remote_update/update_engine.dart';
 import 'package:turna/service/remote_update/update_store.dart';
+import 'package:turna/service/remote_update/update_sync_client.dart';
 import 'package:turna/service/remote_update/update_url_policy.dart';
 
 class AppPrefs {
@@ -376,6 +387,7 @@ abstract final class LocalStateKeys {
   static const String updateChannel = 'update.channel';
   static const String updateEndpoint = 'update.endpoint';
   static const String updateDeviceId = 'update.deviceId';
+  static const String updateSyncDeviceId = 'update.syncDeviceId';
   static const String updateAutoApply = 'update.autoApply';
   static const String updateLastCheckAt = 'update.lastCheckAt';
 
@@ -578,6 +590,12 @@ Future<void> setupLocator() async {
         publicKeys = UpdatePublicKeys.empty();
       }
       final urlPolicy = UpdateUrlPolicy(allowInsecureHttp: kDebugMode);
+      final verifier = ReleaseSignatureVerifier(publicKeys);
+      int? currentBuild() {
+        if (!getIt.isRegistered<PackageInfo>()) return null;
+        return int.tryParse(getIt<PackageInfo>().buildNumber);
+      }
+
       final engine = UpdateEngine(
         store: store,
         channelConfig: channelConfig,
@@ -585,7 +603,7 @@ Future<void> setupLocator() async {
           client: http.Client(),
           urlPolicy: urlPolicy,
         ),
-        verifier: ReleaseSignatureVerifier(publicKeys),
+        verifier: verifier,
         handlers: [
           CourseArtifactHandler(store: store),
           ConfigArtifactHandler(),
@@ -594,6 +612,7 @@ Future<void> setupLocator() async {
         ],
         capabilities: UpdateCapabilities.shell,
         urlPolicy: urlPolicy,
+        currentBuildNumber: () => currentBuild() ?? 0,
       );
       getIt.registerSingleton<UpdateEngine>(engine);
       getIt.registerSingleton<UpdateController>(
@@ -604,6 +623,108 @@ Future<void> setupLocator() async {
           activityGate: getIt<StudyActivityGate>(),
         ),
       );
+
+      Future<Directory> updateRootDir() async => store.root;
+      String packageVersion() =>
+          getIt.isRegistered<PackageInfo>() ? getIt<PackageInfo>().version : '';
+
+      if (!getIt.isRegistered<CommandDeliveryStore>()) {
+        getIt.registerLazySingleton<CommandDeliveryStore>(
+          () => CommandDeliveryStore(directoryProvider: updateRootDir),
+        );
+      }
+      if (!getIt.isRegistered<UpdateSyncClient>()) {
+        getIt.registerLazySingleton<UpdateSyncClient>(
+          () => UpdateSyncClient(
+            httpClient: http.Client(),
+            channelConfig: channelConfig,
+            credentialStore: getIt<ICredentialStore>(),
+            prefs: getIt<AppPrefs>(),
+          ),
+        );
+      }
+      if (!getIt.isRegistered<CodePatchClient>()) {
+        getIt.registerLazySingleton<CodePatchClient>(
+          () => ShorebirdCodePatchClient(),
+        );
+      }
+      if (!getIt.isRegistered<CodePatchCoordinator>()) {
+        getIt.registerLazySingleton<CodePatchCoordinator>(
+          () => CodePatchCoordinator(
+            client: getIt<CodePatchClient>(),
+            directoryProvider: updateRootDir,
+          ),
+        );
+      }
+      if (!getIt.isRegistered<PackageInstallerApi>()) {
+        getIt.registerLazySingleton<PackageInstallerApi>(
+          () => PackageInstallerChannel(),
+        );
+      }
+      if (!getIt.isRegistered<NativePackageDownloader>()) {
+        getIt.registerLazySingleton<NativePackageDownloader>(
+          () => NativePackageDownloader(),
+        );
+      }
+      if (!getIt.isRegistered<NativeUpdateService>()) {
+        getIt.registerLazySingleton<NativeUpdateService>(
+          () => NativeUpdateService(
+            downloader: getIt<NativePackageDownloader>(),
+            installer: getIt<PackageInstallerApi>(),
+            currentBuildNumber: () => currentBuild() ?? 0,
+            authHeadersProvider: () => getIt<UpdateSyncClient>().authHeaders(),
+          ),
+        );
+      }
+
+      int? cachedSdkInt;
+      final installerApi = getIt<PackageInstallerApi>();
+      if (installerApi.isAndroidPlatform) {
+        unawaited(() async {
+          try {
+            cachedSdkInt = await installerApi.getSdkInt();
+          } catch (_) {/* SDK int stays unknown */}
+        }());
+      }
+
+      if (!getIt.isRegistered<FeatureFlags>()) {
+        getIt.registerLazySingleton<FeatureFlags>(
+          () => FeatureFlags(store: getIt<RemoteConfigStore>()),
+        );
+      }
+      if (!getIt.isRegistered<ForegroundUpdateCoordinator>()) {
+        getIt.registerLazySingleton<ForegroundUpdateCoordinator>(
+          () => ForegroundUpdateCoordinator(
+            engine: getIt<UpdateEngine>(),
+            controller: getIt<UpdateController>(),
+            verifier: verifier,
+            store: getIt<CommandDeliveryStore>(),
+            syncClient: getIt<UpdateSyncClient>(),
+            channelConfig: channelConfig,
+            currentBuildNumber: () => currentBuild() ?? 0,
+            sdkIntProvider: () => cachedSdkInt,
+            appVersionProvider: packageVersion,
+            releaseVersionProvider: packageVersion,
+            codePatchHandler: (directive) async {
+              final outcome =
+                  await getIt<CodePatchCoordinator>().syncDirective(directive);
+              return outcome.toPatchState();
+            },
+            patchHeartbeatProvider: () async {
+              final hb = await getIt<CodePatchCoordinator>().heartbeatInfo();
+              int? asInt(Object? v) => v is int ? v : int.tryParse('$v');
+              return <String, int?>{
+                'currentPatch': asInt(hb['currentPatch']),
+                'nextPatch': asInt(hb['nextPatch']),
+              };
+            },
+            nativeDirectiveHandler: (directive) =>
+                getIt<NativeUpdateService>().handleDirective(directive),
+            nativeStatusProvider: () =>
+                getIt<NativeUpdateService>().takePendingStatus(),
+          ),
+        );
+      }
     }
   }
 

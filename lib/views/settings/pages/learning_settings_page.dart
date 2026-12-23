@@ -14,6 +14,7 @@ import 'package:turna/core/ohos_target.dart';
 import 'package:turna/core/turna_icon_id.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/l10n/app_strings.dart';
+import 'package:turna/service/content_ota/course_ota_service.dart';
 import 'package:turna/views/settings/components/settings_common.dart';
 import 'package:turna/views/settings/components/remote_settings_section.dart';
 import 'package:turna/views/settings/components/settings_course_restore_tile.dart';
@@ -85,8 +86,10 @@ class _LearningSettingsPageState extends State<LearningSettingsPage> {
               children: [
                 const SettingsLanguageSelectorTile(),
                 settingsTileDivider(context),
-                const SettingsCourseUpdateTile(),
-                settingsTileDivider(context),
+                if (CourseOtaService.isLegacyOtaEnabled) ...[
+                  const SettingsCourseUpdateTile(),
+                  settingsTileDivider(context),
+                ],
                 const SettingsCourseRestoreTile(),
                 settingsTileDivider(context),
                 SettingsToggleTile(
