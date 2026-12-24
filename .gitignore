@@ -230,3 +230,16 @@ research/*.pdf
 # Local course editor atomic-save backup directories (plus legacy name)
 **/.turna-backup/
 **/.varnamala-backup/
+
+# Local AI coding-agent tool configs and session state — machine/tool-local,
+# never project content. Root copies were committed by accident and removed;
+# ignore them so a local agent run cannot stage them again.
+.claude/
+.agents/
+.box-agent/
+.box-agent-scratch/
+.opencode/
+.minimax/
+.zcode/
+.zcodeignore
+skills-lock.json
