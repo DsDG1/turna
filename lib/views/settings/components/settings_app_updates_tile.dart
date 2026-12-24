@@ -4,7 +4,6 @@ import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
-import 'package:turna/application/update/code_patch_coordinator.dart';
 import 'package:turna/application/update/foreground_update_coordinator.dart';
 import 'package:turna/application/update/native_update_service.dart';
 import 'package:turna/application/update/update_controller.dart';
@@ -16,7 +15,6 @@ import 'package:turna/domain/update/release_channel.dart';
 import 'package:turna/domain/update/update_status.dart';
 import 'package:turna/l10n/app_strings.dart';
 import 'package:turna/routing/routing.gr.dart';
-import 'package:turna/service/remote_update/code_patch_client.dart';
 import 'package:turna/service/remote_update/update_url_policy.dart';
 import 'package:turna/views/settings/components/primitives/settings_section.dart';
 import 'package:turna/views/widgets/turna_icon.dart';
@@ -40,35 +38,6 @@ T? _maybeProviderWatch<T>(BuildContext context) {
   }
 }
 
-bool get _isCodePatchUpdaterAvailable {
-  try {
-    return getIt.isRegistered<CodePatchClient>() &&
-        getIt<CodePatchClient>().isAvailable;
-  } on Object {
-    return false;
-  }
-}
-
-typedef _PatchSnapshot = ({int? currentPatch, int? nextPatch});
-
-Future<_PatchSnapshot> _readPatchSnapshot() async {
-  if (!getIt.isRegistered<CodePatchCoordinator>()) {
-    return (currentPatch: null, nextPatch: null);
-  }
-  try {
-    final info = await getIt<CodePatchCoordinator>().heartbeatInfo();
-    final rawCurrent = info['currentPatch'];
-    final rawNext = info['nextPatch'];
-    return (
-      currentPatch: rawCurrent is int ? rawCurrent : null,
-      nextPatch: rawNext is int ? rawNext : null,
-    );
-  } on Object {
-    // Local patch probe failure falls back to unknown patch numbers.
-    return (currentPatch: null, nextPatch: null);
-  }
-}
-
 Future<String?> _loadBaseVersionLabel() async {
   try {
     final info = getIt.isRegistered<PackageInfo>()
@@ -84,49 +53,19 @@ Future<String?> _loadBaseVersionLabel() async {
   }
 }
 
-/// Formats `appVersion+build · 代码补丁 #P · 内容 rN` (or built-in content).
-/// The code-patch segment is omitted on builds without Shorebird code push.
-String buildAppUpdatesCompositeVersion({
-  required String baseVersion,
-  required bool patchAvailable,
-  required int? currentPatch,
-  required int? activeReleaseId,
-}) {
-  final contentLabel = activeReleaseId == null
-      ? AppStrings.appUpdatesBuiltinContentLabel
-      : AppStrings.appUpdatesContentReleaseLabel(activeReleaseId);
-  final patchLabel = patchAvailable
-      ? AppStrings.appUpdatesCodePatchLabel(currentPatch ?? 0)
-      : null;
-  return AppStrings.appUpdatesCompositeVersion(
-    baseVersion,
-    patchLabel,
-    contentLabel,
-  );
-}
-
 /// Advanced-settings entry for signed remote updates.
 class SettingsAppUpdatesTile extends StatelessWidget {
   const SettingsAppUpdatesTile({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final native = _maybeProviderWatch<NativeUpdateService>(context);
     if (!getIt.isRegistered<UpdateController>()) {
       return const SizedBox.shrink();
     }
-    final subtitle = native != null &&
-            native.mandatory &&
-            native.status != 'satisfied' &&
-            native.status != 'idle'
-        ? AppStrings.appUpdatesNativeMandatoryTileBadge
-        : (native != null && native.readyToInstall
-            ? AppStrings.appUpdatesNativeReadyTileBadge
-            : AppStrings.settingsAdvancedAppUpdatesSubtitle);
     return SettingsNavigationTile(
       iconId: TurnaIconId.download,
       title: AppStrings.settingsAdvancedAppUpdatesTitle,
-      subtitle: subtitle,
+      subtitle: AppStrings.settingsAdvancedAppUpdatesSubtitle,
       onTap: (_) {
         unawaited(_openUpdatesSheet(context));
       },
@@ -220,11 +159,6 @@ class _AppUpdatesSheetBodyState extends State<AppUpdatesSheetBody> {
             label: AppStrings.appUpdatesChannelLabel,
             value: controller.channelId,
           ),
-          _InfoRow(
-            label: AppStrings.appUpdatesActiveVersionLabel,
-            value: controller.activeRelease?.toString() ??
-                AppStrings.appUpdatesBuiltinVersion,
-          ),
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: Column(
@@ -235,9 +169,7 @@ class _AppUpdatesSheetBodyState extends State<AppUpdatesSheetBody> {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 2),
-                AppUpdatesCompositeVersion(
-                  activeRelease: controller.activeRelease,
-                ),
+                const AppUpdatesCompositeVersion(),
               ],
             ),
           ),
@@ -281,13 +213,6 @@ class _AppUpdatesSheetBodyState extends State<AppUpdatesSheetBody> {
                 ),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
-            const SizedBox(height: 8),
-          ],
-          if (controller.statusMessage != null) ...[
-            Text(
-              controller.statusMessage!,
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
             const SizedBox(height: 8),
           ],
           if (controller.lastError != null) ...[
@@ -423,36 +348,12 @@ class _AppUpdatesSheetBodyState extends State<AppUpdatesSheetBody> {
       };
 }
 
-class _CompositeInputs {
-  const _CompositeInputs(this.baseVersion, this.currentPatch, this.nextPatch);
-
-  final String? baseVersion;
-  final int? currentPatch;
-  final int? nextPatch;
-}
-
-Future<_CompositeInputs> _loadCompositeInputs() async {
-  final base = await _loadBaseVersionLabel();
-  final patches = await _readPatchSnapshot();
-  return _CompositeInputs(base, patches.currentPatch, patches.nextPatch);
-}
-
-/// Composite version line: `appVersion+build · 代码补丁 #P · 内容 rN`.
+/// Base app version line: `appVersion+build`.
 class AppUpdatesCompositeVersion extends StatefulWidget {
-  const AppUpdatesCompositeVersion({
-    super.key,
-    required this.activeRelease,
-    this.baseVersionOverride,
-    this.patchAvailableOverride,
-  });
-
-  final UpdateReleaseRef? activeRelease;
+  const AppUpdatesCompositeVersion({super.key, this.baseVersionOverride});
 
   /// Deterministic base label override for previews / tests.
   final String? baseVersionOverride;
-
-  /// Overrides Shorebird availability (defaults to `CodePatchClient`).
-  final bool? patchAvailableOverride;
 
   @override
   State<AppUpdatesCompositeVersion> createState() =>
@@ -461,84 +362,29 @@ class AppUpdatesCompositeVersion extends StatefulWidget {
 
 class _AppUpdatesCompositeVersionState
     extends State<AppUpdatesCompositeVersion> {
-  late Future<_CompositeInputs> _future = _loadCompositeInputs();
-  ForegroundUpdateCoordinator? _coordinator;
-  bool _wasRunning = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final next = _maybeProviderRead<ForegroundUpdateCoordinator>(context);
-    if (!identical(next, _coordinator)) {
-      _coordinator?.removeListener(_onCoordinatorChanged);
-      _coordinator = next;
-      next?.addListener(_onCoordinatorChanged);
-    }
-  }
-
-  @override
-  void dispose() {
-    _coordinator?.removeListener(_onCoordinatorChanged);
-    super.dispose();
-  }
-
-  void _onCoordinatorChanged() {
-    final coordinator = _coordinator;
-    if (coordinator == null || !mounted) return;
-    final running = coordinator.isRunning;
-    if (_wasRunning && !running) {
-      setState(() {
-        _future = _loadCompositeInputs();
-      });
-    }
-    _wasRunning = running;
-  }
+  late final Future<String?> _future = widget.baseVersionOverride != null
+      ? Future<String?>.value(widget.baseVersionOverride)
+      : _loadBaseVersionLabel();
 
   @override
   Widget build(BuildContext context) {
-    final patchAvailable =
-        widget.patchAvailableOverride ?? _isCodePatchUpdaterAvailable;
-    return FutureBuilder<_CompositeInputs>(
+    return FutureBuilder<String?>(
       future: _future,
       builder: (context, snapshot) {
         final base = widget.baseVersionOverride ??
-            snapshot.data?.baseVersion ??
+            snapshot.data ??
             AppStrings.appUpdatesBuiltinVersion;
-        final currentPatch = snapshot.data?.currentPatch;
-        final nextPatch = snapshot.data?.nextPatch;
-        final hasPendingRestart =
-            patchAvailable && nextPatch != null && nextPatch != currentPatch;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              buildAppUpdatesCompositeVersion(
-                baseVersion: base,
-                patchAvailable: patchAvailable,
-                currentPatch: currentPatch,
-                activeReleaseId: widget.activeRelease?.releaseId,
-              ),
-              key: const Key('app-updates-composite-version'),
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-            if (hasPendingRestart) ...[
-              const SizedBox(height: AppSpacing.xs),
-              Text(
-                AppStrings.appUpdatesCodePatchRestartHint,
-                key: const Key('app-updates-patch-restart-hint'),
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: TurnaTheme.brandTeal,
-                    ),
-              ),
-            ],
-          ],
+        return Text(
+          base,
+          key: const Key('app-updates-composite-version'),
+          style: Theme.of(context).textTheme.bodyMedium,
         );
       },
     );
   }
 }
 
-/// Code-patch status and manual foreground sync trigger inside updates sheet.
+/// Manual foreground sync trigger inside updates sheet.
 class AppUpdatesCodePatchSection extends StatefulWidget {
   const AppUpdatesCodePatchSection({super.key});
 
@@ -549,17 +395,12 @@ class AppUpdatesCodePatchSection extends StatefulWidget {
 
 class _AppUpdatesCodePatchSectionState
     extends State<AppUpdatesCodePatchSection> {
-  late Future<_PatchSnapshot> _patchFuture = _readPatchSnapshot();
-
   Future<void> _syncNow() async {
     final coordinator =
         _maybeProviderRead<ForegroundUpdateCoordinator>(context);
     if (coordinator == null || coordinator.isRunning) return;
     await coordinator.syncNow(force: true);
     if (!mounted) return;
-    setState(() {
-      _patchFuture = _readPatchSnapshot();
-    });
     TurnaSnackBar.maybeShow(
       context,
       coordinator.lastErrorMessage == null
@@ -572,12 +413,10 @@ class _AppUpdatesCodePatchSectionState
   Widget build(BuildContext context) {
     final foreground =
         _maybeProviderWatch<ForegroundUpdateCoordinator>(context);
-    final patchAvailable = _isCodePatchUpdaterAvailable;
-    if (foreground == null && !patchAvailable) {
+    if (foreground == null) {
       return const SizedBox.shrink();
     }
-    final isRunning = foreground?.isRunning ?? false;
-    final bodySmall = Theme.of(context).textTheme.bodySmall;
+    final isRunning = foreground.isRunning;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
       child: Column(
@@ -587,88 +426,39 @@ class _AppUpdatesCodePatchSectionState
             AppStrings.appUpdatesCodePatchSectionTitle,
             style: Theme.of(context).textTheme.titleSmall,
           ),
-          const SizedBox(height: AppSpacing.xs),
-          if (patchAvailable)
-            FutureBuilder<_PatchSnapshot>(
-              future: _patchFuture,
-              builder: (context, snapshot) {
-                final current = snapshot.data?.currentPatch;
-                final next = snapshot.data?.nextPatch;
-                final showNext = next != null && next != current;
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _InfoRow(
-                      label: AppStrings.appUpdatesCodePatchCurrentLabel,
-                      value: current == null
-                          ? AppStrings.appUpdatesCodePatchNone
-                          : '#$current',
-                    ),
-                    if (showNext) ...[
-                      _InfoRow(
-                        label: AppStrings.appUpdatesCodePatchNextLabel,
-                        value: '#$next',
-                      ),
-                      Text(
-                        AppStrings.appUpdatesCodePatchRestartHint,
-                        style: bodySmall?.copyWith(
-                          color: TurnaTheme.brandTeal,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: AppSpacing.xs),
-                    Text(
-                      AppStrings.appUpdatesRestartEffectiveNote,
-                      style: bodySmall?.copyWith(
-                        color: TurnaTheme.textHintColor(context),
-                      ),
-                    ),
-                  ],
-                );
-              },
-            )
-          else
-            Text(
-              AppStrings.appUpdatesCodePatchUnavailable,
-              style: bodySmall?.copyWith(
-                color: TurnaTheme.textHintColor(context),
-              ),
+          const SizedBox(height: AppSpacing.sm),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton(
+              key: const Key('app-updates-sync-now'),
+              onPressed: isRunning ? null : () => unawaited(_syncNow()),
+              child: isRunning
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const TurnaLoader.inline(size: 16),
+                        const SizedBox(width: AppSpacing.sm),
+                        Flexible(child: Text(AppStrings.appUpdatesSyncing)),
+                      ],
+                    )
+                  : Text(AppStrings.appUpdatesSyncNow),
             ),
-          if (foreground != null) ...[
-            const SizedBox(height: AppSpacing.sm),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: OutlinedButton(
-                key: const Key('app-updates-sync-now'),
-                onPressed: isRunning ? null : () => unawaited(_syncNow()),
-                child: isRunning
-                    ? Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const TurnaLoader.inline(size: 16),
-                          const SizedBox(width: AppSpacing.sm),
-                          Flexible(child: Text(AppStrings.appUpdatesSyncing)),
-                        ],
-                      )
-                    : Text(AppStrings.appUpdatesSyncNow),
-              ),
+          ),
+          if (foreground.lastSyncAt != null)
+            _InfoRow(
+              label: AppStrings.appUpdatesLastSyncLabel,
+              value: _formatTime(foreground.lastSyncAt!),
             ),
-            if (foreground.lastSyncAt != null)
-              _InfoRow(
-                label: AppStrings.appUpdatesLastSyncLabel,
-                value: _formatTime(foreground.lastSyncAt!),
-              ),
-            if (foreground.lastErrorMessage != null)
-              Padding(
-                padding: const EdgeInsets.only(top: AppSpacing.xs),
-                child: Text(
-                  AppStrings.appUpdatesSyncFailedHint,
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.error,
-                  ),
+          if (foreground.lastErrorMessage != null)
+            Padding(
+              padding: const EdgeInsets.only(top: AppSpacing.xs),
+              child: Text(
+                AppStrings.appUpdatesSyncFailedHint,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
                 ),
               ),
-          ],
+            ),
         ],
       ),
     );

@@ -342,41 +342,9 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  test('buildAppUpdatesCompositeVersion composes base, patch, and content', () {
-    expect(
-      buildAppUpdatesCompositeVersion(
-        baseVersion: '1.2.3+45',
-        patchAvailable: true,
-        currentPatch: 3,
-        activeReleaseId: 7,
-      ),
-      '1.2.3+45 · 代码补丁 #3 · 内容 r7',
-    );
-    expect(
-      buildAppUpdatesCompositeVersion(
-        baseVersion: '1.2.3+45',
-        patchAvailable: true,
-        currentPatch: null,
-        activeReleaseId: null,
-      ),
-      '1.2.3+45 · 代码补丁 #0 · 内置内容',
-    );
-    // Non-Shorebird builds omit the code-patch segment cleanly.
-    expect(
-      buildAppUpdatesCompositeVersion(
-        baseVersion: '1.2.3+45',
-        patchAvailable: false,
-        currentPatch: 3,
-        activeReleaseId: 7,
-      ),
-      '1.2.3+45 · 内容 r7',
-    );
-  });
-
   testWidgets(
-      'sheet renders composite version with active release and Shorebird '
-      'next-patch restart hint, omitting patch segment when unavailable',
-      (tester) async {
+      'sheet shows base version only, without hot-update identifiers or '
+      'restart hint', (tester) async {
     await tester.runAsync(() async {
       final updateStore = createUpdateStore(sandbox);
       await updateStore.saveState(
@@ -412,43 +380,43 @@ void main() {
     await pumpSheet(tester);
     await tester.pumpAndSettle();
 
-    expect(
-      find.text('1.2.3+45 · 代码补丁 #3 · 内容 r7'),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const Key('app-updates-patch-restart-hint')),
-      findsOneWidget,
-    );
-    expect(find.text(AppStrings.appUpdatesCodePatchRestartHint), findsWidgets);
-    expect(tester.takeException(), isNull);
-
-    // Non-Shorebird build: patch segment omitted in composite line.
-    patchClient.isAvailable = false;
-    await pumpSheet(tester);
-    await tester.pumpAndSettle();
     final compositeText = tester.widget<Text>(
       find.byKey(const Key('app-updates-composite-version')),
     );
-    expect(compositeText.data, '1.2.3+45 · 内容 r7');
+    expect(compositeText.data, '1.2.3+45');
+    expect(find.textContaining('内容 r'), findsNothing);
+    expect(find.textContaining('代码补丁 #'), findsNothing);
+    expect(find.text('当前版本'), findsNothing);
+    expect(find.textContaining('内置版本'), findsNothing);
+    expect(find.text('更新已应用'), findsNothing);
+    expect(
+      find.byKey(const Key('app-updates-patch-restart-hint')),
+      findsNothing,
+    );
+    expect(find.textContaining('下次启动 App 生效'), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // Non-Shorebird build shows the same base version line.
+    patchClient.isAvailable = false;
+    await pumpSheet(tester);
+    await tester.pumpAndSettle();
+    final nonShorebirdText = tester.widget<Text>(
+      find.byKey(const Key('app-updates-composite-version')),
+    );
+    expect(nonShorebirdText.data, '1.2.3+45');
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('composite version falls back to built-in content label',
-      (tester) async {
+  testWidgets('composite version renders base version only', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(
         home: Scaffold(
-          body: AppUpdatesCompositeVersion(
-            activeRelease: null,
-            baseVersionOverride: '1.2.3+45',
-            patchAvailableOverride: false,
-          ),
+          body: AppUpdatesCompositeVersion(baseVersionOverride: '1.2.3+45'),
         ),
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('1.2.3+45 · 内置内容'), findsOneWidget);
+    expect(find.text('1.2.3+45'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -485,12 +453,10 @@ void main() {
     await pumpSheet(tester, foreground: foreground);
     await tester.pumpAndSettle();
 
-    expect(find.text('#2'), findsOneWidget);
-    expect(find.text('#3'), findsOneWidget);
-    expect(
-      find.text(AppStrings.appUpdatesRestartEffectiveNote),
-      findsOneWidget,
-    );
+    expect(find.text('#2'), findsNothing);
+    expect(find.text('#3'), findsNothing);
+    expect(find.textContaining('代码补丁已下载'), findsNothing);
+    expect(find.textContaining('下次冷启动'), findsNothing);
 
     final syncButton = find.byKey(const Key('app-updates-sync-now'));
     await tester.ensureVisible(syncButton);
@@ -513,8 +479,8 @@ void main() {
   });
 
   testWidgets(
-      'native section hides on idle/satisfied, shows available APK download, '
-      'mandatory banner and tile subtitle badge', (tester) async {
+      'native section hides on idle/satisfied, shows available APK download '
+      'and mandatory banner while tile keeps static subtitle', (tester) async {
     final service = makeNativeService(currentBuild: 5);
     await pumpSheet(tester, nativeService: service);
     await tester.pumpAndSettle();
@@ -547,7 +513,7 @@ void main() {
     expect(find.text('2.0.0 (10)'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    // Tile subtitle carries the mandatory badge (and reverts when satisfied).
+    // Tile subtitle stays static regardless of native update state.
     registerGetIt<UpdateController>(controller);
     await tester.pumpWidget(
       MaterialApp(
@@ -560,8 +526,12 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text(AppStrings.appUpdatesNativeMandatoryTileBadge),
-        findsOneWidget);
+    expect(
+      find.text(AppStrings.settingsAdvancedAppUpdatesSubtitle),
+      findsOneWidget,
+    );
+    expect(find.textContaining('重要更新'), findsNothing);
+    expect(find.textContaining('安装包已就绪'), findsNothing);
 
     await tester.runAsync(
       () => service.handleDirective(apkDirective(buildNumber: 5)),
@@ -569,11 +539,10 @@ void main() {
     await tester.pump();
     expect(service.status, 'satisfied');
     expect(
-        find.text(AppStrings.appUpdatesNativeMandatoryTileBadge), findsNothing);
-    expect(
       find.text(AppStrings.settingsAdvancedAppUpdatesSubtitle),
       findsOneWidget,
     );
+    expect(find.textContaining('重要更新'), findsNothing);
   });
 
   testWidgets(
