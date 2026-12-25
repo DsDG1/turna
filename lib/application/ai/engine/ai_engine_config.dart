@@ -147,6 +147,7 @@ class AiEngineConfig {
     StrictSchemaMode? strictSchema,
     bool? cacheEnabled,
     String? customBaseUrl,
+    bool clearCustomBaseUrl = false,
     bool? supportsReasoningOverride,
   }) {
     final newPreset = preset ?? this.preset;
@@ -162,7 +163,8 @@ class AiEngineConfig {
       modelJson: modelJson ?? (presetChanged ? null : _modelJson),
       strictSchema: strictSchema ?? this.strictSchema,
       cacheEnabled: cacheEnabled ?? this.cacheEnabled,
-      customBaseUrl: customBaseUrl ?? this.customBaseUrl,
+      customBaseUrl:
+          clearCustomBaseUrl ? null : (customBaseUrl ?? this.customBaseUrl),
       supportsReasoningOverride:
           supportsReasoningOverride ?? this.supportsReasoningOverride,
     );

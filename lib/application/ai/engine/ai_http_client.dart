@@ -11,6 +11,24 @@ import 'package:injectable/injectable.dart';
 import 'package:turna/application/ai/engine/ai_cancel_token.dart';
 import 'package:turna/application/ai/engine/ai_engine_config.dart';
 import 'package:turna/application/ai/engine/ai_stream_chunk.dart';
+import 'package:turna/core/endpoint_url_policy.dart';
+
+/// The configured endpoint is not acceptable under the app's network policy
+/// (see [EndpointUrlPolicy]) — in practice, a cleartext `http://` URL to a
+/// non-loopback host in a release build, or an unsupported scheme.
+///
+/// Raised in [AiHttpClient._buildRequest] before `Authorization: Bearer <key>`
+/// is ever attached, so the API key never reaches a cleartext socket.
+/// Intentionally carries only [problem] — never the raw URL, headers, or
+/// credentials.
+class AiInsecureEndpointException implements Exception {
+  const AiInsecureEndpointException(this.problem);
+
+  final EndpointUrlProblem problem;
+
+  @override
+  String toString() => 'AI endpoint rejected by policy (${problem.name})';
+}
 
 /// The endpoint answered with a 3xx redirect and the request was not
 /// followed.
@@ -72,13 +90,24 @@ class AiHttpError implements Exception {
 /// remembers the probe per Base URL so subsequent calls skip the probe.
 @lazySingleton
 class AiHttpClient {
-  AiHttpClient() : _client = http.Client();
+  AiHttpClient()
+      : _client = http.Client(),
+        _normalizeEndpoint = EndpointUrlPolicy.normalize;
 
   /// Test-only constructor that injects a mock [http.Client] (matches the
   /// `MockClient` style in `test/application/ai/ai_course_service_test.dart`).
-  AiHttpClient.withClient(http.Client client) : _client = client;
+  ///
+  /// [normalizeEndpoint] defaults to [EndpointUrlPolicy.normalize]; tests can
+  /// inject `(url) => EndpointUrlPolicy.normalizeForBuild(url, debugBuild: false)`
+  /// to exercise the release-mode HTTPS gate.
+  AiHttpClient.withClient(
+    http.Client client, {
+    EndpointUrlCheck Function(String raw)? normalizeEndpoint,
+  })  : _client = client,
+        _normalizeEndpoint = normalizeEndpoint ?? EndpointUrlPolicy.normalize;
 
   final http.Client _client;
+  final EndpointUrlCheck Function(String raw) _normalizeEndpoint;
 
   /// Process-local capability probe: Base URL -> accepts `json_schema`?
   /// Mirrors `ai/config.py:AiApiConfig._json_schema_supported`, but lifted to
@@ -176,6 +205,14 @@ class AiHttpClient {
 
   http.Request _buildRequest(
       AiEngineConfig config, Map<String, dynamic> payload) {
+    // Refuse to attach credentials to a cleartext or otherwise non-compliant
+    // endpoint. Checked here, at the single point where `Authorization: Bearer`
+    // is set, so restored backups or legacy preferences cannot bypass UI-only
+    // validation (mirrors `WebDavClient._assertSecureEndpoint`).
+    final check = _normalizeEndpoint(config.baseUrl);
+    if (check.problem != null) {
+      throw AiInsecureEndpointException(check.problem!);
+    }
     final req = http.Request('POST', Uri.parse(config.chatCompletionsUrl));
     req.headers['Content-Type'] = 'application/json';
     req.headers['Authorization'] = 'Bearer ${config.apiKey}';
@@ -229,6 +266,8 @@ class AiHttpClient {
           continue;
         }
         return res;
+      } on AiInsecureEndpointException {
+        rethrow;
       } on AiRedirectNotFollowed {
         rethrow;
       } on AiHttpError {
@@ -590,6 +629,9 @@ class AiHttpClient {
         model: model,
         latencyMs: sw.elapsedMilliseconds
       );
+    } on AiInsecureEndpointException {
+      sw.stop();
+      rethrow;
     } catch (e) {
       sw.stop();
       return (

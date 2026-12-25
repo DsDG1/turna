@@ -27,6 +27,12 @@ enum AiErrorKind {
   /// point the base URL at the final endpoint themselves.
   endpointRedirect,
 
+  /// The configured endpoint violated [EndpointUrlPolicy] (e.g. non-HTTPS
+  /// remote endpoint in release builds or unsupported scheme). Blocked before
+  /// attaching `Authorization: Bearer`, so the user must fix the URL in AI
+  /// settings.
+  insecureEndpoint,
+
   /// The reply hit the output-token ceiling (`finish_reason: length`) and the
   /// payload was cut mid-way. Retrying reproduces it exactly; the request has
   /// to ask for less content instead.
@@ -78,6 +84,16 @@ class AiErrorMapper {
         kind: AiErrorKind.cancelled,
         message: AppStrings.aiErrorCancelled,
         canRetry: false,
+      );
+    }
+    if (error is AiInsecureEndpointException) {
+      // Fixed copy on purpose: never echo raw URLs, headers, or credentials
+      // into user-facing error banners.
+      return AiErrorMapping(
+        kind: AiErrorKind.insecureEndpoint,
+        message: AppStrings.aiErrorInsecureEndpoint,
+        canRetry: false,
+        canConfigure: true,
       );
     }
     if (error is AiRedirectNotFollowed) {
@@ -208,6 +224,8 @@ class AiErrorMapper {
         return AppStrings.aiErrorModelUnavailable;
       case AiErrorKind.endpointRedirect:
         return AppStrings.aiErrorEndpointRedirect;
+      case AiErrorKind.insecureEndpoint:
+        return AppStrings.aiErrorInsecureEndpoint;
       case AiErrorKind.truncated:
         return AppStrings.aiErrorTruncated;
       case AiErrorKind.unknown:

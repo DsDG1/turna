@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 // Project imports:
 import 'package:turna/application/ai/ai_error_mapper.dart';
+import 'package:turna/application/ai/engine/ai_http_client.dart';
+import 'package:turna/core/endpoint_url_policy.dart';
 import 'package:turna/l10n/app_strings.dart';
 
 void main() {
@@ -38,6 +40,23 @@ void main() {
     test('auth failures still win over the generic path', () {
       final mapped = AiErrorMapper.map(Exception('HTTP 401: unauthorized'));
       expect(mapped.kind, AiErrorKind.unauthorized);
+    });
+  });
+
+  group('AiErrorMapper insecure endpoint failures', () {
+    test('maps AiInsecureEndpointException to non-retryable configurable error',
+        () {
+      for (final problem in EndpointUrlProblem.values) {
+        final mapped = AiErrorMapper.map(AiInsecureEndpointException(problem));
+        expect(mapped.kind, AiErrorKind.insecureEndpoint);
+        expect(mapped.message, AppStrings.aiErrorInsecureEndpoint);
+        expect(mapped.canRetry, isFalse);
+        expect(mapped.canConfigure, isTrue);
+        // Fixed localized copy: never echoes URLs, headers, or problem names.
+        expect(mapped.message, isNot(contains('http://')));
+        expect(mapped.message, isNot(contains('Authorization')));
+        expect(mapped.message, isNot(contains(problem.name)));
+      }
     });
   });
 }

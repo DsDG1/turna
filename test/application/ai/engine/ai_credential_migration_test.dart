@@ -11,6 +11,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:streaming_shared_preferences/streaming_shared_preferences.dart';
 import 'package:turna/application/ai/engine/ai_engine_config.dart';
 import 'package:turna/application/ai/engine/ai_engine_config_holder.dart';
+import 'package:turna/application/ai/engine/ai_provider_preset.dart';
+import 'package:turna/core/endpoint_url_policy.dart';
 import 'package:turna/domain/repositories/i_credential_store.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/service/locator.dart';
@@ -225,6 +227,69 @@ void main() {
     const config = AiEngineConfig(apiKey: 'sk-never-in-blob');
     expect(config.toJson().containsKey('apiKey'), isFalse);
     expect(config.toJson(includeApiKey: true)['apiKey'], 'sk-never-in-blob');
+  });
+
+  test(
+      'loadPersisted clears policy-violating customBaseUrl before pairing with '
+      'Keystore API key', () async {
+    final store = _FakeSecureStore();
+    await store.write(AiEngineConfigHolder.apiKeyId, 'sk-keystore-secret');
+    await sp.setString(
+      LocalStateKeys.aiEngineConfig,
+      jsonEncode(const {
+        'presetId': 'custom',
+        'customBaseUrl': 'http://example.invalid/v1',
+        'modelChat': 'gpt-test',
+      }),
+    );
+
+    final holder = bootstrap(store: store);
+    await holder.loadPersisted(
+      normalizeEndpoint: (raw) =>
+          EndpointUrlPolicy.normalizeForBuild(raw, debugBuild: false),
+    );
+
+    expect(holder.config.preset.id, AiProvider.custom);
+    expect(holder.config.customBaseUrl, isNull);
+    expect(holder.config.baseUrl, isEmpty);
+    expect(holder.config.isComplete, isFalse);
+    expect(holder.config.apiKey, 'sk-keystore-secret');
+
+    final raw = await rawStoredConfig();
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    expect(decoded['customBaseUrl'], isNull);
+    expect(raw, isNot(contains('http://example.invalid/v1')));
+  });
+
+  test('loadPersisted preserves valid https and loopback customBaseUrl values',
+      () async {
+    final store = _FakeSecureStore();
+    await store.write(AiEngineConfigHolder.apiKeyId, 'sk-keystore-secret');
+
+    for (final validUrl in const [
+      'https://api.example.com/v1',
+      'http://127.0.0.1:11434/v1',
+      'http://localhost:11434/v1',
+    ]) {
+      await sp.setString(
+        LocalStateKeys.aiEngineConfig,
+        jsonEncode({
+          'presetId': 'custom',
+          'customBaseUrl': validUrl,
+          'modelChat': 'gpt-test',
+        }),
+      );
+
+      final holder = bootstrap(store: store);
+      await holder.loadPersisted(
+        normalizeEndpoint: (raw) =>
+            EndpointUrlPolicy.normalizeForBuild(raw, debugBuild: false),
+      );
+
+      expect(holder.config.customBaseUrl, validUrl);
+      expect(holder.config.baseUrl, validUrl);
+      expect(holder.config.isComplete, isTrue);
+    }
   });
 }
 

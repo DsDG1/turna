@@ -1495,6 +1495,12 @@ class AppStrings {
   /// enter the final URL themselves.
   static String get aiErrorEndpointRedirect => '接口地址发生跳转，出于安全考虑未自动跟随，请填写最终地址';
 
+  /// The configured endpoint violates [EndpointUrlPolicy] (e.g. cleartext
+  /// `http://` to a remote host in release builds or unsupported scheme).
+  /// Fixed copy with no URL, header, or key in it.
+  static String get aiErrorInsecureEndpoint =>
+      '接口地址不符合安全要求（需使用 HTTPS），请到 AI 设置里修改地址';
+
   /// The reply hit the output-token ceiling (`finish_reason: length`), so the
   /// JSON was cut mid-way. Retrying is pointless — the request has to ask for
   /// less content.

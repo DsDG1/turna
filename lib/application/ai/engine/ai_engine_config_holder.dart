@@ -11,6 +11,7 @@ import 'package:injectable/injectable.dart';
 import 'package:turna/application/diagnostics/storage_write_telemetry.dart';
 import 'package:turna/application/ai/engine/ai_engine.dart';
 import 'package:turna/application/ai/engine/ai_engine_config.dart';
+import 'package:turna/core/endpoint_url_policy.dart';
 import 'package:turna/core/logger.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/domain/repositories/i_credential_store.dart';
@@ -131,9 +132,16 @@ class AiEngineConfigHolder extends ChangeNotifier {
   /// two-stage plaintext-key migration. Call once during app startup (after
   /// [setupLocator]); no-op when nothing is stored. Notifies listeners when a
   /// stored config is loaded.
-  Future<void> loadPersisted() async {
+  ///
+  /// Any non-empty `customBaseUrl` is validated against [EndpointUrlPolicy]
+  /// before pairing with the Keystore-stored API key so tampered backups or
+  /// legacy preferences cannot steer credentials onto a cleartext endpoint.
+  Future<void> loadPersisted({
+    EndpointUrlCheck Function(String raw)? normalizeEndpoint,
+  }) async {
     final prefs = _prefs;
     if (prefs == null) return;
+    final validateEndpoint = normalizeEndpoint ?? EndpointUrlPolicy.normalize;
     AiEngineConfig? stored;
     var legacyPlaintextKey = '';
     try {
@@ -161,7 +169,21 @@ class AiEngineConfigHolder extends ChangeNotifier {
       return;
     }
 
+    var customBaseUrlCleared = false;
+    final rawCustomBaseUrl = stored.customBaseUrl?.trim() ?? '';
+    if (rawCustomBaseUrl.isNotEmpty &&
+        validateEndpoint(rawCustomBaseUrl).problem != null) {
+      stored = stored.copyWith(clearCustomBaseUrl: true);
+      customBaseUrlCleared = true;
+    }
+
     if (legacyPlaintextKey.isEmpty) {
+      if (customBaseUrlCleared) {
+        await prefs.preferences.setString(
+          LocalStateKeys.aiEngineConfig,
+          jsonEncode(stored.copyWith(apiKey: '').toJson()),
+        );
+      }
       // Read first, then classify: a failing read is exactly what proves the
       // store is session-only, and the store latches that verdict. Classifying
       // before the read meant "saved securely" was claimed for a key that had
