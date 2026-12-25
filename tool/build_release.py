@@ -48,8 +48,11 @@ def run(cmd: list[str], cwd: Path) -> None:
     subprocess.run(cmd, cwd=cwd, check=True)
 
 
+_VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]*")
+
+
 def validate_version(version: str) -> str:
-    if not version or "/" in version or "\\" in version:
+    if not _VERSION_RE.fullmatch(version) or ".." in version:
         print(f"error: invalid version string: {version!r}", file=sys.stderr)
         sys.exit(1)
     return version
