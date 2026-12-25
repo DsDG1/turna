@@ -349,6 +349,8 @@ class DataBackupSettingsPage extends StatelessWidget {
         AppStrings.migrationRejectMissingEntry,
       TurnaMigrationImportRejection.insufficientSpace =>
         AppStrings.migrationRejectInsufficientSpace,
+      TurnaMigrationImportRejection.archiveTooLarge =>
+        AppStrings.migrationRejectArchiveTooLarge,
       TurnaMigrationImportRejection.applyFailed =>
         AppStrings.migrationRejectApplyFailed,
       null => AppStrings.migrationRejectUnknown,

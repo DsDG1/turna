@@ -67,6 +67,23 @@ class RemoteBackupResult {
 /// then the manifest — atomically. Readers fetching the old manifest until
 /// the very last moment never observe a half-published backup.
 class RemoteBackupService {
+  /// Maximum total decompressed bytes accepted when restoring `core.zip`.
+  ///
+  /// Legitimate snapshots contain `course.db` and official databases that can
+  /// reach hundreds of megabytes each; 2 GiB accommodates large decks while
+  /// bounding disk exhaustion from malformed or malicious archives.
+  static const int maxCoreArchiveTotalBytes = 2 * 1024 * 1024 * 1024;
+
+  /// Maximum decompressed bytes accepted for a single entry inside `core.zip`.
+  static const int maxCoreArchiveEntryBytes = 1024 * 1024 * 1024;
+
+  /// Maximum file entry count accepted inside `core.zip`.
+  ///
+  /// `core.zip` holds a fixed set of database and metadata files (currently
+  /// ~8 entries; media travels separately); 64 leaves headroom for future
+  /// schema additions while stopping entry-flood attacks.
+  static const int maxCoreArchiveEntries = 64;
+
   RemoteBackupService({
     required AppPrefs prefs,
     required RemoteBackupConfigStore configStore,
@@ -75,12 +92,18 @@ class RemoteBackupService {
     required RemoteBackupStore Function(RemoteBackupResolvedConfig config)
         storeFactory,
     StudyActivityGate? activityGate,
+    int maxRestoreTotalBytes = maxCoreArchiveTotalBytes,
+    int maxRestoreEntryBytes = maxCoreArchiveEntryBytes,
+    int maxRestoreEntries = maxCoreArchiveEntries,
   })  : _prefs = prefs,
         _configStore = configStore,
         _snapshotService = snapshotService,
         _appSupport = appSupport,
         _storeFactory = storeFactory,
-        _activityGate = activityGate;
+        _activityGate = activityGate,
+        _maxRestoreTotalBytes = maxRestoreTotalBytes,
+        _maxRestoreEntryBytes = maxRestoreEntryBytes,
+        _maxRestoreEntries = maxRestoreEntries;
 
   final AppPrefs _prefs;
   final RemoteBackupConfigStore _configStore;
@@ -92,6 +115,9 @@ class RemoteBackupService {
   /// Study/import mutual exclusion for the snapshot period (plan P0). Null
   /// in tests that do not exercise the busy semantics.
   final StudyActivityGate? _activityGate;
+  final int _maxRestoreTotalBytes;
+  final int _maxRestoreEntryBytes;
+  final int _maxRestoreEntries;
 
   /// True while one backupNow/restoreToStaging is running — a second
   /// concurrent call would collide on the same staging directory.
@@ -261,17 +287,20 @@ class RemoteBackupService {
     }
   }
 
-  /// Best-effort staging cleanup; the next build wipes it anyway, so a
-  /// failed delete must never mask the original error.
-  Future<void> _tryCleanStaging() async {
+  /// Best-effort directory cleanup; never masks the original error.
+  Future<void> _tryCleanDir(Directory dir) async {
     try {
-      if (await _snapshotStaging.exists()) {
-        await _snapshotStaging.delete(recursive: true);
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
       }
     } catch (_) {
-      // Left for the next run to wipe.
+      // Best-effort cleanup; left for the next run to wipe.
     }
   }
+
+  /// Best-effort staging cleanup; the next build wipes it anyway, so a
+  /// failed delete must never mask the original error.
+  Future<void> _tryCleanStaging() => _tryCleanDir(_snapshotStaging);
 
   /// Downloads and verifies a remote backup into the local staging area and
   /// arms the boot-time restore marker. The actual apply happens on next app
@@ -316,16 +345,26 @@ class RemoteBackupService {
 
     // Extraction is pure file-in/file-out (its internals are synchronous
     // IO), so the whole call runs on a background isolate; the closure
-    // captures only two path strings and the static entry-name guard.
+    // captures only primitive paths/limits and the static entry-name guard.
     final stagingPath = staging.path;
-    await Isolate.run(
-      () => extractArchiveToDisk(
-        coreZipPath,
-        stagingPath,
-        resolveEntryPath: _safeEntryPath,
-        onEntry: (_, __) {},
-      ),
-    );
+    final maxTotalBytes = _maxRestoreTotalBytes;
+    final maxEntryBytes = _maxRestoreEntryBytes;
+    final maxEntries = _maxRestoreEntries;
+    try {
+      await Isolate.run(
+        () => extractArchiveToDisk(
+          coreZipPath,
+          stagingPath,
+          resolveEntryPath: _safeEntryPath,
+          maxTotalBytes: maxTotalBytes,
+          maxEntryBytes: maxEntryBytes,
+          maxEntries: maxEntries,
+        ),
+      );
+    } catch (_) {
+      await _tryCleanDir(staging);
+      rethrow;
+    }
     await verifySha256SumsFileOffMainThread(
       p.join(stagingPath, RestoreStagingLayout.sumsEntry),
       stagingPath,

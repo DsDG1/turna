@@ -527,4 +527,59 @@ void main() {
       reason: 'a failed download must never arm the restore marker',
     );
   });
+
+  test(
+      'restoreToStaging aborts and cleans staging when core.zip exceeds byte limit',
+      () async {
+    await service.backupNow();
+    final manifest = store.manifest!;
+
+    final tightByteService = RemoteBackupService(
+      prefs: prefs,
+      configStore: configStore,
+      snapshotService: snapshotService,
+      appSupport: appSupport,
+      storeFactory: (_) => store,
+      maxRestoreTotalBytes: 64,
+      maxRestoreEntryBytes: 64,
+    );
+
+    await expectLater(
+      tightByteService.restoreToStaging(manifest),
+      throwsA(isA<FormatException>()),
+    );
+    expect(
+      RestoreStagingLayout.root(appSupport).existsSync(),
+      isFalse,
+      reason: 'staging directory must be cleaned up on extraction failure',
+    );
+    expect(RestoreStagingLayout.marker(appSupport).existsSync(), isFalse);
+  });
+
+  test(
+      'restoreToStaging aborts and cleans staging when core.zip exceeds entry limit',
+      () async {
+    await service.backupNow();
+    final manifest = store.manifest!;
+
+    final tightEntryService = RemoteBackupService(
+      prefs: prefs,
+      configStore: configStore,
+      snapshotService: snapshotService,
+      appSupport: appSupport,
+      storeFactory: (_) => store,
+      maxRestoreEntries: 1,
+    );
+
+    await expectLater(
+      tightEntryService.restoreToStaging(manifest),
+      throwsA(isA<FormatException>()),
+    );
+    expect(
+      RestoreStagingLayout.root(appSupport).existsSync(),
+      isFalse,
+      reason: 'staging directory must be cleaned up on entry-limit failure',
+    );
+    expect(RestoreStagingLayout.marker(appSupport).existsSync(), isFalse);
+  });
 }

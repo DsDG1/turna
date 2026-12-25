@@ -5,6 +5,7 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart' as crypto;
@@ -204,6 +205,116 @@ void main() {
 
     expect(getIt<TurnaMigrationImporter>(), isA<TurnaMigrationImporter>());
   });
+
+  test('rejects compressed archive exceeding maxCompressedBytes before decode',
+      () async {
+    final zip = await buildPackage();
+    final zipBytes = await zip.length();
+
+    final importer = TurnaMigrationImporter.withLimits(
+      db: target,
+      maxCompressedBytes: zipBytes - 1,
+    );
+    final result = await importer.importFrom(zip);
+
+    expect(result.applied, isFalse);
+    expect(result.rejection, TurnaMigrationImportRejection.archiveTooLarge);
+  });
+
+  test('rejects archive when a single entry exceeds maxEntryBytes', () async {
+    final baseZip = await buildPackage();
+    final archive = ZipDecoder().decodeBytes(await baseZip.readAsBytes());
+    final oversizedPayload = Uint8List(8192)..fillRange(0, 8192, 0x78);
+    final withBig = addEntry(
+      archive,
+      ArchiveFile.bytes('media/oversized.bin', oversizedPayload),
+      '${tmp.path}/big_entry.zip',
+    );
+    final bigFile = File('${tmp.path}/big_entry.zip')
+      ..writeAsBytesSync(ZipEncoder().encode(withBig));
+
+    final importer = TurnaMigrationImporter.withLimits(
+      db: target,
+      maxEntryBytes: 2048,
+    );
+    final result = await importer.importFrom(bigFile);
+
+    expect(result.applied, isFalse);
+    expect(result.rejection, TurnaMigrationImportRejection.archiveTooLarge);
+    final rows =
+        await target.customSelect('SELECT COUNT(*) AS n FROM srs_states').get();
+    expect(rows.single.read<int>('n'), 0);
+  });
+
+  test(
+      'rejects archive when cumulative decompressed bytes exceed maxUncompressedBytes',
+      () async {
+    final baseZip = await buildPackage();
+    final archive = ZipDecoder().decodeBytes(await baseZip.readAsBytes());
+    final chunk = Uint8List(2048)..fillRange(0, 2048, 0x61);
+    final withTwo = Archive()
+      ..add(ArchiveFile.bytes('media/a.bin', chunk))
+      ..add(ArchiveFile.bytes('media/b.bin', chunk));
+    for (final entry in archive.files) {
+      withTwo.add(ArchiveFile(entry.name, entry.size, entry.content));
+    }
+    final cumulativeFile = File('${tmp.path}/cumulative.zip')
+      ..writeAsBytesSync(ZipEncoder().encode(withTwo));
+
+    final importer = TurnaMigrationImporter.withLimits(
+      db: target,
+      maxEntryBytes: 4096,
+      maxUncompressedBytes: 3000,
+    );
+    final result = await importer.importFrom(cumulativeFile);
+
+    expect(result.applied, isFalse);
+    expect(result.rejection, TurnaMigrationImportRejection.archiveTooLarge);
+  });
+
+  test(
+      'rejects archive with spoofed smaller ZIP header size based on actual bytes',
+      () async {
+    final baseZip = await buildPackage();
+    final archive = ZipDecoder().decodeBytes(await baseZip.readAsBytes());
+    const actualBombSize = 64 * 1024;
+    final bombPayload = Uint8List(actualBombSize);
+    final withBomb = addEntry(
+      archive,
+      ArchiveFile.bytes('media/bomb.bin', bombPayload),
+      '${tmp.path}/spoofed.zip',
+    );
+    final rawZip = ZipEncoder().encode(withBomb);
+    final spoofedBytes = _spoofZipUncompressedSize(
+      rawZip,
+      targetUncompressedSize: actualBombSize,
+      spoofedSize: 1,
+    );
+    final spoofedFile = File('${tmp.path}/spoofed.zip')
+      ..writeAsBytesSync(spoofedBytes);
+
+    final importer = TurnaMigrationImporter.withLimits(
+      db: target,
+      maxEntryBytes: 8192,
+      maxUncompressedBytes: 16384,
+    );
+    final result = await importer.importFrom(spoofedFile);
+
+    expect(result.applied, isFalse);
+    expect(result.rejection, TurnaMigrationImportRejection.archiveTooLarge);
+  });
+
+  test('rejects archive when file entry count exceeds maxEntries', () async {
+    final zip = await buildPackage();
+    final importer = TurnaMigrationImporter.withLimits(
+      db: target,
+      maxEntries: 5,
+    );
+    final result = await importer.importFrom(zip);
+
+    expect(result.applied, isFalse);
+    expect(result.rejection, TurnaMigrationImportRejection.archiveTooLarge);
+  });
 }
 
 String _shaOfBytes(List<int> bytes) => crypto.sha256.convert(bytes).toString();
@@ -267,4 +378,33 @@ Archive addEntry(Archive archive, ArchiveFile extra, String outPath) {
     rebuilt.add(ArchiveFile(entry.name, entry.size, entry.content));
   }
   return rebuilt;
+}
+
+Uint8List _spoofZipUncompressedSize(
+  List<int> zipBytes, {
+  required int targetUncompressedSize,
+  required int spoofedSize,
+}) {
+  final out = Uint8List.fromList(zipBytes);
+  final data = ByteData.sublistView(out);
+  for (var i = 0; i + 30 <= out.length; i++) {
+    if (out[i] == 0x50 &&
+        out[i + 1] == 0x4B &&
+        out[i + 2] == 0x03 &&
+        out[i + 3] == 0x04) {
+      if (data.getUint32(i + 22, Endian.little) == targetUncompressedSize) {
+        data.setUint32(i + 22, spoofedSize, Endian.little);
+      }
+    }
+    if (i + 46 <= out.length &&
+        out[i] == 0x50 &&
+        out[i + 1] == 0x4B &&
+        out[i + 2] == 0x01 &&
+        out[i + 3] == 0x02) {
+      if (data.getUint32(i + 24, Endian.little) == targetUncompressedSize) {
+        data.setUint32(i + 24, spoofedSize, Endian.little);
+      }
+    }
+  }
+  return out;
 }

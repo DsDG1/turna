@@ -160,6 +160,7 @@ class AppStrings {
   static String get migrationRejectChecksumMismatch => '校验失败，文件可能损坏';
   static String get migrationRejectMissingEntry => '迁移包缺少必要文件';
   static String get migrationRejectInsufficientSpace => '存储空间不足';
+  static String get migrationRejectArchiveTooLarge => '迁移包体积或文件数量超出安全上限';
   static String get migrationRejectApplyFailed => '数据应用失败，已回滚';
   static String get migrationRejectUnknown => '未知原因';
   static String get settingsImportJsonOnly => '仅支持导入 .json 格式的备份文件。';
