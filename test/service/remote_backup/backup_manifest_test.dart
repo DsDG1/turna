@@ -100,16 +100,67 @@ void main() {
   });
 
   test('media manifest roundtrips', () {
+    final shaA = 'a' * 64;
+    final shaB = 'b' * 64;
     final manifest = <String, MediaManifestEntry>{
-      'anki_media/imp1/a.mp3':
-          const MediaManifestEntry(sha256: 'aa', bytes: 10),
+      'anki_media/imp1/a.mp3': MediaManifestEntry(sha256: shaA, bytes: 10),
       'official/collection.media/b.png':
-          const MediaManifestEntry(sha256: 'bb', bytes: 20),
+          MediaManifestEntry(sha256: shaB, bytes: 20),
     };
     final restored = parseMediaManifest(encodeMediaManifest(manifest));
     expect(restored.keys, containsAll(manifest.keys));
     expect(restored['anki_media/imp1/a.mp3']?.bytes, 10);
-    expect(restored['official/collection.media/b.png']?.sha256, 'bb');
+    expect(restored['official/collection.media/b.png']?.sha256, shaB);
+  });
+
+  test('isValidSha256Hex accepts only 64-char lowercase hex digests', () {
+    expect(isValidSha256Hex('0123456789abcdef' * 4), isTrue);
+    expect(isValidSha256Hex(''), isFalse);
+    expect(isValidSha256Hex('a' * 63), isFalse);
+    expect(isValidSha256Hex('a' * 65), isFalse);
+    expect(isValidSha256Hex('A' * 64), isFalse);
+    expect(isValidSha256Hex('g' * 64), isFalse);
+    expect(isValidSha256Hex('../escape'), isFalse);
+    expect(isValidSha256Hex('/tmp/escape'), isFalse);
+  });
+
+  test('formatSha256Prefix handles short strings without RangeError', () {
+    expect(formatSha256Prefix(''), '');
+    expect(formatSha256Prefix('abc'), 'abc');
+    expect(formatSha256Prefix('12345678'), '12345678');
+    expect(formatSha256Prefix('123456789'), '12345678…');
+  });
+
+  test('parseMediaManifest rejects malformed, traversal, and absolute sha256',
+      () {
+    final invalidCases = <Object?>[
+      null,
+      '',
+      'aa',
+      'A' * 64,
+      'g' * 64,
+      '../escaped.txt',
+      '../../etc/passwd',
+      'sub/dir',
+      r'sub\dir',
+      '/tmp/evil',
+      12345,
+    ];
+    for (final badSha in invalidCases) {
+      final raw = '{"anki_media/a.mp3": {"sha256": '
+          '${badSha == null ? 'null' : badSha is int ? '$badSha' : '"${badSha.toString().replaceAll(r'\', r'\\')}"'}, '
+          '"bytes": 10}}';
+      expect(
+        () => parseMediaManifest(raw),
+        throwsA(isA<FormatException>()),
+        reason: 'expected FormatException for sha256=$badSha',
+      );
+    }
+    expect(
+      () => MediaManifestEntry.fromJson(const <String, dynamic>{'bytes': 10}),
+      throwsA(isA<FormatException>()),
+      reason: 'missing sha256 must throw FormatException',
+    );
   });
 }
 

@@ -259,6 +259,17 @@ class BackupArchiveMeta {
       );
 }
 
+final RegExp _sha256HexPattern = RegExp(r'^[0-9a-f]{64}$');
+
+/// Returns true iff [value] is a 64-character lowercase hexadecimal SHA-256
+/// digest (no uppercase characters, path separators, or traversal segments).
+bool isValidSha256Hex(String value) => _sha256HexPattern.hasMatch(value);
+
+/// Formats a digest prefix safely for error messages without risking
+/// [RangeError] on short or malformed strings.
+String formatSha256Prefix(String sha) =>
+    sha.length > 8 ? '${sha.substring(0, 8)}…' : sha;
+
 /// One media object in `media_manifest.json`: the content hash doubles as the
 /// remote object name, so uploads are naturally deduplicated.
 class MediaManifestEntry {
@@ -270,11 +281,16 @@ class MediaManifestEntry {
   Map<String, dynamic> toJson() =>
       <String, dynamic>{'sha256': sha256, 'bytes': bytes};
 
-  static MediaManifestEntry fromJson(Map<String, dynamic> json) =>
-      MediaManifestEntry(
-        sha256: (json['sha256'] as String?) ?? '',
-        bytes: (json['bytes'] as int?) ?? 0,
-      );
+  static MediaManifestEntry fromJson(Map<String, dynamic> json) {
+    final rawSha = json['sha256'];
+    if (rawSha is! String || !isValidSha256Hex(rawSha)) {
+      throw FormatException('Invalid media sha256 digest: $rawSha');
+    }
+    return MediaManifestEntry(
+      sha256: rawSha,
+      bytes: (json['bytes'] as int?) ?? 0,
+    );
+  }
 }
 
 Map<String, MediaManifestEntry> parseMediaManifest(String raw) {

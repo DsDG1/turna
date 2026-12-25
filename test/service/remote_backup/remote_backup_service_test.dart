@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 // Package imports:
+import 'package:archive/archive.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -24,6 +25,7 @@ import 'package:turna/service/remote_backup/remote_backup_config.dart';
 import 'package:turna/service/remote_backup/remote_backup_service.dart';
 import 'package:turna/service/remote_backup/remote_backup_store.dart';
 import 'package:turna/service/remote_backup/restore_staging.dart';
+import 'package:turna/service/remote_backup/webdav_client.dart';
 
 /// Directory-backed fake that mirrors the remote layout locally and records
 /// the operation order for upload-ordering assertions.
@@ -527,4 +529,192 @@ void main() {
       reason: 'a failed download must never arm the restore marker',
     );
   });
+
+  /// Rewrites `media_manifest.json` inside the uploaded `core.zip`, updates
+  /// `SHA256SUMS` and `manifest.coreZipSha256`, and returns the new manifest.
+  Future<RemoteBackupManifest> tamperMediaManifest(
+    RemoteBackupManifest manifest,
+    Map<String, dynamic> rawMediaManifest,
+  ) async {
+    final coreZip = File(p.join(store.storage.path, manifest.coreZipObject));
+    final unpackDir = Directory(p.join(tmp.path, 'tamper_unpack'))
+      ..createSync(recursive: true);
+    await extractArchiveToDisk(
+      coreZip.path,
+      unpackDir.path,
+      resolveEntryPath: (name) => name,
+      onEntry: (_, __) {},
+    );
+    File(p.join(unpackDir.path, RestoreStagingLayout.mediaManifestEntry))
+        .writeAsStringSync(jsonEncode(rawMediaManifest));
+
+    final fileNames = unpackDir
+        .listSync()
+        .whereType<File>()
+        .map((f) => p.basename(f.path))
+        .where((name) => name != RestoreStagingLayout.sumsEntry)
+        .toList()
+      ..sort();
+    final sumLines = <String>[
+      for (final name in fileNames)
+        '${archiveFileSha256(p.join(unpackDir.path, name))}  $name',
+    ];
+    File(p.join(unpackDir.path, RestoreStagingLayout.sumsEntry))
+        .writeAsStringSync('${sumLines.join('\n')}\n');
+
+    final output = OutputFileStream(coreZip.path);
+    final encoder = ZipEncoder()..startEncode(output);
+    try {
+      for (final name in [...fileNames, RestoreStagingLayout.sumsEntry]) {
+        encoder.add(ArchiveFile.bytes(
+          name,
+          File(p.join(unpackDir.path, name)).readAsBytesSync(),
+        ));
+      }
+      encoder.endEncode();
+    } finally {
+      await output.close();
+    }
+    unpackDir.deleteSync(recursive: true);
+
+    return RemoteBackupManifest(
+      backupId: manifest.backupId,
+      createdAtUtc: manifest.createdAtUtc,
+      deviceId: manifest.deviceId,
+      deviceLabel: manifest.deviceLabel,
+      appVersion: manifest.appVersion,
+      buildNumber: manifest.buildNumber,
+      platform: manifest.platform,
+      driftSchema: manifest.driftSchema,
+      catalogSchema: manifest.catalogSchema,
+      coreZipObject: manifest.coreZipObject,
+      coreZipSha256: archiveFileSha256(coreZip.path),
+      coreZipBytes: coreZip.lengthSync(),
+      mediaCount: manifest.mediaCount,
+      mediaBytes: manifest.mediaBytes,
+      history: manifest.history,
+    );
+  }
+
+  test('restoreToStaging rejects traversal and absolute media sha256 paths',
+      () async {
+    await service.backupNow();
+    final escapedRelative = File(p.join(appSupport.path, 'escaped.txt'));
+    final escapedAbsolute = File(p.join(tmp.path, 'absolute_escaped.txt'));
+
+    for (final badSha in <String>[
+      '../../escaped.txt',
+      escapedAbsolute.path,
+    ]) {
+      final tampered = await tamperMediaManifest(
+        store.manifest!,
+        <String, dynamic>{
+          'anki_media/imp1/a.mp3': <String, dynamic>{
+            'sha256': badSha,
+            'bytes': 3,
+          },
+        },
+      );
+      await expectLater(
+        service.restoreToStaging(tampered),
+        throwsA(isA<FormatException>()),
+      );
+      expect(escapedRelative.existsSync(), isFalse,
+          reason: 'must never write outside mediaDir via traversal');
+      expect(escapedAbsolute.existsSync(), isFalse,
+          reason: 'must never write outside mediaDir via absolute path');
+      expect(RestoreStagingLayout.marker(appSupport).existsSync(), isFalse);
+    }
+  });
+
+  test(
+      'restoreToStaging cleans up .part temp file and does not commit on '
+      'media checksum mismatch', () async {
+    await service.backupNow();
+    final manifest = store.manifest!;
+
+    // Corrupt one of the remote media objects so its content no longer matches
+    // its content-addressed SHA-256 name.
+    final remoteMediaDir = Directory(p.join(store.storage.path, 'media'));
+    final remoteMediaFile = remoteMediaDir.listSync().whereType<File>().first;
+    final corruptedSha = p.basename(remoteMediaFile.path);
+    remoteMediaFile.writeAsBytesSync([9, 9, 9, 9, 9]);
+
+    await expectLater(
+      service.restoreToStaging(manifest),
+      throwsA(isA<WebDavException>()),
+    );
+
+    final mediaDir = RestoreStagingLayout.media(appSupport);
+    expect(
+      File(p.join(mediaDir.path, corruptedSha)).existsSync(),
+      isFalse,
+      reason: 'unverified media must never be committed to final path',
+    );
+    expect(
+      File(p.join(mediaDir.path, '$corruptedSha.part')).existsSync(),
+      isFalse,
+      reason: 'temporary .part file must be deleted on checksum mismatch',
+    );
+    expect(
+      RestoreStagingLayout.marker(appSupport).existsSync(),
+      isFalse,
+      reason: 'marker must not be armed after media verification failure',
+    );
+  });
+
+  test('restoreToStaging cleans up .part on interrupted download and retries',
+      () async {
+    await service.backupNow();
+    final manifest = store.manifest!;
+
+    var failOnce = true;
+    final flakyStore = _FlakyMediaDownloadStore(
+      store.storage,
+      onDownloadMedia: (sha, dest) async {
+        if (failOnce) {
+          failOnce = false;
+          await dest.writeAsBytes([1, 2]);
+          throw const SocketException('connection reset during media download');
+        }
+      },
+    );
+    final flakyService = RemoteBackupService(
+      prefs: prefs,
+      configStore: configStore,
+      snapshotService: snapshotService,
+      appSupport: appSupport,
+      storeFactory: (_) => flakyStore,
+    );
+
+    await expectLater(
+      flakyService.restoreToStaging(manifest),
+      throwsA(isA<SocketException>()),
+    );
+    final mediaDir = RestoreStagingLayout.media(appSupport);
+    expect(
+      mediaDir
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.part')),
+      isEmpty,
+      reason: 'interrupted download must clean up .part files inside mediaDir',
+    );
+
+    // Retry succeeds cleanly.
+    await flakyService.restoreToStaging(manifest);
+    expect(RestoreStagingLayout.marker(appSupport).existsSync(), isTrue);
+  });
+}
+
+class _FlakyMediaDownloadStore extends FakeRemoteBackupStore {
+  _FlakyMediaDownloadStore(super.storage, {required this.onDownloadMedia});
+
+  final Future<void> Function(String sha256, File dest) onDownloadMedia;
+
+  @override
+  Future<void> downloadMediaObject(String sha256, File dest) async {
+    await onDownloadMedia(sha256, dest);
+    await super.downloadMediaObject(sha256, dest);
+  }
 }

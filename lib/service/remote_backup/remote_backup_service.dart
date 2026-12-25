@@ -346,15 +346,42 @@ class RemoteBackupService {
       ..sort();
     final mediaDir = RestoreStagingLayout.media(_appSupport);
     await mediaDir.create(recursive: true);
+    final canonicalMediaDir = p.canonicalize(mediaDir.path);
     var done = 0;
     for (final sha in objects) {
+      if (!isValidSha256Hex(sha)) {
+        throw FormatException('非法的媒体对象摘要: ${formatSha256Prefix(sha)}');
+      }
       final dest = File(p.join(mediaDir.path, sha));
+      if (!p.isWithin(canonicalMediaDir, p.canonicalize(dest.path))) {
+        throw FormatException('非法的媒体对象路径: ${formatSha256Prefix(sha)}');
+      }
       final alreadyStaged = await dest.exists() &&
           await archiveFileSha256OffMainThread(dest.path) == sha;
       if (!alreadyStaged) {
-        await store.downloadMediaObject(sha, dest);
-        if (await archiveFileSha256OffMainThread(dest.path) != sha) {
-          throw WebDavException('媒体对象校验失败: ${sha.substring(0, 8)}…');
+        final partFile = File(p.join(mediaDir.path, '$sha.part'));
+        if (!p.isWithin(canonicalMediaDir, p.canonicalize(partFile.path))) {
+          throw FormatException('非法的媒体临时路径: ${formatSha256Prefix(sha)}');
+        }
+        try {
+          if (await partFile.exists()) {
+            await partFile.delete();
+          }
+          await store.downloadMediaObject(sha, partFile);
+          if (await archiveFileSha256OffMainThread(partFile.path) != sha) {
+            throw WebDavException('媒体对象校验失败: ${formatSha256Prefix(sha)}');
+          }
+          await partFile.rename(dest.path);
+        } catch (_) {
+          if (await partFile.exists()) {
+            try {
+              await partFile.delete();
+            } catch (_) {
+              // Best-effort cleanup so a failed delete never masks the
+              // original download or checksum error.
+            }
+          }
+          rethrow;
         }
       }
       onMediaProgress?.call(++done, objects.length);
