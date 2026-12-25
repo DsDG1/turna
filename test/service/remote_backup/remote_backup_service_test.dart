@@ -527,4 +527,114 @@ void main() {
       reason: 'a failed download must never arm the restore marker',
     );
   });
+
+  test('backupNow skips malformed history backupIds during retention cleanup',
+      () async {
+    // Seed a remote manifest whose history contains an out-of-window traversal
+    // backupId (as if constructed bypassing JSON validation).
+    store.manifest = RemoteBackupManifest(
+      backupId: 'bk-head',
+      createdAtUtc: DateTime.utc(2026, 8, 23, 12),
+      deviceId: 'dev',
+      deviceLabel: 'android',
+      appVersion: '0.4.0',
+      buildNumber: '42',
+      platform: 'android',
+      driftSchema: 18,
+      catalogSchema: 8,
+      coreZipObject: 'backups/bk-head/core.zip',
+      coreZipSha256: 'a' * 64,
+      coreZipBytes: 10,
+      mediaCount: 0,
+      mediaBytes: 0,
+      history: [
+        for (var i = 1; i <= kRemoteBackupRetention; i++)
+          RemoteBackupManifestEntry(
+            backupId: 'bk-valid-$i',
+            createdAtUtc: DateTime.utc(2026, 8, 20),
+            coreZipObject: 'backups/bk-valid-$i/core.zip',
+            coreZipSha256: 'b' * 64,
+            coreZipBytes: 10,
+            mediaCount: 0,
+            mediaBytes: 0,
+          ),
+        RemoteBackupManifestEntry(
+          backupId: '../../escape',
+          createdAtUtc: DateTime.utc(2026, 8, 19),
+          coreZipObject: 'backups/bk-old/core.zip',
+          coreZipSha256: 'c' * 64,
+          coreZipBytes: 10,
+          mediaCount: 0,
+          mediaBytes: 0,
+        ),
+      ],
+    );
+
+    await service.backupNow();
+
+    final deletes = store.ops.where((op) => op.startsWith('delete:')).toList();
+    expect(deletes, contains('delete:bk-valid-$kRemoteBackupRetention'));
+    expect(deletes, isNot(contains('delete:../../escape')),
+        reason: 'malformed backupId must never be passed to deleteBackup');
+    expect(
+      store.manifest!.history.map((e) => e.backupId),
+      isNot(contains('../../escape')),
+    );
+  });
+
+  test('backupNow fails safely when remote manifest JSON has traversal entry',
+      () async {
+    final malformedJson = jsonEncode(<String, dynamic>{
+      'schema': kRemoteBackupManifestSchema,
+      'backupId': 'bk-head',
+      'createdAtUtc': '2026-08-23T12:00:00Z',
+      'deviceId': 'dev',
+      'deviceLabel': 'android',
+      'appVersion': '0.4.0',
+      'buildNumber': '42',
+      'platform': 'android',
+      'driftSchema': 18,
+      'catalogSchema': 8,
+      'coreZipObject': 'backups/bk-head/core.zip',
+      'coreZipSha256': 'a' * 64,
+      'coreZipBytes': 10,
+      'mediaCount': 0,
+      'mediaBytes': 0,
+      'history': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'backupId': '../../escape',
+          'createdAtUtc': '2026-08-19T12:00:00Z',
+          'coreZipObject': 'backups/bk-old/core.zip',
+          'coreZipSha256': 'c' * 64,
+          'coreZipBytes': 10,
+          'mediaCount': 0,
+          'mediaBytes': 0,
+        },
+      ],
+    });
+    final rawStore = _RawManifestStore(store.storage, malformedJson);
+    final guardedService = RemoteBackupService(
+      prefs: prefs,
+      configStore: configStore,
+      snapshotService: snapshotService,
+      appSupport: appSupport,
+      storeFactory: (_) => rawStore,
+    );
+
+    await expectLater(guardedService.backupNow(), throwsFormatException);
+    expect(rawStore.ops.where((op) => op.startsWith('delete:')), isEmpty,
+        reason: 'malformed remote manifest must not trigger any delete');
+    expect(rawStore.ops, isNot(contains('manifest')),
+        reason: 'malformed remote manifest must abort before publish');
+  });
+}
+
+class _RawManifestStore extends FakeRemoteBackupStore {
+  _RawManifestStore(super.storage, this.rawManifestJson);
+
+  final String rawManifestJson;
+
+  @override
+  Future<RemoteBackupManifest?> fetchManifest() async =>
+      RemoteBackupManifest.fromBytes(utf8.encode(rawManifestJson));
 }

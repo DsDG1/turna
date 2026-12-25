@@ -118,4 +118,88 @@ void main() {
     await store.uploadCoreZip('bk-3', media);
     await store.deleteBackup('bk-3');
   });
+
+  test('deleteBackup and uploadCoreZip reject path traversal in backupId',
+      () async {
+    await store.ensureLayout();
+    final client = WebDavClient(
+      baseUrl: server.baseUri,
+      username: 'alice',
+      password: 'secret',
+    );
+    addTearDown(client.close);
+    await client.mkcolRecursive('/OtherFolder');
+    await client.putBytes('/OtherFolder/precious.txt', [1, 2, 3]);
+
+    final tmp = await Directory.systemTemp.createTemp('store_traversal_id');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final file = File(p.join(tmp.path, 'core.zip'))
+      ..writeAsBytesSync([1, 2, 3]);
+
+    for (final badId in ['..', '.', '../../OtherFolder', 'a/b', r'a\b', '']) {
+      await expectLater(
+        store.deleteBackup(badId),
+        throwsFormatException,
+        reason: 'deleteBackup must reject "$badId"',
+      );
+      await expectLater(
+        store.uploadCoreZip(badId, file),
+        throwsFormatException,
+        reason: 'uploadCoreZip must reject "$badId"',
+      );
+    }
+    expect(await client.exists('/OtherFolder/precious.txt'), isTrue,
+        reason: 'files outside backup root must never be deleted');
+  });
+
+  test('downloadCoreZip rejects absolute and traversal coreZipObject paths',
+      () async {
+    await store.ensureLayout();
+    final client = WebDavClient(
+      baseUrl: server.baseUri,
+      username: 'alice',
+      password: 'secret',
+    );
+    addTearDown(client.close);
+    await client.mkcolRecursive('/Secret');
+    await client.putBytes('/Secret/data.zip', [9, 8, 7]);
+
+    final tmp = await Directory.systemTemp.createTemp('store_traversal_obj');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final dest = File(p.join(tmp.path, 'downloaded.zip'));
+
+    const badObjects = <String>[
+      '/Secret/data.zip',
+      '../Secret/data.zip',
+      'backups/../../Secret/data.zip',
+      'backups/./bk-1/core.zip',
+      r'backups\..\Secret\data.zip',
+      '',
+    ];
+    for (final badObject in badObjects) {
+      final manifest = RemoteBackupManifest(
+        backupId: 'bk-1',
+        createdAtUtc: DateTime.utc(2026, 8, 23, 12),
+        deviceId: 'dev',
+        deviceLabel: 'android',
+        appVersion: '0.4.0',
+        buildNumber: '42',
+        platform: 'android',
+        driftSchema: 18,
+        catalogSchema: 8,
+        coreZipObject: badObject,
+        coreZipSha256: 'a' * 64,
+        coreZipBytes: 3,
+        mediaCount: 0,
+        mediaBytes: 0,
+        history: const [],
+      );
+      await expectLater(
+        store.downloadCoreZip(manifest, dest),
+        throwsFormatException,
+        reason: 'downloadCoreZip must reject "$badObject"',
+      );
+      expect(dest.existsSync(), isFalse);
+    }
+  });
 }

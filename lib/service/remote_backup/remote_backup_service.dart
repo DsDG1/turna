@@ -242,6 +242,7 @@ class RemoteBackupService {
         if (previous != null) ...previous.history.map((e) => e.backupId),
       }.difference(keep);
       for (final backupId in candidates) {
+        if (!isValidBackupId(backupId)) continue;
         await store.deleteBackup(backupId);
       }
 
