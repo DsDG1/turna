@@ -2,6 +2,7 @@
 // These tests avoid real platform channels by subclassing [AudioController]
 // and overriding the methods that would touch [AudioPlayer] / [FlutterTts].
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -16,7 +17,12 @@ import 'package:turna/application/language_provider.dart';
 import 'package:turna/application/settings_provider.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/domain/audio/vocab_audio_resolver.dart';
+import 'package:turna/domain/update/media_index.dart';
+import 'package:turna/domain/update/release_channel.dart';
+import 'package:turna/domain/update/update_status.dart';
 import 'package:turna/service/locator.dart';
+import 'package:turna/service/remote_update/media_resolver.dart';
+import 'package:turna/service/remote_update/update_store.dart';
 import '../support/fake_audio_backend.dart';
 import 'package:turna/service/speech_backend.dart';
 
@@ -66,6 +72,8 @@ class _TestAudioController extends AudioController {
   final List<String> ttsCalls = [];
   final List<String> assetCalls = [];
   final List<String> packCalls = [];
+  final List<String> mediaCalls = [];
+  bool mediaAvailable = true;
   final List<String> officialCalls = [];
   final FakeAudioBackend speechBackend;
   bool officialMediaAvailable = false;
@@ -110,6 +118,13 @@ class _TestAudioController extends AudioController {
   Future<bool> playCoursePackMedia(String ref) async {
     packCalls.add(ref);
     return true;
+  }
+
+  @override
+  Future<bool> playMediaRef(String ref) async {
+    if (CoursePackMedia.isPackAsset(ref)) return playCoursePackMedia(ref);
+    mediaCalls.add(ref);
+    return mediaAvailable;
   }
 
   @override
@@ -169,6 +184,33 @@ void main() {
       expect(controller.packCalls, ['turnapack://es/hola.mp3']);
       expect(controller.assetCalls, isEmpty);
       expect(controller.ttsCalls, isEmpty);
+    });
+
+    test('audioAsset turna-media ref → remote media playback, no TTS',
+        () async {
+      final ref = 'turna-media://${'a' * 64}.mp3';
+      resolver.entries['w-remote'] = ResolvedVocabAudio(
+        audioAsset: ref,
+        speakText: 'remote',
+      );
+
+      await controller.speakWord('w-remote');
+
+      expect(controller.mediaCalls, [ref]);
+      expect(controller.ttsCalls, isEmpty);
+    });
+
+    test('missing turna-media ref falls back to term TTS', () async {
+      controller.mediaAvailable = false;
+      resolver.entries['w-remote-missing'] = ResolvedVocabAudio(
+        audioAsset: 'turna-media://${'b' * 64}.mp3',
+        speakText: 'fallback',
+      );
+
+      await controller.speakWord('w-remote-missing');
+
+      expect(controller.mediaCalls, hasLength(1));
+      expect(controller.ttsCalls, ['fallback']);
     });
 
     test('audioAsset null → falls back to TTS with term', () async {
@@ -282,6 +324,18 @@ void main() {
       expect(controller.ttsCalls, isEmpty);
     });
 
+    test('turna-media reference → remote playback before asset routing',
+        () async {
+      final ref = 'turna-media://${'c' * 64}.mp3';
+      await controller.speakListenContent(
+        audioAsset: ref,
+        transcript: 'must not use TTS',
+      );
+      expect(controller.mediaCalls, [ref]);
+      expect(controller.assetCalls, isEmpty);
+      expect(controller.ttsCalls, isEmpty);
+    });
+
     test('bare listening id → canonical bundled MP3 before TTS', () async {
       controller.speechBackend.failure = null;
       await controller.speakListenContent(
@@ -381,6 +435,83 @@ void main() {
         isTrue,
       );
       expect(speechPlayer.playedFiles.single, file.path);
+      expect(speechPlayer.playedAssets, isEmpty);
+    });
+  });
+
+  group('AudioController.playMediaRef remote media', () {
+    setUp(() async {
+      await getIt.reset();
+      SharedPreferences.setMockInitialValues({});
+      final sp = await StreamingSharedPreferences.instance;
+      final prefs = AppPrefs(sp);
+      getIt.registerLazySingleton<AppPrefs>(() => prefs);
+      getIt.registerLazySingleton<SettingsProvider>(
+        () => SettingsProvider(prefs),
+      );
+      getIt.registerLazySingleton<AccessibilityProvider>(
+        () => AccessibilityProvider(prefs),
+      );
+    });
+
+    tearDown(() async {
+      MediaResolver.configure(null);
+      await getIt.reset();
+    });
+
+    test('resolved remote reference plays from the content-addressed file',
+        () async {
+      final root = await Directory.systemTemp.createTemp('remote-audio-');
+      addTearDown(() {
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+      final store = UpdateStore(
+        root: Directory(p.join(root.path, 'turna_updates')),
+        contentUpdatesRoot: Directory(p.join(root.path, 'content_updates')),
+      );
+      await store.mediaRoot.create(recursive: true);
+      const sha =
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      final blob = File(p.join(store.mediaRoot.path, '$sha.mp3'));
+      await blob.writeAsBytes(const [0x49, 0x44, 0x33, 1, 2, 3], flush: true);
+      const ref = UpdateReleaseRef(channel: ReleaseChannel.dev, releaseId: 1);
+      final mediaDir = Directory(
+        p.join(store.generationDirectory(ref).path, 'media'),
+      );
+      await mediaDir.create(recursive: true);
+      await File(p.join(mediaDir.path, 'sample.json')).writeAsString(
+        jsonEncode(
+          MediaIndex(
+            files: {
+              'audio/hello.mp3': const MediaFileEntry(
+                sha256: sha,
+                ext: '.mp3',
+                size: 6,
+                mime: 'audio/mpeg',
+              ),
+            },
+          ).toJson(),
+        ),
+        flush: true,
+      );
+      await store.saveState(const UpdateState(active: ref));
+      MediaResolver.configure(store);
+      final speechPlayer = FakeAudioBackend(name: 'speech');
+      final controller = AudioController(
+        FlutterTtsSpeechBackend(_FakeFlutterTts()),
+        _FakeLanguageProvider(),
+        getIt<SettingsProvider>(),
+        getIt<AccessibilityProvider>(),
+        _MapVocabAudioResolver({}),
+        effects: FakeAudioBackend(name: 'effects'),
+        speech: speechPlayer,
+      );
+
+      expect(
+        await controller.playMediaRef('turna-media://$sha.mp3'),
+        isTrue,
+      );
+      expect(speechPlayer.playedFiles.single, blob.path);
       expect(speechPlayer.playedAssets, isEmpty);
     });
   });

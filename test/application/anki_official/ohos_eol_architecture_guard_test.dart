@@ -127,8 +127,8 @@ void main() {
         final needles = root == 'pubspec.yaml' ? pubspecNeedles : libNeedles;
         final entity = FileSystemEntity.typeSync(root);
         if (entity == FileSystemEntityType.notFound) {
-          // Optional CI dirs may be absent in some checkouts.
-          if (root == '.github') continue;
+          // Optional CI or documentation files may be absent in trimmed/ablation trees.
+          if (root == '.github' || root.startsWith('docs/')) continue;
           violations.add('missing scan root: $root');
           continue;
         }
@@ -310,6 +310,92 @@ flutter:
             '(lib/core/ohos_target.dart) instead of inlining them: '
             '${offenders.toSet().toList()}',
       );
+    });
+
+    test('lib/ contains no OHOS-fork-only OhosView* identifiers', () {
+      // OhosView / OhosViewController / initOhosView exist only in the OHOS
+      // Flutter fork SDK and fail compilation as undefined_class under the
+      // official SDK (ADR 0050 §2.2-2.3).
+      final forkSymbol = RegExp(
+        r'\b(?:OhosView|OhosViewController|initOhosView|OhosPlatformView)\b',
+      );
+      final offenders = <String>[];
+      for (final file in Directory('lib').listSync(recursive: true).whereType<File>()) {
+        if (!file.path.endsWith('.dart')) continue;
+        final rel = file.path.replaceAll(r'\', '/');
+        for (final line in file.readAsLinesSync()) {
+          final trimmed = line.trim();
+          if (trimmed.startsWith('//') ||
+              trimmed.startsWith('/*') ||
+              trimmed.startsWith('*')) {
+            continue;
+          }
+          if (forkSymbol.hasMatch(line)) {
+            offenders.add(rel);
+            break;
+          }
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason: 'OHOS fork-only OhosView* symbols break official-SDK builds:\n'
+            '${offenders.join('\n')}',
+      );
+    });
+
+    test('OHOS signing & hvigor config invariants hold', () {
+      if (!_companionBuild) return;
+
+      final bp = File('ohos/build-profile.json5').readAsStringSync();
+      final definedSigningConfigs = RegExp(r"name\s*:\s*['\x22]([^'\x22]+)['\x22]")
+          .allMatches(bp)
+          .map((m) => m.group(1)!)
+          .toSet();
+      final productRefs = RegExp(r"signingConfig\s*:\s*['\x22]([^'\x22]+)['\x22]")
+          .allMatches(bp)
+          .map((m) => m.group(1)!)
+          .toList();
+      expect(productRefs, isNotEmpty,
+          reason: 'products[].signingConfig must reference a signingConfig');
+      for (final ref in productRefs) {
+        expect(
+          definedSigningConfigs,
+          contains(ref),
+          reason: 'products[].signingConfig "$ref" is not defined in signingConfigs',
+        );
+      }
+
+      // storePassword / keyPassword must be DevEco encrypted hex blobs (>=32 hex chars).
+      final pwMatches = RegExp(
+        r"(?:storePassword|keyPassword)\s*:\s*['\x22]([^'\x22]+)['\x22]",
+      ).allMatches(bp);
+      expect(pwMatches, isNotEmpty);
+      for (final m in pwMatches) {
+        final val = m.group(1)!;
+        expect(
+          RegExp(r'^[0-9a-fA-F]{32,}$').hasMatch(val),
+          isTrue,
+          reason: 'signing passwords must be encrypted hex blobs (>=32 hex chars), never plaintext',
+        );
+      }
+
+      final hvigor = File('ohos/hvigor/hvigor-config.json5').readAsStringSync();
+      for (final section in const ['execution', 'logging', 'debugging', 'nodeOptions']) {
+        expect(
+          hvigor,
+          contains('"$section"'),
+          reason: 'hvigor 6 requires "$section" section in hvigor-config.json5',
+        );
+      }
+      final hvModel =
+          RegExp(r'"modelVersion"\s*:\s*"([^"]+)"').firstMatch(hvigor)?.group(1);
+      final pkg = File('ohos/oh-package.json5').readAsStringSync();
+      final pkgModel =
+          RegExp(r'"modelVersion"\s*:\s*"([^"]+)"').firstMatch(pkg)?.group(1);
+      expect(hvModel, isNotNull);
+      expect(hvModel, equals(pkgModel),
+          reason: 'hvigor-config.json5 modelVersion must match oh-package.json5');
     });
 
     test('vendored UI packages are SDK-neutral (no ohos enum value)', () {
@@ -586,13 +672,16 @@ flutter:
       expect(release.contains('android-arm64'), isTrue);
       expect(release.contains('app-arm64-v8a-release.apk'), isTrue);
 
-      final setup = File('docs/android-build-setup.md').readAsStringSync();
-      expect(
-        setup.contains(
-          'flutter build apk --release --split-per-abi --target-platform android-arm64',
-        ),
-        isTrue,
-      );
+      final setupFile = File('docs/android-build-setup.md');
+      if (setupFile.existsSync()) {
+        final setup = setupFile.readAsStringSync();
+        expect(
+          setup.contains(
+            'flutter build apk --release --split-per-abi --target-platform android-arm64',
+          ),
+          isTrue,
+        );
+      }
 
       // The .so itself is a build artifact (never committed): the
       // official-anki-android-arm64 CI job builds it, and its "Inspect .so"

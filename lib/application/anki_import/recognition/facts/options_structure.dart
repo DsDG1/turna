@@ -65,27 +65,80 @@ class EmbeddedOptionsParser {
         .replaceAll('&amp;', '&');
   }
 
+  static final RegExp _letterOptionRe = RegExp(
+    r'(?<![A-Za-z0-9])([A-Ja-j])\s*[.、．:：)）\]】。\-—–]',
+  );
+  static final RegExp _circledOptionRe = RegExp(r'[①-⑧]');
+  static final RegExp _bracketOptionRe = RegExp(
+    r'[（(【\[]\s*([A-Ja-j1-8])\s*[）)】\]]',
+  );
+  static final RegExp _numOptionRe = RegExp(
+    r'(?<![A-Za-z0-9])([1-8])\s*[.、．:：)）\]】。\-—–]',
+  );
+  static final RegExp _standaloneLetterRe = RegExp(
+    r'(?<![A-Za-z0-9])([A-Ja-j])(?![A-Za-z0-9])',
+  );
+  static final RegExp _lineStartDigitRe = RegExp(
+    r'^\s*([1-8])(?![0-9])',
+    multiLine: true,
+  );
+  static final RegExp _lineSplitRe = RegExp(r'\r?\n');
+  static final RegExp _optionLineRe = RegExp(
+    r'^\s*(?:'
+    r'([A-Ja-j])\s*[.、．:：)）\]】。\-—–]\s*'
+    r'|[（(【\[]\s*([A-Ja-j1-8])\s*[）)】\]]\s*'
+    r'|([①-⑧])\s*[.、．:：\-—–]?\s*'
+    r'|([1-8])\s*[.、．:：)）\]】。\-—–]\s*'
+    r'|([A-Ja-j])(?:\s+|\u3000+)'
+    r')(.+)$',
+  );
+  static final RegExp _inlineOptionRe = RegExp(
+    r'(?:(?<![A-Za-z0-9])([A-Ja-j])\s*[.、．:：)）\]】。\-—–]\s*'
+    r'|[（(【\[]\s*([A-Ja-j1-8])\s*[）)】\]]\s*'
+    r'|([①-⑧])\s*[.、．:：\-—–]?\s*'
+    r'|(?<![A-Za-z0-9])([1-8])\s*[.、．:：)）\]】。\-—–]\s*)',
+  );
+  static final RegExp _labeledLineRe = RegExp(
+    r'^\s*(?:'
+    r'[（(【\[]\s*[A-Ja-j1-8]\s*[）)】\]]'
+    r'|[①-⑧]'
+    r'|[A-Ja-j]\s*[.、．:：)）\]】。\-—–]'
+    r'|[1-8]\s*[.、．:：)）\]】。\-—–]'
+    r')',
+  );
+  static final RegExp _whitespaceRe = RegExp(r'\s+');
+  static final RegExp _trailingPunctRe = RegExp(r'[。．.;；,，、]+$');
+  static final RegExp _answerPrefixRe = RegExp(
+    r'^[（(【\[]?\s*(?:答案|正确答案|正确选项|正解|参考答案|Answer|Ans|Key|选(?![题项]))\s*[）)】\]]?\s*[为是:：\s]*',
+    caseSensitive: false,
+  );
+  static final RegExp _trailingBracketPunctRe =
+      RegExp(r'[。．.;；,，、\s)）\]】(（\[【]+$');
+  static final RegExp _trailingOptionSuffixRe =
+      RegExp(r'(?<=[A-Ja-j①-⑧1-9])\s*(?:选项|项)$');
+  static final RegExp _labelPrefixRe = RegExp(
+    r'^(?:'
+    r'[A-Ja-j]\s*[.、．:：)）\]】。\-—–]'
+    r'|[（(【\[]\s*([A-Ja-j1-8])\s*[）)】\]]'
+    r'|([①-⑧])'
+    r'|[1-9]\s*[.、．:：)）\]】。\-—–]'
+    r')\s*',
+  );
+  static final RegExp _compactSepRe = RegExp(r'[,;、|/＋+\s。．.：:]+');
+  static final RegExp _lettersOnlyRe = RegExp(r'^[A-Ja-j]+$');
+  static final RegExp _circledOnlyRe = RegExp(r'^[①-⑧]+$');
+  static final RegExp _digitsOnlyRe = RegExp(r'^\d+$');
+  static final RegExp _fieldNameSepRe = RegExp(r'[_\-\s]+');
+
   /// Whether [text] looks like it contains lettered options (A./B. …),
   /// circled numbers (①/②), or bracketed options ((A)/(B), （A）/（B）),
   /// even when they are jammed into one paragraph without newlines.
   static bool looksLikeEmbeddedOptions(String raw) {
     final text = normalizeForOptionScan(raw);
-    final letterHits = RegExp(
-      r'(?<![A-Za-z0-9])([A-Ja-j])\s*[.、．:：)）\]】。\-—–]',
-    ).allMatches(text).length;
-    if (letterHits >= 2) return true;
-    final circledHits = RegExp(
-      r'[①-⑧]',
-    ).allMatches(text).length;
-    if (circledHits >= 2) return true;
-    final bracketHits = RegExp(
-      r'[（(【\[]\s*([A-Ja-j1-8])\s*[）)】\]]',
-    ).allMatches(text).length;
-    if (bracketHits >= 2) return true;
-    final numHits = RegExp(
-      r'(?<![A-Za-z0-9])([1-8])\s*[.、．:：)）\]】。\-—–]',
-    ).allMatches(text).length;
-    if (numHits >= 2) return true;
+    if (_letterOptionRe.allMatches(text).length >= 2) return true;
+    if (_circledOptionRe.allMatches(text).length >= 2) return true;
+    if (_bracketOptionRe.allMatches(text).length >= 2) return true;
+    if (_numOptionRe.allMatches(text).length >= 2) return true;
     // Sequential label runs (`A 选项` then `B 选项` with only whitespace
     // as the separator) — prose rarely walks the alphabet or the digits
     // in order.
@@ -96,23 +149,17 @@ class EmbeddedOptionsParser {
   /// labels anywhere, digit labels only at line starts (digits appear in
   /// prose too often to trust mid-line).
   static bool _hasSequentialLabels(String text) {
-    final letters = RegExp(
-      r'(?<![A-Za-z0-9])([A-Ja-j])(?![A-Za-z0-9])',
-    ).allMatches(text).map((m) => m.group(1)!.toUpperCase()).toList();
-    for (var i = 1; i < letters.length; i++) {
-      if (letters[i].codeUnitAt(0) == letters[i - 1].codeUnitAt(0) + 1) {
-        return true;
-      }
+    var prevLetter = -1;
+    for (final m in _standaloneLetterRe.allMatches(text)) {
+      final code = m.group(1)!.toUpperCase().codeUnitAt(0);
+      if (prevLetter >= 0 && code == prevLetter + 1) return true;
+      prevLetter = code;
     }
-    final lineStartDigits = RegExp(
-      r'^\s*([1-8])(?![0-9])',
-      multiLine: true,
-    ).allMatches(text).map((m) => m.group(1)!).toList();
-    for (var i = 1; i < lineStartDigits.length; i++) {
-      if (lineStartDigits[i].codeUnitAt(0) ==
-          lineStartDigits[i - 1].codeUnitAt(0) + 1) {
-        return true;
-      }
+    var prevDigit = -1;
+    for (final m in _lineStartDigitRe.allMatches(text)) {
+      final code = m.group(1)!.codeUnitAt(0);
+      if (prevDigit >= 0 && code == prevDigit + 1) return true;
+      prevDigit = code;
     }
     return false;
   }
@@ -121,21 +168,12 @@ class EmbeddedOptionsParser {
   static ParsedEmbeddedOptions? extractEmbeddedOptions(String rawFront) {
     final front = normalizeForOptionScan(rawFront);
     // 1) Line-oriented parse
-    final lines = front.split(RegExp(r'\r?\n'));
+    final lines = front.split(_lineSplitRe);
     final lineOptions = <String>[];
     final promptLines = <String>[];
-    final optionLine = RegExp(
-      r'^\s*(?:'
-      r'([A-Ja-j])\s*[.、．:：)）\]】。\-—–]\s*'
-      r'|[（(【\[]\s*([A-Ja-j1-8])\s*[）)】\]]\s*'
-      r'|([①-⑧])\s*[.、．:：\-—–]?\s*'
-      r'|([1-8])\s*[.、．:：)）\]】。\-—–]\s*'
-      r'|([A-Ja-j])(?:\s+|\u3000+)'
-      r')(.+)$',
-    );
 
     for (final line in lines) {
-      final m = optionLine.firstMatch(line);
+      final m = _optionLineRe.firstMatch(line);
       if (m != null) {
         final text = (m.group(m.groupCount) ?? '').trim();
         if (text.isNotEmpty) lineOptions.add(text);
@@ -152,13 +190,7 @@ class EmbeddedOptionsParser {
     }
 
     // 2) Inline parse (no newlines between A./B./C./D. or (A)/(B))
-    final inline = RegExp(
-      r'(?:(?<![A-Za-z0-9])([A-Ja-j])\s*[.、．:：)）\]】。\-—–]\s*'
-      r'|[（(【\[]\s*([A-Ja-j1-8])\s*[）)】\]]\s*'
-      r'|([①-⑧])\s*[.、．:：\-—–]?\s*'
-      r'|(?<![A-Za-z0-9])([1-8])\s*[.、．:：)）\]】。\-—–]\s*)',
-    );
-    final matches = inline.allMatches(front).toList();
+    final matches = _inlineOptionRe.allMatches(front).toList();
     if (matches.length >= 2) {
       String labelOf(int i) => (matches[i].group(1) ??
               matches[i].group(2) ??
@@ -215,7 +247,7 @@ class EmbeddedOptionsParser {
 
   static ParsedEmbeddedOptions? _extractUnlabeledLinePool(String front) {
     final lines = front
-        .split(RegExp(r'\r?\n'))
+        .split(_lineSplitRe)
         .map((line) => line.trim())
         .where((line) => line.isNotEmpty)
         .toList();
@@ -227,17 +259,9 @@ class EmbeddedOptionsParser {
         pool.length > _unlabeledOptionMaxLines) {
       return null;
     }
-    final labeledLine = RegExp(
-      r'^\s*(?:'
-      r'[（(【\[]\s*[A-Ja-j1-8]\s*[）)】\]]'
-      r'|[①-⑧]'
-      r'|[A-Ja-j]\s*[.、．:：)）\]】。\-—–]'
-      r'|[1-8]\s*[.、．:：)）\]】。\-—–]'
-      r')',
-    );
     for (final line in pool) {
       if (line.length > _unlabeledOptionLineMaxChars) return null;
-      if (labeledLine.hasMatch(line)) return null;
+      if (_labeledLineRe.hasMatch(line)) return null;
     }
     return ParsedEmbeddedOptions(prompt: '', options: pool, loose: true);
   }
@@ -264,8 +288,8 @@ class EmbeddedOptionsParser {
   /// Whitespace/trailing-punctuation-insensitive comparison key for the
   /// exact-match branch (`选项 一` vs `选项一`, `选项二。` vs `选项二`).
   static String _comparable(String s) => s
-      .replaceAll(RegExp(r'\s+'), '')
-      .replaceAll(RegExp(r'[。．.;；,，、]+$'), '')
+      .replaceAll(_whitespaceRe, '')
+      .replaceAll(_trailingPunctRe, '')
       .toLowerCase();
 
   /// Parse correct option indices from an answer field.
@@ -299,38 +323,19 @@ class EmbeddedOptionsParser {
     // Answer-word prefix (`答案：B`, `【答案】B`, `Answer: B`, `选B`, `答案是：B`). `选` must not
     // eat the first character of answers that repeat an option text
     // starting with `选项…`/`选题…`.
-    answerWithLabel = answerWithLabel
-        .replaceFirst(
-          RegExp(
-            r'^[（(【\[]?\s*(?:答案|正确答案|正确选项|正解|参考答案|Answer|Ans|Key|选(?![题项]))\s*[）)】\]]?\s*[为是:：\s]*',
-            caseSensitive: false,
-          ),
-          '',
-        )
-        .trim();
+    answerWithLabel = answerWithLabel.replaceFirst(_answerPrefixRe, '').trim();
 
     // Trailing sentence punctuation or trailing brackets (`B。` / `AC，` / `B【`).
     answerWithLabel = answerWithLabel
-        .replaceFirst(RegExp(r'[。．.;；,，、\s)）\]】(（\[【]+$'), '')
-        .replaceFirst(RegExp(r'(?<=[A-Ja-j①-⑧1-9])\s*(?:选项|项)$'), '')
+        .replaceFirst(_trailingBracketPunctRe, '')
+        .replaceFirst(_trailingOptionSuffixRe, '')
         .trim();
     if (answerWithLabel.isEmpty) return const [];
 
     // Answers often repeat the option label: `A. 选项文本` / `（B）文本`.
     // Strip that prefix so the exact-match branch below can align it.
-    final labelStripped = answerWithLabel
-        .replaceFirst(
-          RegExp(
-            r'^(?:'
-            r'[A-Ja-j]\s*[.、．:：)）\]】。\-—–]'
-            r'|[（(【\[]\s*([A-Ja-j1-8])\s*[）)】\]]'
-            r'|([①-⑧])'
-            r'|[1-9]\s*[.、．:：)）\]】。\-—–]'
-            r')\s*',
-          ),
-          '',
-        )
-        .trim();
+    final labelStripped =
+        answerWithLabel.replaceFirst(_labelPrefixRe, '').trim();
 
     final indices = <int>{};
 
@@ -341,30 +346,30 @@ class EmbeddedOptionsParser {
     // Exact full-string match first (label-stripped, then raw).
     for (final candidate in [labelStripped, answerWithLabel]) {
       if (candidate.isEmpty) continue;
+      final candidateComparable = _comparable(candidate);
       final exact = options.indexWhere(
-        (o) => _comparable(o) == _comparable(candidate),
+        (o) => _comparable(o) == candidateComparable,
       );
       if (exact >= 0) return [exact];
     }
 
-    final compact = RegExp(r'[,;、|/＋+\s。．.：:]+');
-    final compactLetters = answerWithLabel.replaceAll(compact, '');
-    if (RegExp(r'^[A-Ja-j]+$').hasMatch(compactLetters)) {
+    final compactLetters = answerWithLabel.replaceAll(_compactSepRe, '');
+    if (_lettersOnlyRe.hasMatch(compactLetters)) {
       for (final c in compactLetters.toUpperCase().codeUnits) {
         addIfValid(c - 65);
       }
-    } else if (RegExp(r'^[①-⑧]+$').hasMatch(compactLetters)) {
+    } else if (_circledOnlyRe.hasMatch(compactLetters)) {
       for (final c in compactLetters.runes) {
         addIfValid(c - 0x2460);
       }
     } else {
       final numberParts = answerWithLabel
-          .split(compact)
+          .split(_compactSepRe)
           .map((s) => s.trim())
           .where((s) => s.isNotEmpty)
           .toList();
       if (numberParts.isNotEmpty &&
-          numberParts.every((part) => RegExp(r'^\d+$').hasMatch(part))) {
+          numberParts.every((part) => _digitsOnlyRe.hasMatch(part))) {
         for (final part in numberParts) {
           final n = int.parse(part);
           if (n >= 1 && n <= options.length) {
@@ -382,7 +387,7 @@ class EmbeddedOptionsParser {
   /// Separators are normalized first so `CorrectAnswer` (no space)
   /// matches the composite checks.
   static bool isAnswerFieldName(String lower) {
-    final s = lower.trim().replaceAll(RegExp(r'[_\-\s]+'), '');
+    final s = lower.trim().replaceAll(_fieldNameSepRe, '');
     return s == 'answer' ||
         s == 'answers' ||
         s == 'ans' ||

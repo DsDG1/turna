@@ -1,0 +1,15 @@
+{
+  // Markdown lint for generated OpenWiki pages and repository docs.
+  // Rules chosen to catch broken structure without fighting generated prose.
+  "config": {
+    "default": true,
+    "MD013": false,
+    "MD024": { "siblings_only": true },
+    "MD025": { "front_matter_title": "" },
+    "MD033": { "allowed_elements": ["br", "details", "summary", "img"] },
+    "MD041": false
+  },
+  "globs": ["openwiki/**/*.md", "README.md", "CONTRIBUTING.md", "OPERATIONS.md", "AGENTS.md"],
+  // Generated pages are not hand-edited; this one heading lacks a blank line.
+  "ignores": ["openwiki/.claims/**", "openwiki/index.md", "openwiki/ai/assistance-practice-and-textbook.md"]
+}

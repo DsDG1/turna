@@ -1,3 +1,10 @@
+final RegExp _scriptBlockRe = RegExp(r'<script[^>]*>.*?</script>', dotAll: true);
+final RegExp _styleBlockRe = RegExp(r'<style[^>]*>.*?</style>', dotAll: true);
+final RegExp _headBlockRe = RegExp(r'<head[^>]*>.*?</head>', dotAll: true);
+final RegExp _brTagRe = RegExp(r'<br\s*/?>', caseSensitive: false);
+final RegExp _anyTagRe = RegExp(r'<[^>]+>');
+final RegExp _multiSpaceRe = RegExp(r'\s+');
+
 /// Converts card HTML into plain visible/speakable text.
 ///
 /// Drops `<script>`/`<style>`/`<head>` blocks (their text is not visible card
@@ -7,23 +14,29 @@
 /// same function, so TTS reads exactly the text the user sees.
 String stripHtml(String html) {
   if (html.isEmpty) return '';
-  var t = html
-      .replaceAll(RegExp(r'<script[^>]*>.*?</script>', dotAll: true), '')
-      .replaceAll(RegExp(r'<style[^>]*>.*?</style>', dotAll: true), '')
-      .replaceAll(RegExp(r'<head[^>]*>.*?</head>', dotAll: true), '')
-      .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
-      .replaceAll(RegExp(r'<[^>]+>'), '')
-      .replaceAllMapped(_numericEntity, _decodeNumericEntity)
-      .replaceAll('&nbsp;', ' ')
-      .replaceAll('&lt;', '<')
-      .replaceAll('&gt;', '>')
-      .replaceAll('&quot;', '"')
-      .replaceAll('&#39;', "'")
-      .replaceAll('&apos;', "'")
-      // &amp; decodes LAST: decoding it earlier would double-unescape
-      // sequences like `&amp;lt;` (literal "&lt;") into "<".
-      .replaceAll('&amp;', '&');
-  return t.replaceAll(RegExp(r'\s+'), ' ').trim();
+  var t = html;
+  if (t.contains('<')) {
+    t = t
+        .replaceAll(_scriptBlockRe, '')
+        .replaceAll(_styleBlockRe, '')
+        .replaceAll(_headBlockRe, '')
+        .replaceAll(_brTagRe, '\n')
+        .replaceAll(_anyTagRe, '');
+  }
+  if (t.contains('&')) {
+    t = t
+        .replaceAllMapped(_numericEntity, _decodeNumericEntity)
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&apos;', "'")
+        // &amp; decodes LAST: decoding it earlier would double-unescape
+        // sequences like `&amp;lt;` (literal "&lt;") into "<".
+        .replaceAll('&amp;', '&');
+  }
+  return t.replaceAll(_multiSpaceRe, ' ').trim();
 }
 
 /// Numeric character references: `&#304;` (decimal) and `&#x130;` (hex).

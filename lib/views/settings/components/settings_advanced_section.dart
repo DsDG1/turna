@@ -15,6 +15,7 @@ import 'package:turna/core/theme.dart';
 import 'package:turna/core/turna_icon_id.dart';
 import 'package:turna/l10n/app_strings.dart';
 import 'package:turna/routing/routing.gr.dart';
+import 'package:turna/views/settings/components/settings_app_updates_tile.dart';
 import 'package:turna/views/settings/components/settings_common.dart';
 import 'package:turna/views/settings/components/settings_sound_section.dart'
     show SettingsToggleTile;
@@ -66,9 +67,9 @@ class _AdvancedHubBody extends StatelessWidget {
           child: Text(
             AppStrings.settingsAdvancedIntroBanner,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: TurnaTheme.textHintColor(context),
-              height: 1.4,
-            ),
+                  color: TurnaTheme.textHintColor(context),
+                  height: 1.4,
+                ),
           ),
         ),
         SettingsCard(
@@ -97,6 +98,8 @@ class _AdvancedHubBody extends StatelessWidget {
               subtitle: AppStrings.settingsAdvancedSystemHealthSubtitle,
               onTap: (ctx) => ctx.router.push(const SystemHealthRoute()),
             ),
+            settingsTileDivider(context),
+            const SettingsAppUpdatesTile(),
             settingsTileDivider(context),
             SettingsNavigationTile(
               iconId: TurnaIconId.timer,
@@ -209,9 +212,8 @@ class _AiEngineTunablesCardState extends State<_AiEngineTunablesCard> {
     final next = readOptionalProvider<AiEngineConfigHolder>(context);
     if (!identical(next, _holder)) {
       _holder = next;
-      _listenables = next == null
-          ? null
-          : Listenable.merge([next, AiUsageMeter.instance]);
+      _listenables =
+          next == null ? null : Listenable.merge([next, AiUsageMeter.instance]);
     }
   }
 

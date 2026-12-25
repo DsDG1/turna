@@ -6,6 +6,7 @@ import 'package:auto_route/auto_route.dart';
 
 // Project imports:
 import 'package:turna/application/settings/settings_destination.dart';
+import 'package:turna/views/settings/components/remote_settings_section.dart';
 import 'package:turna/views/settings/pages/settings_category_body.dart';
 import 'package:turna/views/settings/components/settings_account_section.dart';
 import 'package:turna/views/settings/components/settings_common.dart';
@@ -21,7 +22,13 @@ class AccountSettingsPage extends StatelessWidget {
       title: SettingsDestination.account.title,
       body: SettingsCategoryBody(
         pageStorageKey: 'settings-account',
-        child: const SettingsAccountSection(),
+        child: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SettingsAccountSection(),
+            RemoteSettingsSection(destinationId: 'account'),
+          ],
+        ),
       ),
     );
   }

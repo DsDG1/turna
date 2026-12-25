@@ -1,14 +1,22 @@
 # Turna build automation.
 # Run `make help` to list targets.
 
-.PHONY: help gen format-check analyze test test-python lint-gui guard-gui test-gui build-release build-release-smoke ci clean
+.PHONY: help setup gen format-check format-check-python analyze test test-python test-python-coverage test-openwiki lint-python lint-gui-rs test-gui-rs typecheck-python dead-code unused-deps version-drift bundle-size n-plus-one agents-md-check docs-lint quality build-gui-rs docs-install docs-serve docs-build build-release build-release-smoke build-ohos ci clean
+
+# Pick the available Python executable instead of encoding one spelling.
+PYTHON ?= $(shell if command -v python3 >/dev/null 2>&1; then echo python3; else echo python; fi)
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
-gen: ## Run build_runner (routes, freezed, json_serializable, drift, injectable)
-	flutter pub run build_runner build --delete-conflicting-outputs
+setup: ## Install fresh-clone dependencies for Flutter, Python, and Rust
+	flutter pub get
+	$(PYTHON) -m pip install -r requirements-tools.txt -r requirements-dev.txt
+	cargo fetch --manifest-path tool/gui_rs/Cargo.toml
+
+gen: ## Run build_runner with the OHOS fork SDK when ohos/local.properties is present
+	$(PYTHON) tool/run_codegen.py
 
 analyze: ## Static analysis
 	flutter analyze
@@ -16,34 +24,71 @@ analyze: ## Static analysis
 format-check: ## Fail if any Dart file is not dart-format clean
 	dart format --output=none --set-exit-if-changed lib test
 
+format-check-python: ## Fail if root tool Python is not ruff-format clean
+	$(PYTHON) -m ruff format --check tool/*.py
+
 test: ## Run Dart tests
 	flutter test
 
-test-python: ## Run Python tool tests
-	python3 -m unittest discover -s test -p "*_test.py"
+test-python: ## Run Python tool tests (with per-module timeout)
+	$(PYTHON) tool/run_python_tests.py --timeout 15
 
-lint-gui: ## Lint the GUI editor with ruff (src and tests)
-	python3 -m ruff check tool/gui
+test-python-coverage: ## Run root Python tests and enforce the coverage floor
+	$(PYTHON) -m coverage run --source=tool --omit="tool/course_preview_service/*" -m unittest discover -s test -p "*_test.py"
+	$(PYTHON) -m coverage report --fail-under=55
 
-guard-gui: ## Enforce tool/gui layering + ratchet contract (see tool/gui/docs/ai_refactor_contract.md)
-	python3 tool/gui/tool/check_ai_boundaries.py \
-		--fail-private --fail-dialogs-app --fail-backend-app \
-		--fail-backend-ui --fail-backend-qt --fail-dialogs-pipeline \
-		--fail-undeclared-host-access \
-		--fail-course-cli-binding
-	# Numeric ratchet baselines live in tool/gui/tool/guard_limits.json
-	# (single source; CLI flags override for one-off experiments only).
-	# --fail-app-dialogs is deliberately NOT enabled: the contract treats
-	# application -> dialogs as known debt (13 edges, composition-root only).
-	# Its ceiling is enforced via max_app_dialogs_imports instead.
-	python3 tool/gui/tool/gen_module_tree.py --check
-	python3 tool/gui/tool/check_docs_index.py --quiet
+test-openwiki: ## Run OpenWiki docs unit tests
+	$(PYTHON) -m unittest discover -s openwiki/tests -p "test_*.py"
 
-test-gui: ## Run GUI editor tests (full tier, one subprocess per module)
-	cd tool/gui && python3 run_gui_tests.py full -j 4
+lint-python: ## Lint root tool scripts with ruff
+	$(PYTHON) -m ruff check tool/*.py
+
+typecheck-python: ## Strict type-check for repository automation scripts
+	$(PYTHON) -m mypy tool/check_*.py
+
+dead-code: ## Detect unused Python code with vulture
+	$(PYTHON) -m vulture tool --exclude tool/course_preview_service,tool/var,tool/workbuddy --min-confidence 80
+
+unused-deps: ## Detect unused/missing Python dependencies with deptry
+	$(PYTHON) -m deptry .
+
+version-drift: ## Detect dependency and toolchain version drift
+	$(PYTHON) tool/check_version_drift.py
+
+bundle-size: ## Enforce bundle and binary size budgets
+	$(PYTHON) tool/check_bundle_sizes.py
+
+n-plus-one: ## Scan for N+1 database query loops
+	$(PYTHON) tool/check_n_plus_one.py
+
+agents-md-check: ## Validate AGENTS.md size, commands, and links
+	$(PYTHON) tool/check_agents_md.py
+
+docs-lint: ## Lint Markdown documentation with markdownlint-cli2
+	npx --yes markdownlint-cli2@0.25.0 --config .markdownlint-cli2.jsonc
+
+quality: agents-md-check format-check-python lint-python typecheck-python test-openwiki version-drift bundle-size n-plus-one unused-deps dead-code docs-lint ## Run repo-wide quality gates
+
+lint-gui-rs: ## Run Clippy lint gate on Rust GUI workspace
+	cargo clippy --manifest-path tool/gui_rs/Cargo.toml --locked --workspace --all-targets -- -D warnings
+
+test-gui-rs: ## Run Rust GUI workspace tests
+	cargo test --manifest-path tool/gui_rs/Cargo.toml --locked --workspace
+
+build-gui-rs: ## Build single-file release executable for Rust GUI
+	cargo build --manifest-path tool/gui_rs/Cargo.toml --locked --release -p turna-gui
+
+docs-install: ## Install OpenWiki site dependencies
+	$(PYTHON) -m pip install -r requirements-docs.txt
+
+docs-serve: ## Preview the OpenWiki site locally
+	$(PYTHON) -m zensical serve
+
+docs-build: ## Build the OpenWiki site with strict validation
+	$(PYTHON) -m zensical build --strict
 
 build-release: ## Build release artifacts for a given VERSION (e.g., make build-release VERSION=0.4.0-future4)
-	python3 tool/build_release.py --version $(VERSION)
+	$(PYTHON) tool/build_release.py --version $(VERSION)
 
 build-release-smoke: ## Quick build smoke test (skips web, content validation, and the native .so build)
 	# `--allow-version-mismatch` is required: `build_release.py` asserts that
@@ -51,9 +96,12 @@ build-release-smoke: ## Quick build smoke test (skips web, content validation, a
 	# lie about the running build), and "ci-smoke" deliberately is not a
 	# version. The smoke target only exercises the pipeline; it ships
 	# nothing. `build-release` above keeps the strict assertion.
-	python3 tool/build_release.py --version ci-smoke --allow-version-mismatch --skip-web --skip-content-validation --skip-native
+	$(PYTHON) tool/build_release.py --version ci-smoke --allow-version-mismatch --skip-web --skip-content-validation --skip-native
 
-ci: format-check analyze test test-python lint-gui guard-gui test-gui build-release-smoke ## Run the full local CI equivalent
+build-ohos: ## Build signed OHOS debug hap with fork SDK and generated-cache cleanup
+	$(PYTHON) tool/build_ohos.py hap --debug
+
+ci: format-check analyze test test-python lint-gui-rs test-gui-rs build-release-smoke ## Run the full local CI equivalent
 
 clean: ## Clean build artifacts
 	flutter clean && flutter pub get

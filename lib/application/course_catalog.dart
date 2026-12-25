@@ -100,6 +100,7 @@ class CourseCatalog {
   /// catalog; [builtinCardCounts] fills the builtin entries' [CourseCatalogEntry.cardCount].
   static Future<List<CourseCatalogEntry>> load({
     List<Section>? shells,
+    Map<String, String>? languageBySection,
     ICourseRepository? courseRepository,
     IOfficialAnkiV2ViewStore? v2ViewStore,
     Set<String> uninstalledLanguageCodes = const {},
@@ -123,10 +124,12 @@ class CourseCatalog {
       viewStore = null;
     }
 
-    final languageBySection = <String, String>{};
-    if (CourseLoader.databaseOrNull() != null) {
+    final resolvedLanguages = <String, String>{};
+    if (languageBySection != null) {
+      resolvedLanguages.addAll(languageBySection);
+    } else if (CourseLoader.databaseOrNull() != null) {
       try {
-        languageBySection.addAll(await CourseLoader.sectionLanguageCodes());
+        resolvedLanguages.addAll(await CourseLoader.sectionLanguageCodes());
       } catch (e, st) {
         logger.w('CourseCatalog: section language codes failed',
             error: e, stackTrace: st);
@@ -139,7 +142,7 @@ class CourseCatalog {
           OfficialAnkiCourseEntry.isOfficialSectionId(section.id)) {
         continue;
       }
-      final sectionCode = builtinLanguageOf(section.id, languageBySection);
+      final sectionCode = builtinLanguageOf(section.id, resolvedLanguages);
       if (sectionCode != null) codesFromDb.add(sectionCode);
     }
     if (repo != null) {
@@ -180,7 +183,7 @@ class CourseCatalog {
                 OfficialAnkiCourseEntry.isOfficialSectionId(s.id)) {
               return false;
             }
-            return builtinLanguageOf(s.id, languageBySection) == code;
+            return builtinLanguageOf(s.id, resolvedLanguages) == code;
           }).length,
           cardCount: builtinCardCounts[code] ?? 0,
         ),

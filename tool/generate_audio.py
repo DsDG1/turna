@@ -80,6 +80,8 @@ def _api_url() -> str:
     if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
         raise RuntimeError(f"MINIMAX_API_URL 仅支持 http/https URL: {url!r}")
     return url
+
+
 DEFAULT_VOICE_ID = "female-tianmei"
 DEFAULT_MODEL = "speech-2.8-hd"
 DEFAULT_SPEED = 0.9
@@ -221,9 +223,7 @@ def normalize_language_boost(value: str) -> str:
     for candidate in LANGUAGE_BOOSTS:
         if candidate.lower() == text.lower():
             return candidate
-    raise RuntimeError(
-        f"不支持的 language_boost: {value!r}。可选值：{', '.join(LANGUAGE_BOOSTS)}"
-    )
+    raise RuntimeError(f"不支持的 language_boost: {value!r}。可选值：{', '.join(LANGUAGE_BOOSTS)}")
 
 
 def normalize_model(value: str) -> str:
@@ -296,13 +296,9 @@ class MiniMaxBackend:
         self.text_normalization = text_normalization
         self.emotion = (emotion or "").strip().lower()
         if self.emotion and self.emotion not in EMOTIONS:
-            raise RuntimeError(
-                f"不支持的情绪 {emotion!r}。可选值：{', '.join(EMOTIONS)}"
-            )
+            raise RuntimeError(f"不支持的情绪 {emotion!r}。可选值：{', '.join(EMOTIONS)}")
         if int(sample_rate) not in SAMPLE_RATES:
-            raise RuntimeError(
-                f"不支持的采样率 {sample_rate}。可选值：{SAMPLE_RATES}"
-            )
+            raise RuntimeError(f"不支持的采样率 {sample_rate}。可选值：{SAMPLE_RATES}")
         if int(bitrate) not in BITRATES:
             raise RuntimeError(f"不支持的码率 {bitrate}。可选值：{BITRATES}")
         self.sample_rate = int(sample_rate)
@@ -531,9 +527,7 @@ def _build_backend(args: argparse.Namespace, course_dir: Path | None = None) -> 
         speed=args.speed,
         model=args.model,
         language_boost=boost,
-        text_normalization=getattr(
-            args, "text_normalization", DEFAULT_TEXT_NORMALIZATION
-        ),
+        text_normalization=getattr(args, "text_normalization", DEFAULT_TEXT_NORMALIZATION),
         emotion=getattr(args, "emotion", DEFAULT_EMOTION),
         sample_rate=getattr(args, "sample_rate", DEFAULT_SAMPLE_RATE),
         bitrate=getattr(args, "bitrate", DEFAULT_BITRATE),
@@ -559,11 +553,7 @@ def cmd_all(args: argparse.Namespace) -> int:
 
     print(f"\nDone: {generated} generated, {skipped} skipped, {len(entries)} total.")
     if args.format == "json":
-        print(
-            json.dumps(
-                {"generated": generated, "skipped": skipped, "total": len(entries)}
-            )
-        )
+        print(json.dumps({"generated": generated, "skipped": skipped, "total": len(entries)}))
     return 0
 
 
@@ -574,10 +564,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     # ids to synthesize. There is no transcript lookup here — if the caller
     # wants specific spoken text they use `speak`. We synthesize the asset id
     # itself only when explicitly asked.
-    entries = [
-        AudioEntry(audio_asset=asset, text=asset)
-        for asset in args.ids
-    ]
+    entries = [AudioEntry(audio_asset=asset, text=asset) for asset in args.ids]
 
     for entry in entries:
         target = generate_entry(entry, backend, force=args.force, base_dir=args.sounds_dir)
@@ -623,8 +610,7 @@ def main(argv: list[str] | None = None) -> int:
         "--model",
         default=DEFAULT_MODEL,
         help=(
-            f"MiniMax model (default: {DEFAULT_MODEL}; documented: "
-            f"{', '.join(SUPPORTED_MODELS)})"
+            f"MiniMax model (default: {DEFAULT_MODEL}; documented: {', '.join(SUPPORTED_MODELS)})"
         ),
     )
     parser.add_argument(
@@ -677,26 +663,20 @@ def main(argv: list[str] | None = None) -> int:
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    p_all = subparsers.add_parser(
-        "all", help="Generate audio for all listening-lesson assets"
-    )
+    p_all = subparsers.add_parser("all", help="Generate audio for all listening-lesson assets")
     p_all.add_argument(
         "--format",
         choices=["text", "json"],
         default="text",
-        help='Output summary format (json emits a final machine-readable line)',
+        help="Output summary format (json emits a final machine-readable line)",
     )
     p_all.set_defaults(func=cmd_all)
 
-    p_list = subparsers.add_parser(
-        "list", help="Generate audio for a list of listening asset ids"
-    )
+    p_list = subparsers.add_parser("list", help="Generate audio for a list of listening asset ids")
     p_list.add_argument("ids", nargs="+", help="Listening asset ids")
     p_list.set_defaults(func=cmd_list)
 
-    p_speak = subparsers.add_parser(
-        "speak", help="Generate audio for arbitrary text"
-    )
+    p_speak = subparsers.add_parser("speak", help="Generate audio for arbitrary text")
     p_speak.add_argument("text", help="Text to synthesize")
     p_speak.add_argument("output", help="Output mp3 path")
     p_speak.set_defaults(func=cmd_speak)

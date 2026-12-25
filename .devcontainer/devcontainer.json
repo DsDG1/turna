@@ -1,0 +1,35 @@
+{
+  "name": "Turna",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/python:1": {
+      "version": "3.12"
+    },
+    "ghcr.io/devcontainers/features/rust:1": {
+      "version": "latest"
+    },
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    },
+    "ghcr.io/devcontainers/features/git:1": {}
+  },
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "Dart-Code.flutter",
+        "Dart-Code.dart-code",
+        "ms-python.python",
+        "charliermarsh.ruff",
+        "rust-lang.rust-analyzer"
+      ],
+      "settings": {
+        "dart.lineLength": 80,
+        "python.analysis.typeCheckingMode": "strict"
+      }
+    }
+  },
+  "remoteUser": "vscode"
+}

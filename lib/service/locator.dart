@@ -1,4 +1,5 @@
 // Flutter imports:
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/foundation.dart';
 // Package imports:
 import 'package:drift/native.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -15,6 +17,16 @@ import 'package:streaming_shared_preferences/streaming_shared_preferences.dart';
 import 'package:turna/application/anki_official/storage/official_anki_database.dart';
 import 'package:turna/application/anki_official/storage/official_anki_sqlite.dart';
 import 'package:turna/application/restore_normalization_service.dart';
+import 'package:turna/application/settings_provider.dart';
+import 'package:turna/application/update/code_patch_coordinator.dart';
+import 'package:turna/application/update/feature_flags.dart';
+import 'package:turna/application/update/feature_runtime.dart';
+import 'package:turna/application/update/foreground_update_coordinator.dart';
+import 'package:turna/application/update/native_update_service.dart';
+import 'package:turna/application/update/remote_config_store.dart';
+import 'package:turna/application/update/update_controller.dart';
+import 'package:turna/domain/repositories/i_credential_store.dart';
+import 'package:turna/domain/update/capabilities.dart';
 import 'package:turna/core/logger.dart';
 import 'package:turna/core/verbose.dart';
 import 'package:turna/application/anki_official/introduction/card_introduction_store.dart';
@@ -36,6 +48,22 @@ import 'package:turna/service/remote_backup/restore_applier.dart';
 import 'package:turna/service/remote_backup/webdav_client.dart';
 import 'package:turna/service/remote_backup/webdav_remote_backup_store.dart';
 import 'package:turna/service/course_db_ready.dart';
+import 'package:turna/service/remote_update/code_patch_client.dart';
+import 'package:turna/service/remote_update/command_delivery_store.dart';
+import 'package:turna/service/remote_update/config_artifact_handler.dart';
+import 'package:turna/service/remote_update/course_artifact_handler.dart';
+import 'package:turna/service/remote_update/ed25519_verifier.dart';
+import 'package:turna/service/remote_update/feature_artifact_handler.dart';
+import 'package:turna/service/remote_update/media_artifact_handler.dart';
+import 'package:turna/service/remote_update/media_resolver.dart';
+import 'package:turna/service/remote_update/native_package_downloader.dart';
+import 'package:turna/service/remote_update/package_installer_channel.dart';
+import 'package:turna/service/remote_update/release_downloader.dart';
+import 'package:turna/service/remote_update/update_channel_config.dart';
+import 'package:turna/service/remote_update/update_engine.dart';
+import 'package:turna/service/remote_update/update_store.dart';
+import 'package:turna/service/remote_update/update_sync_client.dart';
+import 'package:turna/service/remote_update/update_url_policy.dart';
 
 class AppPrefs {
   final StreamingSharedPreferences preferences;
@@ -66,29 +94,56 @@ class AppPrefs {
   /// imported Anki deck. See [CourseProvider.courseScope].
   final Preference<String> courseScope;
 
+  static const String _explicitPrefix = 'explicit.';
+
+  /// Whether [key] was explicitly written through an [AppPrefs] setter.
+  /// Markers are tracked only for `settings.*` keys so bulk state writes do
+  /// not double the prefs write volume.
+  bool isExplicitlySet(String key) {
+    if (!key.startsWith('settings.')) return false;
+    return preferences
+        .getBool('$_explicitPrefix$key', defaultValue: false)
+        .getValue();
+  }
+
+  Future<void> _markExplicit(String key) async {
+    if (!key.startsWith('settings.')) return;
+    await preferences.setBool('$_explicitPrefix$key', true);
+  }
+
   Future<bool> setBool(String key, {required bool value}) async {
     printBefore(value: value, key: key);
-    return preferences.setBool(key, value);
+    final result = await preferences.setBool(key, value);
+    await _markExplicit(key);
+    return result;
   }
 
   Future<bool> setDouble(String key, double value) async {
     printBefore(value: value, key: key);
-    return preferences.setDouble(key, value);
+    final result = await preferences.setDouble(key, value);
+    await _markExplicit(key);
+    return result;
   }
 
   Future<bool> setInt(String key, int value) async {
     printBefore(value: value, key: key);
-    return preferences.setInt(key, value);
+    final result = await preferences.setInt(key, value);
+    await _markExplicit(key);
+    return result;
   }
 
   Future<bool> setString(String key, String value) async {
     printBefore(value: value, key: key);
-    return preferences.setString(key, value);
+    final result = await preferences.setString(key, value);
+    await _markExplicit(key);
+    return result;
   }
 
   Future<bool> setStringList(String key, List<String> value) async {
     printBefore(value: value, key: key);
-    return preferences.setStringList(key, value);
+    final result = await preferences.setStringList(key, value);
+    await _markExplicit(key);
+    return result;
   }
 
   Future<bool> setCustomValue(
@@ -118,7 +173,7 @@ class AppPrefs {
   }
 }
 
-class PrefsConstants {
+abstract final class PrefsConstants {
   static const String authUser = 'authUser';
   static const String currentLanguage = 'currentLanguage';
   static const String courseScope = 'courseScope';
@@ -129,7 +184,7 @@ class PrefsConstants {
 }
 
 /// Local user state keys — single source of truth for all game progression.
-class LocalStateKeys {
+abstract final class LocalStateKeys {
   // Marker: true after [GameProvider.ensureUserGameFields] has seeded defaults.
   static const String initialized = 'game.initialized';
 
@@ -321,6 +376,24 @@ class LocalStateKeys {
       'remoteBackup.restoreBlockedReason';
   static const String remoteBackupNormalizationPending =
       'remoteBackup.normalizationPending';
+
+  /// Last SQLite schema version successfully opened on this device. Used only
+  /// to let [backupCourseDbBeforeMigration] skip spawning a raw sqlite3 isolate
+  /// when `-wal` is non-empty on a same-version restart (never skips on app
+  /// upgrade, downgrade, or after a remote restore).
+  static const String courseDbSchemaVersion = 'courseDb.lastSchemaVersion';
+
+  // Signed remote update channel config. Device-local, never backed up.
+  static const String updateChannel = 'update.channel';
+  static const String updateEndpoint = 'update.endpoint';
+  static const String updateDeviceId = 'update.deviceId';
+  static const String updateSyncDeviceId = 'update.syncDeviceId';
+  static const String updateAutoApply = 'update.autoApply';
+  static const String updateLastCheckAt = 'update.lastCheckAt';
+
+  /// Explicit user values for remote-defined settings, as a versioned JSON
+  /// document. Generation-derived definitions/defaults never live in prefs.
+  static const String remoteConfigValues = 'remoteConfig.values.v1';
 }
 
 /// Manual track of the two-track DI bootstrap.
@@ -337,8 +410,23 @@ class LocalStateKeys {
 ///    must only exist when the database actually opened;
 ///  * `RemoteBackupService`, whose factory closes over an async-resolved
 ///    `appSupport` directory and a WebDAV client builder.
+/// Cached application directories resolved during [setupLocator] so other
+/// startup consumers (e.g. `LogCapture.install`, `CourseContentSource`,
+/// `OfficialAnkiCompositionRoot`) avoid redundant platform-channel round-trips.
+Directory? cachedAppDocumentsDir;
+Directory? cachedAppSupportDir;
+
 Future<void> setupLocator() async {
-  final preferences = await StreamingSharedPreferences.instance;
+  // Kick off independent platform-channel calls in parallel instead of
+  // awaiting them serially across 5+ separate round-trips.
+  final prefsFuture = StreamingSharedPreferences.instance;
+  final appSupportFuture = kIsWeb ? null : getApplicationSupportDirectory();
+  final appDocumentsFuture = kIsWeb ? null : getApplicationDocumentsDirectory();
+  final packageInfoFuture = (!kIsWeb && !getIt.isRegistered<PackageInfo>())
+      ? PackageInfo.fromPlatform()
+      : null;
+
+  final preferences = await prefsFuture;
   getIt.registerLazySingleton<AppPrefs>(() => AppPrefs(preferences));
 
   // Study/backup mutual-exclusion boundary (plan P0). Entered by the
@@ -373,9 +461,13 @@ Future<void> setupLocator() async {
   // database or the official Anki engine opens — this is the only point in
   // the boot sequence where every data file is closed. Web has no local DBs.
   var remoteRestoreApplied = false;
+  Directory? appSupport;
+  Directory? appDocuments;
   if (!kIsWeb) {
-    final appSupport = await getApplicationSupportDirectory();
-    final appDocuments = await getApplicationDocumentsDirectory();
+    appSupport = await appSupportFuture!;
+    appDocuments = await appDocumentsFuture!;
+    cachedAppSupportDir = appSupport;
+    cachedAppDocumentsDir = appDocuments;
     final outcome = await RestoreApplier(
       prefs: getIt<AppPrefs>(),
       appSupport: appSupport,
@@ -405,7 +497,22 @@ Future<void> setupLocator() async {
   // Open + migrate before the first frame so the registered handle is the
   // post-restore instance (a failed migrate swaps the database). Seeding and
   // scope repair wait for [ensureCourseDatabaseReady] so the splash can paint.
-  final db = await _openAndMigrateCourseDatabase();
+  final lastOpenedSchema = getIt<AppPrefs>()
+      .preferences
+      .getInt(LocalStateKeys.courseDbSchemaVersion, defaultValue: 0)
+      .getValue();
+  final allowWalHeaderFastPath = !remoteRestoreApplied &&
+      lastOpenedSchema == CourseDatabase.kSchemaVersion;
+  final db = await _openAndMigrateCourseDatabase(
+    appDocuments: appDocuments,
+    allowNonEmptyWalHeaderFastPath: allowWalHeaderFastPath,
+  );
+  if (lastOpenedSchema != CourseDatabase.kSchemaVersion) {
+    await getIt<AppPrefs>().preferences.setInt(
+          LocalStateKeys.courseDbSchemaVersion,
+          CourseDatabase.kSchemaVersion,
+        );
+  }
   getIt.registerSingleton<CourseDatabase>(db);
   getIt.registerSingleton<IAnkiUnificationStore>(AnkiUnificationDao(db));
   getIt.registerSingleton<IMistakeRepository>(MistakeRepository(db));
@@ -431,9 +538,9 @@ Future<void> setupLocator() async {
 
   // Remote backup (manual WebDAV backup / restore) — needs file-backed DBs.
   if (!kIsWeb) {
-    final appSupport = await getApplicationSupportDirectory();
-    if (!getIt.isRegistered<PackageInfo>()) {
-      getIt.registerSingleton<PackageInfo>(await PackageInfo.fromPlatform());
+    final supportDir = appSupport!;
+    if (packageInfoFuture != null && !getIt.isRegistered<PackageInfo>()) {
+      getIt.registerSingleton<PackageInfo>(await packageInfoFuture);
     }
     if (!getIt.isRegistered<RemoteBackupService>()) {
       getIt.registerLazySingleton<RemoteBackupService>(() {
@@ -442,7 +549,7 @@ Future<void> setupLocator() async {
           prefs: getIt<AppPrefs>(),
           configStore: configStore,
           snapshotService: getIt<BackupSnapshotService>(),
-          appSupport: appSupport,
+          appSupport: supportDir,
           activityGate: getIt<StudyActivityGate>(),
           storeFactory: (config) => WebDavRemoteBackupStore(
             WebDavClient.fromConfig(config),
@@ -450,6 +557,174 @@ Future<void> setupLocator() async {
           ),
         );
       });
+    }
+
+    if (!getIt.isRegistered<UpdateStore>()) {
+      final documents = appDocuments!;
+      final store = UpdateStore(
+        root: Directory(p.join(documents.path, 'turna_updates')),
+        contentUpdatesRoot:
+            Directory(p.join(documents.path, 'content_updates')),
+      );
+      getIt.registerSingleton<UpdateStore>(store);
+      MediaResolver.configure(store);
+      final channelConfig = UpdateChannelConfigStore(getIt<AppPrefs>());
+      getIt.registerSingleton<UpdateChannelConfigStore>(channelConfig);
+      final remoteConfig = RemoteConfigStore(
+        updateStore: store,
+        prefs: getIt<AppPrefs>(),
+        compiledValueLookup: (id) {
+          if (!getIt.isRegistered<SettingsProvider>()) return null;
+          return getIt<SettingsProvider>().compiledValueFor(id);
+        },
+      );
+      getIt.registerSingleton<RemoteConfigStore>(remoteConfig);
+      getIt.registerSingleton<FeatureRuntime>(
+        FeatureRuntime(updateStore: store),
+      );
+      UpdatePublicKeys publicKeys;
+      try {
+        publicKeys = UpdatePublicKeys.fromDefine(kUpdatePublicKeysDefine);
+      } catch (error) {
+        logger.w('Invalid TURNA_UPDATE_PUBLIC_KEYS define', error: error);
+        publicKeys = UpdatePublicKeys.empty();
+      }
+      final urlPolicy = UpdateUrlPolicy(allowInsecureHttp: kDebugMode);
+      final verifier = ReleaseSignatureVerifier(publicKeys);
+      int? currentBuild() {
+        if (!getIt.isRegistered<PackageInfo>()) return null;
+        return int.tryParse(getIt<PackageInfo>().buildNumber);
+      }
+
+      final engine = UpdateEngine(
+        store: store,
+        channelConfig: channelConfig,
+        downloader: ReleaseDownloader(
+          client: http.Client(),
+          urlPolicy: urlPolicy,
+        ),
+        verifier: verifier,
+        handlers: [
+          CourseArtifactHandler(store: store),
+          ConfigArtifactHandler(),
+          FeatureArtifactHandler(),
+          MediaArtifactHandler(store: store),
+        ],
+        capabilities: UpdateCapabilities.shell,
+        urlPolicy: urlPolicy,
+        currentBuildNumber: () => currentBuild() ?? 0,
+      );
+      getIt.registerSingleton<UpdateEngine>(engine);
+      getIt.registerSingleton<UpdateController>(
+        UpdateController(
+          engine: engine,
+          store: store,
+          configStore: channelConfig,
+          activityGate: getIt<StudyActivityGate>(),
+        ),
+      );
+
+      Future<Directory> updateRootDir() async => store.root;
+      String packageVersion() =>
+          getIt.isRegistered<PackageInfo>() ? getIt<PackageInfo>().version : '';
+
+      if (!getIt.isRegistered<CommandDeliveryStore>()) {
+        getIt.registerLazySingleton<CommandDeliveryStore>(
+          () => CommandDeliveryStore(directoryProvider: updateRootDir),
+        );
+      }
+      if (!getIt.isRegistered<UpdateSyncClient>()) {
+        getIt.registerLazySingleton<UpdateSyncClient>(
+          () => UpdateSyncClient(
+            httpClient: http.Client(),
+            channelConfig: channelConfig,
+            credentialStore: getIt<ICredentialStore>(),
+            prefs: getIt<AppPrefs>(),
+          ),
+        );
+      }
+      if (!getIt.isRegistered<CodePatchClient>()) {
+        getIt.registerLazySingleton<CodePatchClient>(
+          () => ShorebirdCodePatchClient(),
+        );
+      }
+      if (!getIt.isRegistered<CodePatchCoordinator>()) {
+        getIt.registerLazySingleton<CodePatchCoordinator>(
+          () => CodePatchCoordinator(
+            client: getIt<CodePatchClient>(),
+            directoryProvider: updateRootDir,
+          ),
+        );
+      }
+      if (!getIt.isRegistered<PackageInstallerApi>()) {
+        getIt.registerLazySingleton<PackageInstallerApi>(
+          () => PackageInstallerChannel(),
+        );
+      }
+      if (!getIt.isRegistered<NativePackageDownloader>()) {
+        getIt.registerLazySingleton<NativePackageDownloader>(
+          () => NativePackageDownloader(),
+        );
+      }
+      if (!getIt.isRegistered<NativeUpdateService>()) {
+        getIt.registerLazySingleton<NativeUpdateService>(
+          () => NativeUpdateService(
+            downloader: getIt<NativePackageDownloader>(),
+            installer: getIt<PackageInstallerApi>(),
+            currentBuildNumber: () => currentBuild() ?? 0,
+            authHeadersProvider: () => getIt<UpdateSyncClient>().authHeaders(),
+          ),
+        );
+      }
+
+      int? cachedSdkInt;
+      final installerApi = getIt<PackageInstallerApi>();
+      if (installerApi.isAndroidPlatform) {
+        unawaited(() async {
+          try {
+            cachedSdkInt = await installerApi.getSdkInt();
+          } catch (_) {/* SDK int stays unknown */}
+        }());
+      }
+
+      if (!getIt.isRegistered<FeatureFlags>()) {
+        getIt.registerLazySingleton<FeatureFlags>(
+          () => FeatureFlags(store: getIt<RemoteConfigStore>()),
+        );
+      }
+      if (!getIt.isRegistered<ForegroundUpdateCoordinator>()) {
+        getIt.registerLazySingleton<ForegroundUpdateCoordinator>(
+          () => ForegroundUpdateCoordinator(
+            engine: getIt<UpdateEngine>(),
+            controller: getIt<UpdateController>(),
+            verifier: verifier,
+            store: getIt<CommandDeliveryStore>(),
+            syncClient: getIt<UpdateSyncClient>(),
+            channelConfig: channelConfig,
+            currentBuildNumber: () => currentBuild() ?? 0,
+            sdkIntProvider: () => cachedSdkInt,
+            appVersionProvider: packageVersion,
+            releaseVersionProvider: packageVersion,
+            codePatchHandler: (directive) async {
+              final outcome =
+                  await getIt<CodePatchCoordinator>().syncDirective(directive);
+              return outcome.toPatchState();
+            },
+            patchHeartbeatProvider: () async {
+              final hb = await getIt<CodePatchCoordinator>().heartbeatInfo();
+              int? asInt(Object? v) => v is int ? v : int.tryParse('$v');
+              return <String, int?>{
+                'currentPatch': asInt(hb['currentPatch']),
+                'nextPatch': asInt(hb['nextPatch']),
+              };
+            },
+            nativeDirectiveHandler: (directive) =>
+                getIt<NativeUpdateService>().handleDirective(directive),
+            nativeStatusProvider: () =>
+                getIt<NativeUpdateService>().takePendingStatus(),
+          ),
+        );
+      }
     }
   }
 
@@ -462,6 +737,11 @@ Future<void> setupLocator() async {
 
 CourseDbReadyGate? _courseDbReadyGate;
 CourseDatabase? _readyCourseDb;
+bool _lastCourseSeedWrote = false;
+
+/// Whether the most recent [ensureCourseDatabaseReady] run actually wrote new
+/// course content (first seed or version upgrade) rather than short-circuiting.
+bool get lastCourseSeedWrote => _lastCourseSeedWrote;
 
 /// Replaces a failed seed gate so the next [ensureCourseDatabaseReady] runs
 /// again. [seedIfNeeded] stays idempotent when the previous attempt wrote
@@ -469,6 +749,7 @@ CourseDatabase? _readyCourseDb;
 void retryCourseDatabaseReady() {
   final db = _readyCourseDb;
   if (db == null) return;
+  _lastCourseSeedWrote = false;
   _courseDbReadyGate = CourseDbReadyGate(() => _seedCourseDatabase(db));
 }
 
@@ -492,7 +773,10 @@ Future<void> ensureCourseDatabaseReady() {
 /// On HarmonyOS the loader override points at the hap's bundled
 /// `libsqlite3.so`, the same library Official Anki uses — the ArkData RDB
 /// bridge that used to cover this platform is retired.
-Future<CourseDatabase> _openAndMigrateCourseDatabase() async {
+Future<CourseDatabase> _openAndMigrateCourseDatabase({
+  Directory? appDocuments,
+  bool allowNonEmptyWalHeaderFastPath = false,
+}) async {
   // Non-final: the backup-restore path replaces a broken database handle.
   CourseDatabase db;
 
@@ -503,14 +787,17 @@ Future<CourseDatabase> _openAndMigrateCourseDatabase() async {
     );
   }
 
-  final dir = await getApplicationDocumentsDirectory();
+  final dir = appDocuments ?? await getApplicationDocumentsDirectory();
   final file = File(p.join(dir.path, 'course.db'));
   // Pre-migration safety net: snapshot the file while nothing holds it.
-  // Same loader override as the background isolate below, applied to THIS
-  // isolate so the raw sqlite3 probe resolves the same native library
-  // (open.overrideFor is per-isolate state; the call is idempotent).
+  // Fast-path reads the 4-byte SQLite header user_version without opening
+  // sqlite3 on the UI isolate; only spawns an isolate on WAL/upgrade paths.
   ensureOfficialAnkiSqlite();
-  await backupCourseDbBeforeMigration(file);
+  await backupCourseDbBeforeMigration(
+    file,
+    isolateSetup: ensureOfficialAnkiSqlite,
+    allowNonEmptyWalHeaderFastPath: allowNonEmptyWalHeaderFastPath,
+  );
   // SQL runs on a dedicated background isolate so large imports (Anki deck
   // assembly, SRS migration) never occupy the UI thread — every awaited
   // statement becomes a real suspension point and progress UI keeps
@@ -520,6 +807,14 @@ Future<CourseDatabase> _openAndMigrateCourseDatabase() async {
         NativeDatabase.createInBackground(
           file,
           isolateSetup: ensureOfficialAnkiSqlite,
+          setup: (rawDb) {
+            rawDb.execute('PRAGMA journal_mode = WAL');
+            rawDb.execute('PRAGMA synchronous = NORMAL');
+            rawDb.execute('PRAGMA busy_timeout = 5000');
+            rawDb.execute('PRAGMA temp_store = MEMORY');
+            rawDb.execute('PRAGMA cache_size = -16000');
+            rawDb.execute('PRAGMA mmap_size = 67108864');
+          },
         ),
       );
 
@@ -548,7 +843,7 @@ Future<CourseDatabase> _openAndMigrateCourseDatabase() async {
 Future<void> _seedCourseDatabase(CourseDatabase db) async {
   try {
     await LanguageRegistry.instance.load();
-    await DatabaseSeeder(db).seedIfNeeded();
+    _lastCourseSeedWrote = await DatabaseSeeder(db).seedIfNeeded();
   } catch (e, st) {
     logger.e('Course database seed failed', error: e, stackTrace: st);
     rethrow;

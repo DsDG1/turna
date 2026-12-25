@@ -94,8 +94,10 @@ class PerformanceTrace {
     }
   }
 
+  static final RegExp _identifierRe = RegExp(r'^[A-Za-z0-9_.-]{1,64}$');
+
   String _safeIdentifier(String value) =>
-      RegExp(r'^[A-Za-z0-9_.-]{1,64}$').hasMatch(value) ? value : 'invalid';
+      _identifierRe.hasMatch(value) ? value : 'invalid';
 
   String summary({int slowLimit = 5}) {
     final lines = <String>['性能摘要（脱敏）'];

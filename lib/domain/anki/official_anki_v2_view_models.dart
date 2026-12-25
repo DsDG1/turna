@@ -50,3 +50,24 @@ class OfficialAnkiV2ViewSectionSummary {
   final int cardCount;
   final int lessonCount;
 }
+
+/// 课时粒度树壳投影行（SQL `GROUP BY` 聚合，避免把整张卡表拉过 Drift isolate）。
+class OfficialAnkiV2LessonShellRow {
+  const OfficialAnkiV2LessonShellRow({
+    required this.sourceId,
+    required this.sectionId,
+    required this.unitId,
+    required this.unitKey,
+    required this.lessonId,
+    required this.lessonKey,
+    required this.firstCardId,
+  });
+
+  final String sourceId;
+  final String sectionId;
+  final String unitId;
+  final String unitKey;
+  final String lessonId;
+  final String lessonKey;
+  final int firstCardId;
+}

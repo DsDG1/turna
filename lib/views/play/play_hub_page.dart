@@ -21,11 +21,17 @@ import 'package:turna/application/mistake_provider.dart';
 import 'package:turna/application/play/play_review_eligibility.dart';
 import 'package:turna/application/srs_provider.dart';
 import 'package:turna/application/study_stats_provider.dart';
+import 'package:turna/application/update/feature_flags.dart';
 import 'package:turna/application/weak_word_quiz_assembler.dart';
+import 'package:turna/domain/course/mistake_entry.dart';
+import 'package:turna/domain/update/feature_bundle.dart';
+import 'package:turna/domain/study/daily_stats.dart';
 import 'package:turna/routing/routing.gr.dart';
 import 'package:turna/l10n/app_strings.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/service/tab_router.dart';
+import 'package:turna/views/feature/components/remote_feature_entries.dart';
+import 'package:turna/views/feature/components/remote_inline_slots.dart';
 import 'package:turna/views/play/components/info_popup.dart';
 import 'package:turna/views/play/components/play_info_panels.dart';
 import 'package:turna/views/widgets/directory_rows.dart';
@@ -166,13 +172,35 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
     );
   }
 
+  List<MistakeEntry>? _cachedMistakesSource;
+  int _cachedMistakeGrammarCount = 0;
+  int _cachedMistakeRewriteCount = 0;
+  List<MistakeEntry> _cachedRecentMistakes = const [];
+  List<WeakWord> _cachedWeakWords = const [];
+
+  void _updateMistakeMemo(List<MistakeEntry> mistakes) {
+    if (identical(_cachedMistakesSource, mistakes)) return;
+    _cachedMistakesSource = mistakes;
+    var grammarCount = 0;
+    var rewriteCount = 0;
+    for (final e in mistakes) {
+      if (e.grammarPointId != null) grammarCount++;
+      if (e.rewriteCount == 0) rewriteCount++;
+    }
+    _cachedMistakeGrammarCount = grammarCount;
+    _cachedMistakeRewriteCount = rewriteCount;
+    final sorted = List.of(mistakes)
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    _cachedRecentMistakes = sorted.take(3).toList(growable: false);
+    _cachedWeakWords = WeakWordQuizAssembler.aggregateWeakWords(mistakes);
+  }
+
   PlayQueueSnapshot _gatherSnapshot(BuildContext context) {
     final mistakes = context.select((MistakeProvider p) => p.entries);
-    final recentMistakes = List.of(mistakes)
-      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    _updateMistakeMemo(mistakes);
 
     final srsDue = context.select((SrsProvider p) => p.dueCount);
-    final ankiDueWords = context.select((SrsProvider p) => p.getDueAnkiWords());
+    final legacyAnkiDue = context.select((SrsProvider p) => p.dueAnkiCount);
 
     final dueRepo = OfficialFormalDueRepository.instance;
     final ankiUnavailable = dueRepo.snapshot.unavailable;
@@ -182,30 +210,24 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
 
     return PlayQueueSnapshot(
       mistakeCount: mistakes.length,
-      mistakeGrammarCount: mistakes
-          .where((e) => e.grammarPointId != null)
-          .length,
-      mistakeRewriteCount: mistakes.where((e) => e.rewriteCount == 0).length,
-      recentMistakes: recentMistakes.take(3).toList(),
+      mistakeGrammarCount: _cachedMistakeGrammarCount,
+      mistakeRewriteCount: _cachedMistakeRewriteCount,
+      recentMistakes: _cachedRecentMistakes,
       srsDue: srsDue,
       srsExpressionDue: context.select((SrsProvider p) => p.expressionDueCount),
       srsSeen: context.select((SrsProvider p) => p.totalSeen),
       srsRegistered: context.select((SrsProvider p) => p.totalRegistered),
-      srsLapse: context.select(
-        (SrsProvider p) =>
-            p.getLapseWords().length + p.getLapseExpressions().length,
-      ),
+      srsLapse: context.select((SrsProvider p) => p.lapseCount),
       grammarDue: context.select((GrammarReviewProvider p) => p.dueCount),
       grammarSeen: context.select((GrammarReviewProvider p) => p.totalSeen),
       grammarRegistered: context.select(
         (GrammarReviewProvider p) => p.totalRegistered,
       ),
-      legacyAnkiDue: ankiDueWords.length,
-      officialAnkiDue: ankiUnavailable
-          ? null
-          : dueRepo.snapshot.introducedOfficialDue,
+      legacyAnkiDue: legacyAnkiDue,
+      officialAnkiDue:
+          ankiUnavailable ? null : dueRepo.snapshot.introducedOfficialDue,
       ankiUnavailable: ankiUnavailable,
-      weakWords: WeakWordQuizAssembler.aggregateWeakWords(mistakes),
+      weakWords: _cachedWeakWords,
       ankiCourse: ankiCourse,
     );
   }
@@ -253,21 +275,21 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
   }
 
   Widget _buildHub(BuildContext context) {
+    final flags = _maybeProviderWatch<FeatureFlags>(context);
     final snapshot = _gatherSnapshot(context);
     final totalDue = snapshot.totalDue;
     final ankiCourse = snapshot.ankiCourse;
-    final ankiChipCount = snapshot.ankiUnavailable
-        ? null
-        : snapshot.ankiDueCount;
+    final ankiChipCount =
+        snapshot.ankiUnavailable ? null : snapshot.ankiDueCount;
     final engineReady = context.select(
       (AiEngineConfigHolder h) => h.config.isComplete,
     );
     ({bool active, int ready}) practiceStatus = (active: false, ready: 0);
     try {
-      practiceStatus = context
-          .select<AiPracticeJobQueue, ({bool active, int ready})>(
-            (q) => (active: q.hasActiveJob, ready: q.readyCount),
-          );
+      practiceStatus =
+          context.select<AiPracticeJobQueue, ({bool active, int ready})>(
+        (q) => (active: q.hasActiveJob, ready: q.readyCount),
+      );
     } catch (_) {
       // Optional dependency: widget tests pump the hub without the queue.
     }
@@ -379,9 +401,8 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
                           icon: TurnaIconId.repeat,
                           accent: TurnaTheme.brandTeal,
                           title: AppStrings.playReviewTitle,
-                          countLabel: snapshot.srsDue > 0
-                              ? '${snapshot.srsDue}'
-                              : null,
+                          countLabel:
+                              snapshot.srsDue > 0 ? '${snapshot.srsDue}' : null,
                           onTap: () =>
                               context.router.push(const SrsReviewRoute()),
                         ),
@@ -420,8 +441,8 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
                           countLabel: snapshot.ankiUnavailable
                               ? '—'
                               : (ankiChipCount != null && ankiChipCount > 0
-                                    ? '$ankiChipCount'
-                                    : null),
+                                  ? '$ankiChipCount'
+                                  : null),
                           onTap: () => unawaited(_openAnkiReview(context)),
                         ),
                       ),
@@ -429,7 +450,8 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
                   // 智能练习：按错题/弱词生成定制练习（AI 伴学的入排位置）。
                   // 鸿蒙伴生版不随包 AI 模块（华为审核合规，ADR 0056），
                   // 整行不渲染。
-                  if (!isDegraded(OhosDegradation.aiGeneration))
+                  if ((flags?.aiPracticeEnabled ?? true) &&
+                      !isDegraded(OhosDegradation.aiGeneration))
                     Builder(
                       builder: (rowContext) => _PopupAnchor(
                         semanticsLabel: AppStrings.playSmartPracticeTitle,
@@ -442,10 +464,10 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
                           title: AppStrings.playSmartPracticeTitle,
                           countLabel: engineReady
                               ? (practiceStatus.active
-                                    ? '…'
-                                    : practiceStatus.ready > 0
-                                    ? '${practiceStatus.ready}'
-                                    : null)
+                                  ? '…'
+                                  : practiceStatus.ready > 0
+                                      ? '${practiceStatus.ready}'
+                                      : null)
                               : AppStrings.playAiEngineNotConfigured,
                           onTap: () => context.router.push(const AiHubRoute()),
                         ),
@@ -481,13 +503,15 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   // 每日挑战原是孤儿路由（功能在、入口丢），在此恢复
-                  // 练习台入口（题目取自已学课时）。
-                  _ToolIndexLink(
-                    label: AppStrings.playDailyTitle,
-                    onTap: () =>
-                        context.router.push(const DailyChallengeRoute()),
-                  ),
-                  const _ToolIndexDot(),
+                  // 练习台入口（题目取自已学课时）。入口与间隔点同生共隐。
+                  if (flags?.dailyChallengeEnabled ?? true) ...[
+                    _ToolIndexLink(
+                      label: AppStrings.playDailyTitle,
+                      onTap: () =>
+                          context.router.push(const DailyChallengeRoute()),
+                    ),
+                    const _ToolIndexDot(),
+                  ],
                   Builder(
                     builder: (linkContext) => _ToolIndexLink(
                       label: AppStrings.playWeakWordsTitle,
@@ -513,6 +537,12 @@ class _PlayHubPageState extends State<PlayHubPage> with WidgetsBindingObserver {
                 ],
               ),
             ),
+          ),
+          const SliverToBoxAdapter(
+            child: RemoteInlineSlot(surface: FeatureSurface.playInline),
+          ),
+          const SliverToBoxAdapter(
+            child: RemoteFeatureEntries(surface: FeatureSurface.play),
           ),
           SliverToBoxAdapter(
             child: SizedBox(height: 16 + MediaQuery.paddingOf(context).bottom),
@@ -659,9 +689,10 @@ class _TodayGlassPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final estimateMinutes = totalDue > 0
-        ? (totalDue * _secondsPerItem / 60).ceil()
-        : 0;
+    final flags = _maybeProviderWatch<FeatureFlags>(context);
+    final secondsPerItem = flags?.secondsPerItem ?? _secondsPerItem;
+    final estimateMinutes =
+        totalDue > 0 ? (totalDue * secondsPerItem / 60).ceil() : 0;
 
     return Semantics(
       container: true,
@@ -693,14 +724,13 @@ class _TodayGlassPanel extends StatelessWidget {
                   Text(
                     '$totalDue',
                     key: const Key('play-today-hero-number'),
-                    style:
-                        AppTextStyles.metricHero(
-                          context,
-                          color: TurnaTheme.brandTealDark,
-                        ).copyWith(
-                          fontSize: 46,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
+                    style: AppTextStyles.metricHero(
+                      context,
+                      color: TurnaTheme.brandTealDark,
+                    ).copyWith(
+                      fontSize: 46,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                   const SizedBox(width: AppSpacing.xs + 2),
                   Text(
@@ -861,5 +891,13 @@ class _AnkiDueRetryBar extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+T? _maybeProviderWatch<T>(BuildContext context) {
+  try {
+    return context.watch<T>();
+  } on ProviderNotFoundException {
+    return null;
   }
 }

@@ -114,14 +114,10 @@ class ReviewSessionController extends ChangeNotifier {
     final generation = ++_previewGeneration;
     try {
       final ledger = ledgerResolver.resolve(item.source);
-      final forgotten = await ledger.preview(
-        item.schedulingKey,
-        RecallOutcome.forgotten,
-      );
-      final remembered = await ledger.preview(
-        item.schedulingKey,
-        RecallOutcome.remembered,
-      );
+      final (forgotten, remembered) = await (
+        ledger.preview(item.schedulingKey, RecallOutcome.forgotten),
+        ledger.preview(item.schedulingKey, RecallOutcome.remembered),
+      ).wait;
       if (generation != _previewGeneration ||
           currentItem?.sessionItemId != item.sessionItemId) {
         return;
@@ -176,10 +172,11 @@ class ReviewSessionController extends ChangeNotifier {
       _rememberedPreview = null;
     }
     _isSubmitting = false;
-    notifyListeners();
     if (!finishing) {
       unawaited(_loadPreviews());
     }
+    // _persistPending immediately sets `_isPersisting = true` and notifies
+    // once synchronously, avoiding two back-to-back rebuilds in the same frame.
     return _persistPending();
   }
 

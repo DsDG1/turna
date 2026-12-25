@@ -282,37 +282,80 @@ class SrsProvider extends SrsQueueProvider implements SrsSchedulingGateway {
       ..sort((a, b) => b.lapses.compareTo(a.lapses));
   }
 
+  ({
+    int wordSeen,
+    int wordRegistered,
+    int exprSeen,
+    int exprRegistered,
+    int lapseTotal,
+  })? _cachedCounts;
+
+  ({
+    int wordSeen,
+    int wordRegistered,
+    int exprSeen,
+    int exprRegistered,
+    int lapseTotal,
+  }) _ensureCounts() {
+    final cached = _cachedCounts;
+    if (cached != null) return cached;
+    var wordSeen = 0;
+    var wordRegistered = 0;
+    var exprSeen = 0;
+    var exprRegistered = 0;
+    var lapseTotal = 0;
+    for (final w in state.values) {
+      if (w.wordId.startsWith('anki-') ||
+          w.wordId.startsWith('official-anki-')) {
+        continue;
+      }
+      if (w.type == SrsItemType.word) {
+        wordRegistered++;
+        if (w.reps >= 1) wordSeen++;
+        if (w.lapses > 0) lapseTotal++;
+      } else if (w.type == SrsItemType.expression) {
+        exprRegistered++;
+        if (w.reps >= 1) exprSeen++;
+        if (w.lapses > 0) lapseTotal++;
+      }
+    }
+    return _cachedCounts = (
+      wordSeen: wordSeen,
+      wordRegistered: wordRegistered,
+      exprSeen: exprSeen,
+      exprRegistered: exprRegistered,
+      lapseTotal: lapseTotal,
+    );
+  }
+
+  /// Cached count of non-Anki words + expressions with lapses > 0.
+  int get lapseCount => _ensureCounts().lapseTotal;
+
+  /// Count of due Anki cards without allocating/sorting the list.
+  int get dueAnkiCount {
+    final cutoff = DateTime.now();
+    var count = 0;
+    for (final w in state.values) {
+      if ((w.wordId.startsWith('anki-') ||
+              w.wordId.startsWith('official-anki-')) &&
+          !w.isSuspended &&
+          !w.isBuried &&
+          !w.dueAt.isAfter(cutoff)) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   @override
   int get dueCount => getDueWords().length;
-  int get totalSeen => state.values
-      .where((w) =>
-          w.type == SrsItemType.word &&
-          !w.wordId.startsWith('anki-') &&
-          !w.wordId.startsWith('official-anki-') &&
-          w.reps >= 1)
-      .length;
-  int get totalRegistered => state.values
-      .where((w) =>
-          w.type == SrsItemType.word &&
-          !w.wordId.startsWith('anki-') &&
-          !w.wordId.startsWith('official-anki-'))
-      .length;
+  int get totalSeen => _ensureCounts().wordSeen;
+  int get totalRegistered => _ensureCounts().wordRegistered;
 
   @override
   int get expressionDueCount => getDueExpressions().length;
-  int get expressionTotalSeen => state.values
-      .where((w) =>
-          w.type == SrsItemType.expression &&
-          !w.wordId.startsWith('anki-') &&
-          !w.wordId.startsWith('official-anki-') &&
-          w.reps >= 1)
-      .length;
-  int get expressionTotalRegistered => state.values
-      .where((w) =>
-          w.type == SrsItemType.expression &&
-          !w.wordId.startsWith('anki-') &&
-          !w.wordId.startsWith('official-anki-'))
-      .length;
+  int get expressionTotalSeen => _ensureCounts().exprSeen;
+  int get expressionTotalRegistered => _ensureCounts().exprRegistered;
 
   @override
   void invalidateDueCaches() {
@@ -322,5 +365,6 @@ class SrsProvider extends SrsQueueProvider implements SrsSchedulingGateway {
     _cachedExpressionValidUntil = null;
     _cachedDueWordIdSet = null;
     _dueWordIdSetSource = null;
+    _cachedCounts = null;
   }
 }

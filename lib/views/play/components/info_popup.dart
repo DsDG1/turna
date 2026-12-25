@@ -95,27 +95,29 @@ class InfoStaggeredRow extends StatelessWidget {
     if (progress == null) return child;
 
     final start = (0.08 + index * 0.07).clamp(0.0, 0.72);
-    final curved = CurvedAnimation(
-      parent: progress,
-      curve: Interval(
-        start,
-        (start + 0.28).clamp(0.0, 1.0),
-        curve: Curves.easeOutCubic,
+    // Use progress.drive(CurveTween(...)) instead of allocating an undisposed
+    // CurvedAnimation inside build(), and pass child through FadeTransition +
+    // AnimatedBuilder.child to avoid per-frame subtree rebuilds.
+    final curved = progress.drive(
+      CurveTween(
+        curve: Interval(
+          start,
+          (start + 0.28).clamp(0.0, 1.0),
+          curve: Curves.easeOutCubic,
+        ),
       ),
     );
 
-    return AnimatedBuilder(
-      animation: curved,
-      builder: (context, _) {
-        final t = curved.value;
-        return Opacity(
-          opacity: t,
-          child: Transform.translate(
-            offset: Offset(0, (1 - t) * 10),
-            child: child,
-          ),
-        );
-      },
+    return FadeTransition(
+      opacity: curved,
+      child: AnimatedBuilder(
+        animation: curved,
+        builder: (_, c) => Transform.translate(
+          offset: Offset(0, (1 - curved.value) * 10),
+          child: c,
+        ),
+        child: child,
+      ),
     );
   }
 }

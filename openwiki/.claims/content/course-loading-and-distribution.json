@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:4c96aae327c7a64d1abbea06ef3e630d88e265c906dd8acee2f40a38c121944e",
+  "claims": [
+    {
+      "id": "claim_9d14d3ba0b22454da559c31a4ec0a1ad",
+      "statement": "CourseContentSource selects one complete built-in course source by comparing downloaded index then expressions versions with bundled assets winning ties, validates a selected download fully, and pins an immutable snapshot so reads cannot mix versions file-by-file.",
+      "evidence": [
+        {
+          "resource": "repo://lib/courses/course_content_source.dart",
+          "version": "repo-file-v1:sha256:17f6f6991a1371bce5547684539ca76dff4d21aa736db2854502a7a4b09ab529"
+        }
+      ]
+    },
+    {
+      "id": "claim_5274690a2cf9436eb8fc95133e8789ac",
+      "statement": "The metadata-only startup peek reads index and optional expressions versions without full validation, while actual seeding/content use falls through to the fully validating reader.",
+      "evidence": [
+        {
+          "resource": "repo://lib/courses/course_content_source.dart",
+          "version": "repo-file-v1:sha256:17f6f6991a1371bce5547684539ca76dff4d21aa736db2854502a7a4b09ab529"
+        }
+      ]
+    },
+    {
+      "id": "claim_854c6a5181a74d49b57303d381f17696",
+      "statement": "Packed built-in languages are declared in assets/courses/manifest.json and loaded through LanguageManifest/LanguageRegistry, so runtime code must not hard-code language asset directories.",
+      "evidence": [
+        {
+          "resource": "repo://assets/courses/manifest.json",
+          "version": "repo-file-v1:sha256:1227633e00e55c6cc57afe4d9da18d7b932651476d8da5e11190e8f5dd721fcf"
+        },
+        {
+          "resource": "repo://lib/application/language_registry.dart",
+          "version": "repo-file-v1:sha256:550d135afc85144748ae079e02e0c776c87c6fb38856a944a0dc41c473fdef16"
+        },
+        {
+          "resource": "repo://lib/courses/language_manifest.dart",
+          "version": "repo-file-v1:sha256:3b31f718cf7c74b754183e6b215635bf11148585a4505e3c631fa48ed23bcebf"
+        }
+      ]
+    },
+    {
+      "id": "claim_2b83f44bffa34ddc9a460a894639b967",
+      "statement": "DatabaseSeeder converts selected source JSON into normalized SQLite rows, skips only matching-version nonempty languages or uninstalled languages, clears and reseeds a language transactionally, and invalidates CourseLoader caches after writes.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/course_database_seeder.dart",
+          "version": "repo-file-v1:sha256:df2a777b8c280215e2657638597b73c930d56f2768faf50257b8219157e9836c"
+        }
+      ]
+    },
+    {
+      "id": "claim_4ae3ac460464418cb1c94590f034d61f",
+      "statement": "Automatic startup seeding logs and skips one broken built-in language so other languages can continue, while explicit reinstall surfaces errors.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/course_database_seeder.dart",
+          "version": "repo-file-v1:sha256:df2a777b8c280215e2657638597b73c930d56f2768faf50257b8219157e9836c"
+        }
+      ]
+    },
+    {
+      "id": "claim_026ca780b5634e2086e81571cebd3537",
+      "statement": "CourseLoader keeps cold start independent of total course size by loading section shells and resource indexes up front, then loading section trees and lesson bodies on demand with in-flight coalescing and an LRU body cache.",
+      "evidence": [
+        {
+          "resource": "repo://lib/courses/course_loader.dart",
+          "version": "repo-file-v1:sha256:cf8312fd4d26a377cce878ffddd69bf6320856815a3f6718de8e5965777d8340"
+        }
+      ]
+    },
+    {
+      "id": "claim_a09ca773b27748dfbc1f34660ba76597",
+      "statement": "Failed section or lesson body loads are not cached, allowing retry after repair; section-shell loads use tree-level validation while deep content validation remains a seed/CI boundary.",
+      "evidence": [
+        {
+          "resource": "repo://lib/courses/course_loader.dart",
+          "version": "repo-file-v1:sha256:cf8312fd4d26a377cce878ffddd69bf6320856815a3f6718de8e5965777d8340"
+        }
+      ]
+    },
+    {
+      "id": "claim_b7b3a315af184a09afd359c99b1d225d",
+      "statement": "CourseProvider and catalog state distinguish built-in languages, imported packs, generated content, and Anki projections through language codes, source ownership, course scopes, and persisted course order rather than bare section IDs.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/course_catalog.dart",
+          "version": "repo-file-v1:sha256:7feef8b2fd1efc281f0ec08855cc9d822b087241b4de9bbec2546b03c8707b76"
+        },
+        {
+          "resource": "repo://lib/application/course_provider.dart",
+          "version": "repo-file-v1:sha256:475516c1e5adcfeb94b947706341a23499dd1725623f6f34541634dfdd4dc00e"
+        }
+      ]
+    },
+    {
+      "id": "claim_2de5ed6bccfd43e5a80132440434f173",
+      "statement": "OTA installation and runtime selection share parser/validator requirements, so an update that is not a complete readable valid course cannot replace the installed directory; installation/removal must invalidate, reseed, and reload caches.",
+      "evidence": [
+        {
+          "resource": "repo://lib/courses/course_content_source.dart",
+          "version": "repo-file-v1:sha256:17f6f6991a1371bce5547684539ca76dff4d21aa736db2854502a7a4b09ab529"
+        },
+        {
+          "resource": "repo://lib/service/content_ota/course_ota_service.dart",
+          "version": "repo-file-v1:sha256:1e8986047bb063dfba26ee841ebcbc50ed6e64ffb791754644fd274b49718e97"
+        }
+      ]
+    },
+    {
+      "id": "claim_be0c2b64ac9c484eb5f877e620ae6bb3",
+      "statement": "Course-pack import rejects malformed or oversized archives, invalid UTF-8, invalid/reserved language codes, missing attribution or required index/vocab files, language mismatches, and unsafe media references, then rewrites media into the controlled runtime layout.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/course_pack/course_pack_importer.dart",
+          "version": "repo-file-v1:sha256:85d1f35546e815b0c1659e12e92df8fcf62d75b87cacde2e672fe8ca540197f8"
+        },
+        {
+          "resource": "repo://lib/application/course_pack/course_pack_media.dart",
+          "version": "repo-file-v1:sha256:3bb809cbfe6dfaddb862aaaba038519ac1b2f4c576ea12c2a33f9cf3c55ee2f6"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

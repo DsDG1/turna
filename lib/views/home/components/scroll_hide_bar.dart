@@ -23,9 +23,13 @@ class ScrollHideBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final a11y = context.watch<AccessibilityProvider>();
+    // Select only the reducedMotion boolean (narrower than watching the whole
+    // AccessibilityProvider) while staying resilient when mounted without one.
+    final providerReduced = context.select<AccessibilityProvider?, bool>(
+      (p) => p?.reducedMotion ?? false,
+    );
     final reduceMotion =
-        MediaQuery.disableAnimationsOf(context) || a11y.reducedMotion;
+        MediaQuery.disableAnimationsOf(context) || providerReduced;
 
     return IgnorePointer(
       ignoring: hidden,

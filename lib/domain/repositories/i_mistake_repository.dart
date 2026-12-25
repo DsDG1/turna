@@ -17,6 +17,11 @@ abstract class IMistakeRepository {
   /// Total mastered mistakes for [languageCode].
   Future<int> loadMasteredTotal(String languageCode);
 
+  /// Reads both [loadDailyCounts] and [loadMasteredTotal] in a single query.
+  Future<({Map<String, int> dailyCounts, int masteredTotal})> loadAggregates(
+    String languageCode,
+  );
+
   /// Replace the whole entry list + aggregates atomically.
   Future<void> replaceAll({
     required String languageCode,

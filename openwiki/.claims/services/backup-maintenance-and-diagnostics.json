@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:15d5c7b7e10bcc72b1267df0dd455d1da68d6c7eae39ddf77e6a3dc252b9c6ac",
+  "claims": [
+    {
+      "id": "claim_f3eef378000e4c778b3157f712485220",
+      "statement": "Remote backup uses a manifested archive/snapshot pipeline over optional user-configured WebDAV rather than hidden cloud sync, and partial file presence is not sufficient evidence of a restorable backup.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/remote_backup/backup_manifest.dart",
+          "version": "repo-file-v1:sha256:54ef8de47fd727085c1ac8586e5d964a7c9ee6d83594e3b0e84bd0aa46ccd556"
+        },
+        {
+          "resource": "repo://lib/service/remote_backup/remote_backup_service.dart",
+          "version": "repo-file-v1:sha256:abd81f1bfe1fcf2d0319a7f82671094c960f43e49b22f84bb00afe9e7a5a10d2"
+        }
+      ]
+    },
+    {
+      "id": "claim_5bb8069ef7fb4a0caa3188a1f2c11aee",
+      "statement": "Backup and restore operations use a busy gate because concurrent import, restore, migration, or destructive maintenance can make snapshots or live writes incoherent.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/remote_backup/remote_backup_busy_gate.dart",
+          "version": "repo-file-v1:sha256:0325deb7abc331c5b60c43d68f3955bbd0402b01ef7e144071fa473a658ed06c"
+        }
+      ]
+    },
+    {
+      "id": "claim_03119604318041a097cca02c01310468",
+      "statement": "Restore is staged and validated before live application, then applied in an ordered sequence with post-restore reload/reconciliation rather than direct archive extraction into live paths.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/remote_backup/restore_applier.dart",
+          "version": "repo-file-v1:sha256:212dc2f8f557f81288edcc20d7c937829976805565d8412958eacb57d47d0385"
+        },
+        {
+          "resource": "repo://lib/service/remote_backup/restore_staging.dart",
+          "version": "repo-file-v1:sha256:dc1e70415e31b56d8acc9ea1d14532ad53b18055f75eddab269b244efd5783fe"
+        }
+      ]
+    },
+    {
+      "id": "claim_f649908ce93e48f79a9c7fb4364dbbc6",
+      "statement": "Local export/import shares backup integrity concerns even without network transport and must not treat a locally selected archive as automatically trustworthy.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/export_service.dart",
+          "version": "repo-file-v1:sha256:a8ad3c45b90bd49ff8d91bda67e1026ee9b6a62c52693431a65b810ebc10bb8c"
+        }
+      ]
+    },
+    {
+      "id": "claim_f98600e06de746f2b27e13335c849fb3",
+      "statement": "Database doctor is a scoped inspection/repair service for course-database problems rather than permission to delete the hybrid database indiscriminately.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/maintenance/database_doctor_service.dart",
+          "version": "repo-file-v1:sha256:3bea391b1d2c8e3e82a7d4f5d5a81ae7c267a81a416dbbc1df48173af408e786"
+        }
+      ]
+    },
+    {
+      "id": "claim_32972abf53ee41cabc98f1b94d7bba34",
+      "statement": "Storage maintenance measures footprint and coordinates cleanup through explicit ownership and maintenance rules rather than deleting files by name alone.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/maintenance/official_storage_optimize_service.dart",
+          "version": "repo-file-v1:sha256:dbb15ec21b1aeeed7a0dfda242ce8801b48085ad393220e78d047c299cd2fa96"
+        },
+        {
+          "resource": "repo://lib/application/maintenance/storage_inventory_service.dart",
+          "version": "repo-file-v1:sha256:6e98a7f096a0603c0518c5e96ee23e25336f84509140dcdcaabddf8ba37e16ed"
+        }
+      ]
+    },
+    {
+      "id": "claim_e1cee07a01404c80a74672c3a1d41f4c",
+      "statement": "SystemHealthMonitor is installed after the first frame to keep platform/package-info reads off startup critical path while replaying the local log buffer so early entries are not lost.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/system_health_monitor.dart",
+          "version": "repo-file-v1:sha256:ed9d0f34c86170550e5ef1c1fee2c784a644fea8a180044362156e6355bdfbe4"
+        },
+        {
+          "resource": "repo://lib/main.dart",
+          "version": "repo-file-v1:sha256:4f0c6bcee17f9c66346dafa783fe92fe82dfd09991284120449351724164f561"
+        }
+      ]
+    },
+    {
+      "id": "claim_b5a60f9a299f401780164a8a05399151",
+      "statement": "Transparency logs are local diagnostic evidence that must minimize sensitive user content and redact credential-shaped data rather than dumping raw state.",
+      "evidence": [
+        {
+          "resource": "repo://lib/core/log_capture.dart",
+          "version": "repo-file-v1:sha256:de60b5f6a71258576fa71d87024a74955b0f29a73ed4581eb82ac013befb28bb"
+        },
+        {
+          "resource": "repo://lib/core/log_redaction.dart",
+          "version": "repo-file-v1:sha256:d1f8310b2cdcc90963a67dd344e652958bb0d7045196a66a9659036bd35dc2d3"
+        }
+      ]
+    },
+    {
+      "id": "claim_a7083c1555534b46963ca8b06b6736b7",
+      "statement": "Diagnostics-only routes are release-guarded so debug/repair surfaces do not become unsupported production workflows or secondary mutation paths.",
+      "evidence": [
+        {
+          "resource": "repo://lib/routing/diagnostics_release_guard.dart",
+          "version": "repo-file-v1:sha256:14f3a1488c6043abf7dbf6061e32cdb877615ace0047b6cb7dd41455e92976ff"
+        },
+        {
+          "resource": "repo://lib/routing/routing.dart",
+          "version": "repo-file-v1:sha256:0b44799279145a00b12abeba88b5d1c5860e257b2ae91d5c174ed1b1bcc857db"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

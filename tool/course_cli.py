@@ -20,6 +20,7 @@ overridden with `--course-dir`.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import json
 import math
@@ -81,23 +82,24 @@ ALLOWED_TAGS = {
     "adverb",
 }
 
-# Closed POS tag set for vocab words. Mirror of the GUI-side single source of
-# truth ``tool/gui/src/backend/experience/pos_constants.py`` (POS_TAGS), which
-# itself mirrors ``lib/domain/course/pos_tag.dart`` — course_cli must stay
-# importable without the GUI package, so the set is duplicated here and kept
+# Closed POS tag set for vocab words. Mirrors ``lib/domain/course/pos_tag.dart``
+# and ``tool/gui_rs/crates/turna-course-core/src/schema.rs`` — course_cli must
+# stay importable as a standalone tool, so the set is duplicated here and kept
 # in sync by test_resource_pos.py.
-POS_TAGS = frozenset({
-    "noun",
-    "verb",
-    "adjective",
-    "adverb",
-    "pronoun",
-    "preposition",
-    "conjunction",
-    "interjection",
-    "numeral",
-    "determiner",
-})
+POS_TAGS = frozenset(
+    {
+        "noun",
+        "verb",
+        "adjective",
+        "adverb",
+        "pronoun",
+        "preposition",
+        "conjunction",
+        "interjection",
+        "numeral",
+        "determiner",
+    }
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -132,13 +134,10 @@ def save_json(path: Path, data: Any) -> None:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.write("\n")
         f.flush()
-        try:
+        # fsync may be unavailable on some platforms / in tests; the
+        # atomic rename still protects against the most common truncation case.
+        with contextlib.suppress(OSError):
             os.fsync(f.fileno())
-        except OSError:
-            # fsync may be unavailable on some platforms / in tests; the
-            # atomic rename still protects against the most common
-            # truncation case.
-            pass
     os.replace(tmp, path)
 
 
@@ -191,9 +190,7 @@ def normalize_flat_lesson(lesson: dict[str, Any]) -> None:
     if not has_questions:
         return
     if has_stages:
-        raise ValueError(
-            f'Lesson {lesson.get("id")} declares both "stages" and "questions"'
-        )
+        raise ValueError(f'Lesson {lesson.get("id")} declares both "stages" and "questions"')
     questions = content.pop("questions")
     lesson_name = lesson.get("name", "Practice")
     content["stages"] = [
@@ -229,10 +226,7 @@ def collect_word_ids(obj: Any) -> set[str]:
         if "linkedWordIds" in obj:
             ids.update(obj["linkedWordIds"])
         if "wordFormMap" in obj and isinstance(obj["wordFormMap"], dict):
-            ids.update(
-                value for value in obj["wordFormMap"].values()
-                if isinstance(value, str)
-            )
+            ids.update(value for value in obj["wordFormMap"].values() if isinstance(value, str))
         for value in obj.values():
             ids.update(collect_word_ids(value))
     elif isinstance(obj, list):
@@ -287,9 +281,7 @@ TURNAPACK_MEDIA_PREFIX = "turnapack://"
 def _is_external_audio_ref(asset: str) -> bool:
     """Protocol refs resolved by the app, not by a file in this checkout."""
     normalized = asset.replace("\\", "/").strip()
-    return normalized.startswith(ANKI_MEDIA_PREFIX) or normalized.startswith(
-        TURNAPACK_MEDIA_PREFIX
-    )
+    return normalized.startswith(ANKI_MEDIA_PREFIX) or normalized.startswith(TURNAPACK_MEDIA_PREFIX)
 
 
 def _unsafe_media_relative(relative: str) -> bool:
@@ -395,8 +387,7 @@ def _validate_course(course_dir: Path) -> list[Problem]:
                 problems.append(
                     Problem(
                         "error",
-                        f"Grammar point {gp.get('id')} references missing "
-                        f"expressionId {eid}",
+                        f"Grammar point {gp.get('id')} references missing expressionId {eid}",
                     )
                 )
 
@@ -424,8 +415,7 @@ def _validate_course(course_dir: Path) -> list[Problem]:
             problems.append(
                 Problem(
                     "error",
-                    f"Section file id mismatch: index says {section_id}, "
-                    f"file says {sid}",
+                    f"Section file id mismatch: index says {section_id}, file says {sid}",
                 )
             )
 
@@ -434,8 +424,7 @@ def _validate_course(course_dir: Path) -> list[Problem]:
             problems.append(
                 Problem(
                     "error",
-                    f"Section {sid} has {len(units)} units "
-                    f"(max {MAX_UNITS_PER_SECTION}).",
+                    f"Section {sid} has {len(units)} units (max {MAX_UNITS_PER_SECTION}).",
                     path=f"section:{sid}",
                 )
             )
@@ -444,9 +433,7 @@ def _validate_course(course_dir: Path) -> list[Problem]:
         for unit in units:
             uid = unit.get("id", "")
             if not uid:
-                problems.append(
-                    Problem("error", f"Unit in section {sid} has empty id")
-                )
+                problems.append(Problem("error", f"Unit in section {sid} has empty id"))
             elif uid in unit_ids:
                 problems.append(Problem("error", f"Duplicate unit id: {uid}"))
             elif uid in local_unit_ids:
@@ -465,8 +452,7 @@ def _validate_course(course_dir: Path) -> list[Problem]:
                 problems.append(
                     Problem(
                         "error",
-                        f"Unit {uid} has {len(lessons)} lessons "
-                        f"(max {MAX_LESSONS_PER_UNIT}).",
+                        f"Unit {uid} has {len(lessons)} lessons (max {MAX_LESSONS_PER_UNIT}).",
                         path=f"section:{sid}/unit:{uid}",
                     )
                 )
@@ -482,9 +468,7 @@ def _validate_course(course_dir: Path) -> list[Problem]:
                         )
                     )
                 elif lid in lesson_ids:
-                    problems.append(
-                        Problem("error", f"Duplicate lesson id: {lid}")
-                    )
+                    problems.append(Problem("error", f"Duplicate lesson id: {lid}"))
                 elif lid in local_lesson_ids:
                     problems.append(
                         Problem(
@@ -496,18 +480,14 @@ def _validate_course(course_dir: Path) -> list[Problem]:
                     lesson_ids.add(lid)
                     local_lesson_ids.add(lid)
 
-                _validate_lesson(
-                    lesson, vocab_ids, expression_ids, grammar_ids, problems
-                )
+                _validate_lesson(lesson, vocab_ids, expression_ids, grammar_ids, problems)
 
     for kind, entries in (("word", vocab), ("expression", expressions)):
         for entry in entries:
             entry_id = entry.get("id", "<unknown>")
             level = entry.get("level")
             if level is not None and level not in LEVEL_RULES:
-                problems.append(
-                    Problem("error", f"{kind} {entry_id} has unknown level {level!r}")
-                )
+                problems.append(Problem("error", f"{kind} {entry_id} has unknown level {level!r}"))
             goal = entry.get("learningGoal", "production")
             if goal not in {"recognition", "production"}:
                 problems.append(
@@ -555,9 +535,7 @@ def _validate_lesson(
     # Template / content shape consistency.
     if template == "guide":
         if not has_pages:
-            problems.append(
-                Problem("error", f"Lesson {lid} uses template guide but has no pages")
-            )
+            problems.append(Problem("error", f"Lesson {lid} uses template guide but has no pages"))
             return
         if has_stages or has_sub_lessons or has_listening:
             problems.append(
@@ -589,8 +567,7 @@ def _validate_lesson(
             problems.append(
                 Problem(
                     "error",
-                    f"Lesson {lid} uses template dialogue but needs both "
-                    "dialogueScene and stages",
+                    f"Lesson {lid} uses template dialogue but needs both dialogueScene and stages",
                 )
             )
             return
@@ -620,15 +597,19 @@ def _validate_lesson(
                     f"single stage, but has {len(stages)}",
                 )
             )
-    elif template in ("legacy", "review"):
-        if not has_stages and not has_sub_lessons and not has_listening:
-            problems.append(
-                Problem(
-                    "error",
-                    f"Lesson {lid} has no stages, subLessons, or listeningPhases",
-                )
+    elif (
+        template in ("legacy", "review")
+        and not has_stages
+        and not has_sub_lessons
+        and not has_listening
+    ):
+        problems.append(
+            Problem(
+                "error",
+                f"Lesson {lid} has no stages, subLessons, or listeningPhases",
             )
-            return
+        )
+        return
 
     if isinstance(reading_passage, dict):
         for word_id in collect_word_ids(reading_passage):
@@ -659,13 +640,9 @@ def _validate_lesson(
     if has_pages:
         _validate_guide_pages(lid, content["pages"], vocab_ids, problems)
     if has_sub_lessons:
-        _validate_sub_lessons(
-            lid, sub_lessons, vocab_ids, expression_ids, problems
-        )
+        _validate_sub_lessons(lid, sub_lessons, vocab_ids, expression_ids, problems)
     if has_listening:
-        _validate_listening_phases(
-            lid, listening_phases, vocab_ids, expression_ids, problems
-        )
+        _validate_listening_phases(lid, listening_phases, vocab_ids, expression_ids, problems)
 
     # Check grammar point links on interactions anywhere in the lesson.
     for gp_id in collect_grammar_point_ids(content):
@@ -715,7 +692,9 @@ def _validate_guide_pages(
             continue
         page_id = str(page.get("id") or "")
         if not page_id:
-            problems.append(Problem("error", f"Guide lesson {lesson_id} has a page with an empty id"))
+            problems.append(
+                Problem("error", f"Guide lesson {lesson_id} has a page with an empty id")
+            )
         elif page_id in page_ids:
             problems.append(Problem("error", f"Duplicate guide page id {page_id} in {lesson_id}"))
         page_ids.add(page_id)
@@ -738,14 +717,20 @@ def _validate_guide_pages(
                 continue
             block_id = str(block.get("id") or "")
             if not block_id:
-                problems.append(Problem("error", f"Guide page {page_id} has a block with an empty id"))
+                problems.append(
+                    Problem("error", f"Guide page {page_id} has a block with an empty id")
+                )
             elif block_id in block_ids:
-                problems.append(Problem("error", f"Duplicate guide block id {block_id} in {lesson_id}"))
+                problems.append(
+                    Problem("error", f"Duplicate guide block id {block_id} in {lesson_id}")
+                )
             block_ids.add(block_id)
             runtime_type = block.get("runtimeType")
             if runtime_type == "text":
                 if not str(block.get("body") or "").strip():
-                    problems.append(Problem("error", f"Guide text block {block_id} has an empty body"))
+                    problems.append(
+                        Problem("error", f"Guide text block {block_id} has an empty body")
+                    )
             elif runtime_type == "terms":
                 items = block.get("items")
                 if not isinstance(items, list) or not items:
@@ -753,7 +738,9 @@ def _validate_guide_pages(
                     continue
                 for term in items:
                     if not isinstance(term, dict) or not str(term.get("text") or "").strip():
-                        problems.append(Problem("error", f"Guide terms block {block_id} has an empty term"))
+                        problems.append(
+                            Problem("error", f"Guide terms block {block_id} has an empty term")
+                        )
                         continue
                     word_id = term.get("wordId")
                     if word_id is not None and word_id not in vocab_ids:
@@ -767,10 +754,17 @@ def _validate_guide_pages(
                 categories = block.get("categories")
                 cards = block.get("cards")
                 if not isinstance(categories, list) or len(categories) < 2:
-                    problems.append(Problem("error", f"Guide classification {block_id} needs at least two categories"))
+                    problems.append(
+                        Problem(
+                            "error",
+                            f"Guide classification {block_id} needs at least two categories",
+                        )
+                    )
                     categories = []
                 if not isinstance(cards, list) or not cards:
-                    problems.append(Problem("error", f"Guide classification {block_id} has no cards"))
+                    problems.append(
+                        Problem("error", f"Guide classification {block_id} has no cards")
+                    )
                     cards = []
                 category_ids: set[str] = set()
                 for category in categories:
@@ -778,9 +772,15 @@ def _validate_guide_pages(
                         continue
                     category_id = str(category.get("id") or "")
                     if not category_id or not str(category.get("label") or "").strip():
-                        problems.append(Problem("error", f"Guide classification {block_id} has an invalid category"))
+                        problems.append(
+                            Problem(
+                                "error", f"Guide classification {block_id} has an invalid category"
+                            )
+                        )
                     elif category_id in category_ids:
-                        problems.append(Problem("error", f"Duplicate category id {category_id} in {block_id}"))
+                        problems.append(
+                            Problem("error", f"Duplicate category id {category_id} in {block_id}")
+                        )
                     category_ids.add(category_id)
                 card_ids: set[str] = set()
                 for card in cards:
@@ -788,9 +788,15 @@ def _validate_guide_pages(
                         continue
                     card_id = str(card.get("id") or "")
                     if not card_id or not str(card.get("text") or "").strip():
-                        problems.append(Problem("error", f"Guide classification {block_id} has an invalid card"))
+                        problems.append(
+                            Problem("error", f"Guide classification {block_id} has an invalid card")
+                        )
                     elif card_id in card_ids:
-                        problems.append(Problem("error", f"Duplicate classification card id {card_id} in {block_id}"))
+                        problems.append(
+                            Problem(
+                                "error", f"Duplicate classification card id {card_id} in {block_id}"
+                            )
+                        )
                     card_ids.add(card_id)
                     category_id = str(card.get("categoryId") or "")
                     if category_id not in category_ids:
@@ -803,7 +809,9 @@ def _validate_guide_pages(
             elif runtime_type == "suffixBuilder":
                 examples = block.get("examples")
                 if not isinstance(examples, list) or not examples:
-                    problems.append(Problem("error", f"Guide suffix builder {block_id} has no examples"))
+                    problems.append(
+                        Problem("error", f"Guide suffix builder {block_id} has no examples")
+                    )
                     continue
                 example_ids: set[str] = set()
                 for example in examples:
@@ -815,24 +823,41 @@ def _validate_guide_pages(
                         or not str(example.get("root") or "").strip()
                         or not str(example.get("rootMeaning") or "").strip()
                     ):
-                        problems.append(Problem("error", f"Guide suffix builder {block_id} has an invalid example"))
+                        problems.append(
+                            Problem(
+                                "error", f"Guide suffix builder {block_id} has an invalid example"
+                            )
+                        )
                     elif example_id in example_ids:
-                        problems.append(Problem("error", f"Duplicate suffix example id {example_id} in {block_id}"))
+                        problems.append(
+                            Problem(
+                                "error", f"Duplicate suffix example id {example_id} in {block_id}"
+                            )
+                        )
                     example_ids.add(example_id)
                     steps = example.get("steps")
                     if not isinstance(steps, list) or not steps:
-                        problems.append(Problem("error", f"Guide suffix example {example_id} has no steps"))
+                        problems.append(
+                            Problem("error", f"Guide suffix example {example_id} has no steps")
+                        )
                         continue
                     for step in steps:
                         if not isinstance(step, dict) or any(
                             not str(step.get(key) or "").strip()
                             for key in ("suffix", "result", "meaning")
                         ):
-                            problems.append(Problem("error", f"Guide suffix example {example_id} has an incomplete step"))
+                            problems.append(
+                                Problem(
+                                    "error",
+                                    f"Guide suffix example {example_id} has an incomplete step",
+                                )
+                            )
             elif runtime_type == "wordOrder":
                 tokens = block.get("tokens")
                 if not isinstance(tokens, list) or not tokens:
-                    problems.append(Problem("error", f"Guide word order block {block_id} has no tokens"))
+                    problems.append(
+                        Problem("error", f"Guide word order block {block_id} has no tokens")
+                    )
                     continue
                 token_ids: set[str] = set()
                 has_optional = False
@@ -841,12 +866,19 @@ def _validate_guide_pages(
                         continue
                     token_id = str(token.get("id") or "")
                     if not token_id or any(
-                        not str(token.get(key) or "").strip()
-                        for key in ("text", "role", "meaning")
+                        not str(token.get(key) or "").strip() for key in ("text", "role", "meaning")
                     ):
-                        problems.append(Problem("error", f"Guide word order block {block_id} has an invalid token"))
+                        problems.append(
+                            Problem(
+                                "error", f"Guide word order block {block_id} has an invalid token"
+                            )
+                        )
                     elif token_id in token_ids:
-                        problems.append(Problem("error", f"Duplicate sentence token id {token_id} in {block_id}"))
+                        problems.append(
+                            Problem(
+                                "error", f"Duplicate sentence token id {token_id} in {block_id}"
+                            )
+                        )
                     token_ids.add(token_id)
                     has_optional = has_optional or token.get("optional") is True
                 if has_optional and not str(block.get("optionalToggleLabel") or "").strip():
@@ -865,9 +897,7 @@ def _validate_guide_pages(
                 )
 
 
-def _validate_dialogue_scene(
-    lesson: dict[str, Any], problems: list[Problem]
-) -> None:
+def _validate_dialogue_scene(lesson: dict[str, Any], problems: list[Problem]) -> None:
     lesson_id = lesson.get("id", "<unknown>")
     scene = lesson.get("content", {}).get("dialogueScene")
     if not isinstance(scene, dict):
@@ -885,9 +915,7 @@ def _validate_dialogue_scene(
                 Problem("error", f"Dialogue scene {scene_id} has character with empty id or name")
             )
         elif character_id in characters:
-            problems.append(
-                Problem("error", f"Duplicate dialogue character id: {character_id}")
-            )
+            problems.append(Problem("error", f"Duplicate dialogue character id: {character_id}"))
         else:
             characters.add(character_id)
 
@@ -906,9 +934,7 @@ def _validate_dialogue_scene(
         if not item_id:
             continue
         if item_id in interaction_by_id:
-            problems.append(
-                Problem("error", f"Dialogue interaction id {item_id} is not unique")
-            )
+            problems.append(Problem("error", f"Dialogue interaction id {item_id} is not unique"))
         else:
             interaction_by_id[item_id] = item
 
@@ -926,7 +952,9 @@ def _validate_dialogue_scene(
             turn_ids.add(turn_id)
         if speaker_id not in characters:
             problems.append(
-                Problem("error", f"Dialogue turn {turn_id} references missing speakerId {speaker_id}")
+                Problem(
+                    "error", f"Dialogue turn {turn_id} references missing speakerId {speaker_id}"
+                )
             )
 
         text = turn.get("text")
@@ -935,7 +963,10 @@ def _validate_dialogue_scene(
         has_interaction = interaction_id is not None
         if has_text == has_interaction:
             problems.append(
-                Problem("error", f"Dialogue turn {turn_id} must declare exactly one of text or interactionId")
+                Problem(
+                    "error",
+                    f"Dialogue turn {turn_id} must declare exactly one of text or interactionId",
+                )
             )
             continue
         if has_text:
@@ -946,21 +977,32 @@ def _validate_dialogue_scene(
         learner_turns += 1
         if interaction_id in referenced_ids:
             problems.append(
-                Problem("error", f"Dialogue interaction {interaction_id} is referenced by multiple turns")
+                Problem(
+                    "error",
+                    f"Dialogue interaction {interaction_id} is referenced by multiple turns",
+                )
             )
         referenced_ids.append(interaction_id)
         item = interaction_by_id.get(interaction_id)
         if item is None:
             problems.append(
-                Problem("error", f"Dialogue turn {turn_id} references missing interactionId {interaction_id}")
+                Problem(
+                    "error",
+                    f"Dialogue turn {turn_id} references missing interactionId {interaction_id}",
+                )
             )
         elif item.get("runtimeType") not in _REVIEW_POOL_TYPES:
             problems.append(
-                Problem("error", f"Dialogue turn {turn_id} references non-response interaction {interaction_id}")
+                Problem(
+                    "error",
+                    f"Dialogue turn {turn_id} references non-response interaction {interaction_id}",
+                )
             )
 
     if learner_turns == 0:
-        problems.append(Problem("error", f"Dialogue scene {scene_id} has no learner response turns"))
+        problems.append(
+            Problem("error", f"Dialogue scene {scene_id} has no learner response turns")
+        )
     for item in interactions:
         item_id = item.get("id", "")
         if item_id and item_id not in referenced_ids:
@@ -975,9 +1017,7 @@ def _validate_dialogue_scene(
         )
 
 
-def _validate_review_policy(
-    lesson: dict[str, Any], problems: list[Problem]
-) -> None:
+def _validate_review_policy(lesson: dict[str, Any], problems: list[Problem]) -> None:
     lesson_id = lesson.get("id", "<unknown>")
     content = lesson.get("content", {})
     policy = content.get("reviewPolicy")
@@ -987,13 +1027,11 @@ def _validate_review_policy(
     if lesson.get("template", "legacy") != "review":
         problems.append(Problem("error", f"Lesson {lesson_id} has reviewPolicy but is not review"))
     if content.get("subLessons") or content.get("listeningPhases"):
-        problems.append(Problem("error", f"Review lesson {lesson_id} reviewPolicy requires flat stages"))
+        problems.append(
+            Problem("error", f"Review lesson {lesson_id} reviewPolicy requires flat stages")
+        )
 
-    pool = [
-        item
-        for stage in content.get("stages", [])
-        for item in stage.get("items", [])
-    ]
+    pool = [item for stage in content.get("stages", []) for item in stage.get("items", [])]
     min_items = policy.get("minItems")
     max_items = policy.get("maxItems")
     if not isinstance(min_items, int) or isinstance(min_items, bool):
@@ -1001,15 +1039,23 @@ def _validate_review_policy(
     if not isinstance(max_items, int) or isinstance(max_items, bool):
         max_items = -1
     if min_items < 1 or max_items < min_items:
-        problems.append(Problem("error", f"Review lesson {lesson_id} must use 1 <= minItems <= maxItems"))
+        problems.append(
+            Problem("error", f"Review lesson {lesson_id} must use 1 <= minItems <= maxItems")
+        )
     if max_items > len(pool):
         problems.append(
-            Problem("error", f"Review lesson {lesson_id} maxItems {max_items} exceeds pool size {len(pool)}")
+            Problem(
+                "error",
+                f"Review lesson {lesson_id} maxItems {max_items} exceeds pool size {len(pool)}",
+            )
         )
     for item in pool:
         if item.get("runtimeType") not in _REVIEW_POOL_TYPES:
             problems.append(
-                Problem("error", f"Review lesson {lesson_id} pool contains non-gradable or imported item {item.get('id', '')}")
+                Problem(
+                    "error",
+                    f"Review lesson {lesson_id} pool contains non-gradable or imported item {item.get('id', '')}",
+                )
             )
 
     weights = policy.get("typeWeights", {})
@@ -1019,7 +1065,9 @@ def _validate_review_policy(
     for runtime_type, weight in weights.items():
         if runtime_type not in _REVIEW_POOL_TYPES:
             problems.append(
-                Problem("error", f"Review lesson {lesson_id} has unsupported typeWeight {runtime_type}")
+                Problem(
+                    "error", f"Review lesson {lesson_id} has unsupported typeWeight {runtime_type}"
+                )
             )
         if (
             not isinstance(weight, (int, float))
@@ -1028,7 +1076,10 @@ def _validate_review_policy(
             or weight <= 0
         ):
             problems.append(
-                Problem("error", f"Review lesson {lesson_id} typeWeight {runtime_type} must be finite and greater than zero")
+                Problem(
+                    "error",
+                    f"Review lesson {lesson_id} typeWeight {runtime_type} must be finite and greater than zero",
+                )
             )
 
 
@@ -1160,7 +1211,9 @@ def _validate_interaction(
     prefix = f"{context_prefix} / " if context_prefix else ""
     if not isinstance(item, dict):
         problems.append(
-            Problem("error", f"{prefix}Item in stage {stage_id} (lesson {lesson_id}) must be an object")
+            Problem(
+                "error", f"{prefix}Item in stage {stage_id} (lesson {lesson_id}) must be an object"
+            )
         )
         return
     runtime_type = item.get("runtimeType")
@@ -1224,13 +1277,21 @@ def _validate_interaction(
                 minimum = item.get("minSelections", 1)
                 maximum = item.get("maxSelections")
                 if type(minimum) is int and minimum < 1:
-                    problems.append(Problem("error", f"{location} minSelections must be at least 1"))
+                    problems.append(
+                        Problem("error", f"{location} minSelections must be at least 1")
+                    )
                 if type(minimum) is int and type(maximum) is int and minimum > maximum:
-                    problems.append(Problem("error", f"{location} minSelections exceeds maxSelections"))
+                    problems.append(
+                        Problem("error", f"{location} minSelections exceeds maxSelections")
+                    )
                 if type(minimum) is int and len(indices) < minimum:
-                    problems.append(Problem("error", f"{location} has fewer correct answers than minSelections"))
+                    problems.append(
+                        Problem("error", f"{location} has fewer correct answers than minSelections")
+                    )
                 if type(maximum) is int and len(indices) > maximum:
-                    problems.append(Problem("error", f"{location} has more correct answers than maxSelections"))
+                    problems.append(
+                        Problem("error", f"{location} has more correct answers than maxSelections")
+                    )
 
     if runtime_type == "reorderSentence":
         scrambled = item.get("scrambled")
@@ -1305,9 +1366,7 @@ def _validate_stages(
 
         item_ids: set[str] = set()
         for i, item in enumerate(items):
-            _validate_interaction(
-                lesson_id, sid, item, problems, context_prefix=context_prefix
-            )
+            _validate_interaction(lesson_id, sid, item, problems, context_prefix=context_prefix)
             if not isinstance(item, dict):
                 continue
             item_id = item.get("id", "")
@@ -1315,16 +1374,14 @@ def _validate_stages(
                 problems.append(
                     Problem(
                         "error",
-                        f"{prefix}Item #{i} in stage {sid} (lesson {lesson_id}) "
-                        f"has empty id",
+                        f"{prefix}Item #{i} in stage {sid} (lesson {lesson_id}) has empty id",
                     )
                 )
             elif item_id in item_ids:
                 problems.append(
                     Problem(
                         "error",
-                        f"{prefix}Duplicate item id {item_id} in stage {sid} "
-                        f"(lesson {lesson_id})",
+                        f"{prefix}Duplicate item id {item_id} in stage {sid} (lesson {lesson_id})",
                     )
                 )
             else:
@@ -1448,16 +1505,14 @@ def _validate_listening_phases(
                 problems.append(
                     Problem(
                         "error",
-                        f"Item #{i} in listeningPhase {pid} (lesson {lesson_id}) "
-                        f"has empty id",
+                        f"Item #{i} in listeningPhase {pid} (lesson {lesson_id}) has empty id",
                     )
                 )
             elif item_id in item_ids:
                 problems.append(
                     Problem(
                         "error",
-                        f"Duplicate item id {item_id} in listeningPhase {pid} "
-                        f"(lesson {lesson_id})",
+                        f"Duplicate item id {item_id} in listeningPhase {pid} (lesson {lesson_id})",
                     )
                 )
             else:
@@ -1533,9 +1588,7 @@ def _write_csv(path: Path, headers: list[str], rows: list[dict[str, str]]) -> No
             writer.writerow({h: row.get(h, "") for h in headers})
 
 
-def _read_csv(
-    path: Path, problems: list[Problem] | None = None
-) -> list[dict[str, str]]:
+def _read_csv(path: Path, problems: list[Problem] | None = None) -> list[dict[str, str]]:
     """Read CSV rows, trying UTF-8 (with BOM) → GBK → locale encoding.
 
     A bare utf-8 open rejected every Windows-exported GBK sheet (#20).
@@ -1548,7 +1601,7 @@ def _read_csv(
     pref = ""
     try:
         pref = str(_locale.getpreferredencoding(False) or "")
-    except Exception:  # noqa: BLE001 — locale probe is best-effort only
+    except Exception:
         pref = ""
     norm = pref.lower().replace("-", "").replace("_", "")
     if pref and norm not in {"utf8", "gbk"}:
@@ -1668,17 +1721,13 @@ def _build_entry(
         "explanation": row.get("explanation", "").strip(),
         "exampleExpressionIds": _split_list(row.get("exampleExpressionIds", "")),
         "exampleSentenceIds": _split_list(row.get("exampleSentenceIds", "")),
-        "practiceItems": existing_by_id.get(row["id"].strip(), {}).get(
-            "practiceItems", []
-        ),
+        "practiceItems": existing_by_id.get(row["id"].strip(), {}).get("practiceItems", []),
     }
 
 
 def _vocab_id_prefix(existing_by_id: dict[str, dict[str, Any]]) -> str:
     prefixes = {
-        entry_id[: entry_id.index("w-") + 2]
-        for entry_id in existing_by_id
-        if "w-" in entry_id
+        entry_id[: entry_id.index("w-") + 2] for entry_id in existing_by_id if "w-" in entry_id
     }
     return prefixes.pop() if len(prefixes) == 1 else ""
 
@@ -1698,9 +1747,7 @@ def merge_csv_rows(
     existing_by_id = {e["id"]: e for e in existing_entries}
     problems: list[Problem] = []
     for row in rows:
-        problems.extend(
-            _validate_import_row(row, row_type, existing_by_id, expression_ids)
-        )
+        problems.extend(_validate_import_row(row, row_type, existing_by_id, expression_ids))
     errors = [p for p in problems if p.level == "error"]
     if errors:
         return list(existing_entries), problems
@@ -1747,20 +1794,14 @@ def _validate_import_row(
     if row_type == "grammar_points":
         title = row.get("title", "").strip()
         if not title:
-            problems.append(
-                Problem("error", f"Row {eid or '?'} has empty title")
-            )
+            problems.append(Problem("error", f"Row {eid or '?'} has empty title"))
     else:
         term = row.get("term", "").strip()
         translation = row.get("translation", "").strip()
         if not term:
-            problems.append(
-                Problem("error", f"Row {eid or '?'} has empty term")
-            )
+            problems.append(Problem("error", f"Row {eid or '?'} has empty term"))
         if not translation:
-            problems.append(
-                Problem("error", f"Row {eid or '?'} has empty translation")
-            )
+            problems.append(Problem("error", f"Row {eid or '?'} has empty translation"))
 
     expected_prefix = _vocab_id_prefix(existing_by_id) if row_type == "vocab" else ""
     if row_type == "vocab" and eid and expected_prefix and not eid.startswith(expected_prefix):
@@ -1777,8 +1818,7 @@ def _validate_import_row(
                 problems.append(
                     Problem(
                         "error",
-                        f"Grammar point {eid} references missing expressionId "
-                        f"{expr_id}",
+                        f"Grammar point {eid} references missing expressionId {expr_id}",
                     )
                 )
 
@@ -1821,9 +1861,7 @@ def cmd_import_csv(args: argparse.Namespace) -> int:
         return 1
     expression_ids = {e["id"] for e in load_expressions(course_dir)}
 
-    new_entries, problems = merge_csv_rows(
-        row_type, existing_entries, rows, expression_ids
-    )
+    new_entries, problems = merge_csv_rows(row_type, existing_entries, rows, expression_ids)
 
     errors = [p for p in problems if p.level == "error"]
     for p in problems:
@@ -1871,13 +1909,9 @@ def _lint_entries(
         tags = entry.get("tags", []) or []
 
         if not term:
-            problems.append(
-                Problem("error", f"{kind} {eid} has empty term")
-            )
+            problems.append(Problem("error", f"{kind} {eid} has empty term"))
         if not translation:
-            problems.append(
-                Problem("error", f"{kind} {eid} has empty translation")
-            )
+            problems.append(Problem("error", f"{kind} {eid} has empty translation"))
 
         if kind == "word":
             pos = entry.get("pos")
@@ -1896,9 +1930,7 @@ def _lint_entries(
             translations[translation].append(eid)
 
         if not tags:
-            problems.append(
-                Problem("warning", f"{kind} {eid} has no tags")
-            )
+            problems.append(Problem("warning", f"{kind} {eid} has no tags"))
         for tag in tags:
             if tag not in ALLOWED_TAGS:
                 problems.append(
@@ -1909,9 +1941,7 @@ def _lint_entries(
                 )
 
         if eid and eid not in referenced_ids:
-            problems.append(
-                Problem("warning", f"{kind} {eid} is not referenced by any lesson")
-            )
+            problems.append(Problem("warning", f"{kind} {eid} is not referenced by any lesson"))
 
     for term, ids in terms.items():
         if len(ids) > 1:
@@ -1926,8 +1956,7 @@ def _lint_entries(
             problems.append(
                 Problem(
                     "warning",
-                    f"Duplicate {kind} translation '{translation}' across ids: "
-                    f"{', '.join(ids)}",
+                    f"Duplicate {kind} translation '{translation}' across ids: {', '.join(ids)}",
                 )
             )
 
@@ -2056,9 +2085,7 @@ def cmd_lint(args: argparse.Namespace) -> int:
             continue
 
         listening_locs = {loc for loc, is_listening in locations if is_listening}
-        non_listening_locs = {
-            loc for loc, is_listening in locations if not is_listening
-        }
+        non_listening_locs = {loc for loc, is_listening in locations if not is_listening}
 
         if non_listening_locs:
             problems.append(
@@ -2117,9 +2144,7 @@ def sound_directory_for_language(language: str) -> str:
     return code or "en"
 
 
-def _course_storage_root(
-    course_dir: Path | None = None, repo_root: Path | None = None
-) -> Path:
+def _course_storage_root(course_dir: Path | None = None, repo_root: Path | None = None) -> Path:
     if course_dir is not None:
         base = Path(course_dir).resolve()
         workspace = base.parent
@@ -2128,18 +2153,14 @@ def _course_storage_root(
         if repo_root is not None:
             return Path(repo_root).resolve()
         for parent in (base, *base.parents):
-            if (parent / "pubspec.yaml").is_file() or (
-                parent / "assets" / "courses"
-            ).is_dir():
+            if (parent / "pubspec.yaml").is_file() or (parent / "assets" / "courses").is_dir():
                 return parent
     elif repo_root is not None:
         return Path(repo_root).resolve()
     return REPO_ROOT
 
 
-def sounds_dir_for_course(
-    course_dir: Path | None = None, repo_root: Path | None = None
-) -> Path:
+def sounds_dir_for_course(course_dir: Path | None = None, repo_root: Path | None = None) -> Path:
     language = ""
     if course_dir is not None:
         try:
@@ -2161,7 +2182,7 @@ def _audio_asset_path(
     del kind
     normalized = asset.replace("\\", "/").strip()
     if normalized.startswith("media/"):
-        relative = normalized[len("media/"):]
+        relative = normalized[len("media/") :]
         base = Path(course_dir) if course_dir is not None else Path(".")
         if _unsafe_media_relative(relative):
             return base / "__unsafe_media_ref__"
@@ -2304,9 +2325,7 @@ def _diff_maps(
     added = after.keys() - before.keys()
     removed = before.keys() - after.keys()
     changed = {
-        entry_id
-        for entry_id in before.keys() & after.keys()
-        if before[entry_id] != after[entry_id]
+        entry_id for entry_id in before.keys() & after.keys() if before[entry_id] != after[entry_id]
     }
     unchanged = before.keys() & after.keys() - changed
     lines: list[str] = []
@@ -2331,9 +2350,7 @@ def cmd_diff(args: argparse.Namespace) -> int:
         ("expressions", "expressions"),
         ("grammar_points", "grammar_points"),
     ]:
-        lines = _diff_maps(
-            _content_map(before_dir, key), _content_map(after_dir, key), label
-        )
+        lines = _diff_maps(_content_map(before_dir, key), _content_map(after_dir, key), label)
         if lines:
             print(f"\n{label}:")
             for line in lines:
@@ -2375,9 +2392,7 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     # validate
-    p_validate = subparsers.add_parser(
-        "validate", help="Validate course JSON against invariants"
-    )
+    p_validate = subparsers.add_parser("validate", help="Validate course JSON against invariants")
     p_validate.add_argument(
         "--format",
         choices=["text", "json"],
@@ -2396,9 +2411,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=["vocab", "expressions", "grammar_points"],
         help="Which table to export",
     )
-    p_export.add_argument(
-        "--output", required=True, help="Output CSV file path"
-    )
+    p_export.add_argument("--output", required=True, help="Output CSV file path")
     p_export.set_defaults(func=cmd_export_csv)
 
     # import-csv
@@ -2420,9 +2433,7 @@ def main(argv: list[str] | None = None) -> int:
     p_import.set_defaults(func=cmd_import_csv)
 
     # lint
-    p_lint = subparsers.add_parser(
-        "lint", help="Check content quality (warnings and errors)"
-    )
+    p_lint = subparsers.add_parser("lint", help="Check content quality (warnings and errors)")
     p_lint.add_argument(
         "--strict",
         action="store_true",
@@ -2434,15 +2445,11 @@ def main(argv: list[str] | None = None) -> int:
     p_audio = subparsers.add_parser(
         "audio-manifest", help="Generate CSV of referenced audio assets"
     )
-    p_audio.add_argument(
-        "--output", required=True, help="Output CSV file path"
-    )
+    p_audio.add_argument("--output", required=True, help="Output CSV file path")
     p_audio.set_defaults(func=cmd_audio_manifest)
 
     # diff
-    p_diff = subparsers.add_parser(
-        "diff", help="Compare two course directories by id sets"
-    )
+    p_diff = subparsers.add_parser("diff", help="Compare two course directories by id sets")
     p_diff.add_argument("--before", required=True, help="Before course directory")
     p_diff.add_argument("--after", required=True, help="After course directory")
     p_diff.set_defaults(func=cmd_diff)

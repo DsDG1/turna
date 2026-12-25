@@ -23,7 +23,7 @@ import tempfile
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit
@@ -75,16 +75,12 @@ def safe_json_path(name: str) -> None:
 def resolve_course(language: str) -> tuple[Path, str]:
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", language):
         raise PublishError("Invalid language code")
-    manifest = read_object(
-        (ROOT / "assets/courses/manifest.json").read_bytes(), "manifest"
-    )
+    manifest = read_object((ROOT / "assets/courses/manifest.json").read_bytes(), "manifest")
     languages = manifest.get("languages")
     if not isinstance(languages, list):
         raise PublishError("Manifest languages must be a list")
     matches = [
-        entry
-        for entry in languages
-        if isinstance(entry, dict) and entry.get("code") == language
+        entry for entry in languages if isinstance(entry, dict) and entry.get("code") == language
     ]
     if len(matches) != 1:
         raise PublishError(f"Expected one builtin manifest entry for {language}")
@@ -94,9 +90,7 @@ def resolve_course(language: str) -> tuple[Path, str]:
     courses = (ROOT / "assets/courses").resolve()
     course = (courses / slug).resolve()
     if not course.is_relative_to(courses) or not course.is_dir():
-        raise PublishError(
-            "Manifest course directory is missing or outside assets/courses"
-        )
+        raise PublishError("Manifest course directory is missing or outside assets/courses")
     return course, slug
 
 
@@ -105,9 +99,7 @@ def capture_course(course: Path) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
     for path in sorted(course.rglob("*")):
         if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
-            raise PublishError(
-                f"Course links are not allowed: {path.relative_to(course)}"
-            )
+            raise PublishError(f"Course links are not allowed: {path.relative_to(course)}")
         if not path.resolve().is_relative_to(course):
             raise PublishError("Course entry escapes its root")
         if path.is_dir():
@@ -131,9 +123,7 @@ def inspect_course(files: dict[str, bytes], language: str) -> tuple[int, int]:
     index = read_object(files["index.json"], "index.json")
     expressions = read_object(files["expressions.json"], "expressions.json")
     version = version_number(index.get("version"), "index.version")
-    expressions_version = version_number(
-        expressions.get("version"), "expressions.version"
-    )
+    expressions_version = version_number(expressions.get("version"), "expressions.version")
     if index.get("language", language) != language:
         raise PublishError("Index language does not match the manifest")
     sections = index.get("sections")
@@ -141,11 +131,7 @@ def inspect_course(files: dict[str, bytes], language: str) -> tuple[int, int]:
         raise PublishError("Index must contain at least one section")
     seen_paths: set[str] = set()
     for entry in sections:
-        if (
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("id"), str)
-            or not entry["id"]
-        ):
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"]:
             raise PublishError("Section index entries need a non-empty id")
         path = entry.get("file")
         if not isinstance(path, str):
@@ -170,15 +156,8 @@ def validate_url(url: Any, *, allow_http: bool) -> str:
         port = parts.port
     except ValueError as error:
         raise PublishError("Malformed package URL") from error
-    if (
-        parts.username is not None
-        or parts.password is not None
-        or "?" in url
-        or "#" in url
-    ):
-        raise PublishError(
-            "URLs must not contain credentials, query parameters, or fragments"
-        )
+    if parts.username is not None or parts.password is not None or "?" in url or "#" in url:
+        raise PublishError("URLs must not contain credentials, query parameters, or fragments")
     if not parts.scheme and not parts.netloc:
         if not parts.path:
             raise PublishError("Package URL must contain a path")
@@ -196,15 +175,11 @@ def validate_url(url: Any, *, allow_http: bool) -> str:
         except ValueError:
             local = host == "localhost" or host.endswith(".local")
         if not allow_http or not local:
-            raise PublishError(
-                "HTTP requires --allow-http and a loopback/private LAN host"
-            )
+            raise PublishError("HTTP requires --allow-http and a loopback/private LAN host")
     return url
 
 
-def read_previous_feed(
-    path: Path, language: str, *, required: bool
-) -> dict[str, Any] | None:
+def read_previous_feed(path: Path, language: str, *, required: bool) -> dict[str, Any] | None:
     if not path.exists():
         if not required:
             return None
@@ -231,9 +206,7 @@ def read_previous_feed(
             raise PublishError("Previous feed has an invalid SHA-256")
         if type(entry.get("sizeBytes")) is not int or entry["sizeBytes"] <= 0:
             raise PublishError("Previous feed has an invalid sizeBytes")
-        if not isinstance(entry.get("notes"), str) or not isinstance(
-            entry.get("releasedAt"), str
-        ):
+        if not isinstance(entry.get("notes"), str) or not isinstance(entry.get("releasedAt"), str):
             raise PublishError("Previous feed notes/releasedAt must be strings")
         released_at = datetime.fromisoformat(entry["releasedAt"].replace("Z", "+00:00"))
         if released_at.utcoffset() is None:
@@ -308,9 +281,7 @@ def check_builtin_version(
 
 
 def json_bytes(value: dict[str, Any]) -> bytes:
-    return (
-        json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-    ).encode("utf-8")
+    return (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
 
 
 def run_validators(snapshot: Path, *, strict: bool) -> None:
@@ -331,9 +302,7 @@ def run_validators(snapshot: Path, *, strict: bool) -> None:
 
 def build_zip(path: Path, files: dict[str, bytes]) -> None:
     """Write reproducible archive entries with no enclosing directory."""
-    with zipfile.ZipFile(
-        path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
-    ) as archive:
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for name, data in sorted(files.items()):
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
             info.create_system = 3
@@ -348,9 +317,7 @@ def build_zip(path: Path, files: dict[str, bytes]) -> None:
 
 
 def atomic_write(path: Path, data: bytes) -> None:
-    descriptor, name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
-    )
+    descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     temporary = Path(name)
     try:
         with os.fdopen(descriptor, "wb") as output:
@@ -382,9 +349,7 @@ def publish_lock(directory: Path) -> Iterator[None]:
 def publish(args: argparse.Namespace) -> tuple[Path, Path, dict[str, Any]]:
     course, slug = resolve_course(args.language)
     output = (
-        (args.output_dir or ROOT / "dist/course-updates" / args.language)
-        .expanduser()
-        .resolve()
+        (args.output_dir or ROOT / "dist/course-updates" / args.language).expanduser().resolve()
     )
     if output.is_relative_to(course):
         raise PublishError("Release output must be outside the source course directory")
@@ -396,31 +361,21 @@ def publish(args: argparse.Namespace) -> tuple[Path, Path, dict[str, Any]]:
     output.mkdir(parents=True, exist_ok=True)
     with publish_lock(output):
         feed_path = output / FEED_NAME
-        baseline = (
-            args.previous_feed.expanduser().resolve()
-            if args.previous_feed
-            else feed_path
-        )
+        baseline = args.previous_feed.expanduser().resolve() if args.previous_feed else feed_path
         previous = read_previous_feed(
             baseline, args.language, required=args.previous_feed is not None
         )
         # Never silently replace a newer local feed with an older external baseline.
         if baseline != feed_path and feed_path.exists():
             local = read_previous_feed(feed_path, args.language, required=True)
-            if (
-                previous is None
-                or local is None
-                or local["latest"] != previous["latest"]
-            ):
+            if previous is None or local is None or local["latest"] != previous["latest"]:
                 raise PublishError(
                     "Output feed differs from --previous-feed; use a fresh output directory"
                 )
         original = capture_course(course)
         current, expressions_version = inspect_course(original, args.language)
         version = next_version(current, previous, bump=args.bump)
-        warning = check_builtin_version(
-            version, current, previous=previous, bump=args.bump
-        )
+        warning = check_builtin_version(version, current, previous=previous, bump=args.bump)
         if warning is not None:
             # A tie is legal (re-hosting), so it must not change the exit code.
             print(warning, file=sys.stderr, flush=True)
@@ -434,9 +389,7 @@ def publish(args: argparse.Namespace) -> tuple[Path, Path, dict[str, Any]]:
         archive_name = f"{slug}-{version}.zip"
         archive_path = output / archive_name
         package_url = (
-            urljoin(base_url.rstrip("/") + "/", archive_name)
-            if base_url
-            else archive_name
+            urljoin(base_url.rstrip("/") + "/", archive_name) if base_url else archive_name
         )
         validate_url(package_url, allow_http=args.allow_http)
         print(
@@ -460,7 +413,7 @@ def publish(args: argparse.Namespace) -> tuple[Path, Path, dict[str, Any]]:
                 "url": package_url,
                 "sha256": hashlib.sha256(payload).hexdigest(),
                 "sizeBytes": len(payload),
-                "releasedAt": datetime.now(timezone.utc)
+                "releasedAt": datetime.now(UTC)
                 .isoformat(timespec="seconds")
                 .replace("+00:00", "Z"),
                 "notes": args.notes,
@@ -491,10 +444,7 @@ def publish(args: argparse.Namespace) -> tuple[Path, Path, dict[str, Any]]:
                 # The feed is the commit marker: it never references a partial ZIP.
                 atomic_write(feed_path, json_bytes(feed))
             except OSError:
-                if (
-                    bumped
-                    and (course / "index.json").read_bytes() == files["index.json"]
-                ):
+                if bumped and (course / "index.json").read_bytes() == files["index.json"]:
                     atomic_write(course / "index.json", original["index.json"])
                 raise
         return archive_path, feed_path, release

@@ -228,7 +228,7 @@ void main() {
         find.text(AppStrings.settingsLegacyResetDefaultsTitle), findsWidgets);
 
     // Back returns to the advanced hub, not the landing list.
-    await tester.pageBack();
+    await tester.tap(find.byTooltip(AppStrings.commonBack));
     await tester.pumpAndSettle();
     expect(find.text(AppStrings.settingsAdvancedAiConnectionTitle),
         findsOneWidget);

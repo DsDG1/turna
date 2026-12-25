@@ -90,6 +90,11 @@ class LogCapture {
   // 节流落盘相关。
   Timer? _flushTimer;
   final List<LogEntry> _pending = <LogEntry>[];
+  _LifecycleFlusher? _lifecycleFlusher;
+
+  /// 启动读盘时的尾部读取上限(字节):200 条 JSONL 日志通常 < 40KB,
+  /// 128KB 足够覆盖全部最近 200 条,避免冷启动全量读入/解析 1MB 文件。
+  static const int _tailReadMaxBytes = 128 * 1024;
 
   /// 所有磁盘写(flush / rotate / clear 截断)串行排在同一条链上:
   /// 后到的写一定在前一个写完成之后开始,交错写盘导致的乱序与
@@ -101,14 +106,16 @@ class LogCapture {
   Timer? _notifyTimer;
 
   /// 在应用启动早期调用一次,完成以下工作:
-  ///   1. 解析落盘文件路径(应用 documents 目录)
-  ///   2. 把已有日志读回内存
-  ///   3. 给全局 `Logger` 挂上 listener,后续事件进 buffer + 节流落盘
-  Future<void> install() async {
+  ///   1. 解析落盘文件路径(应用 documents 目录;调用方可复用已解析目录省一次平台通道)
+  ///   2. 把已有最近日志读回内存
+  ///   3. 给全局 `Logger` 挂上 listener,后续事件进 buffer + 按需节流落盘
+  Future<void> install({Directory? documentsDir}) async {
     if (_initialized || _installing) return;
     _installing = true;
     try {
-      final file = await _resolveFile();
+      final file = documentsDir != null
+          ? File('${documentsDir.path}/$_activeFileName')
+          : await _resolveFile();
       await _installWithFile(file);
     } catch (e, st) {
       // 不让日志系统挂掉应用,只打印到控制台。
@@ -134,7 +141,7 @@ class LogCapture {
     _cachedFile = file;
     final loaded = await _readFromFile(file);
     if (loaded.isNotEmpty) {
-      // loaded 已是新到旧;buffer 要最旧到最新。
+      // loaded 已是新到旧且不超过 maxEntries;buffer 要最旧到最新。
       _buffer
         ..clear()
         ..addAll(loaded.reversed);
@@ -143,11 +150,13 @@ class LogCapture {
     // 监听新事件。`addLogListener` 在 `Logger.log` 中早于 `_filter.shouldLog`
     // 调用,因此本 capture 接收所有 build 模式下的全量事件。
     Logger.addLogListener(_onLogEvent);
-    // 起一个 500ms 周期 timer 合并写。
-    _flushTimer ??= Timer.periodic(_flushInterval, (_) => _scheduleFlush());
     // 注册 lifecycle observer,App 退到后台/被挂起时立刻 flush,
     // 避免最后几百毫秒的日志因为 timer 没到而丢失。
-    WidgetsBinding.instance.addObserver(_LifecycleFlusher());
+    if (_lifecycleFlusher == null) {
+      final flusher = _LifecycleFlusher();
+      _lifecycleFlusher = flusher;
+      WidgetsBinding.instance.addObserver(flusher);
+    }
     _initialized = true;
   }
 
@@ -181,6 +190,11 @@ class LogCapture {
     _flushTimer = null;
     _notifyTimer?.cancel();
     _notifyTimer = null;
+    final flusher = _lifecycleFlusher;
+    if (flusher != null) {
+      WidgetsBinding.instance.removeObserver(flusher);
+      _lifecycleFlusher = null;
+    }
   }
 
   Future<File> _resolveFile() async {
@@ -191,10 +205,32 @@ class LogCapture {
   Future<List<LogEntry>> _readFromFile(File file) async {
     if (!await file.exists()) return const [];
     try {
-      final raw = await file.readAsString();
+      final length = await file.length();
+      if (length <= 0) return const [];
+      String raw;
+      if (length <= _tailReadMaxBytes) {
+        raw = await file.readAsString();
+      } else {
+        // 只读文件尾部 128KB,避免冷启动全量读入/解析 1MB 日志。
+        final raf = await file.open();
+        try {
+          await raf.setPosition(length - _tailReadMaxBytes);
+          final bytes = await raf.read(_tailReadMaxBytes);
+          raw = utf8.decode(bytes, allowMalformed: true);
+          // 跳过被截断的首行残片。
+          final firstNl = raw.indexOf('\n');
+          if (firstNl >= 0) {
+            raw = raw.substring(firstNl + 1);
+          }
+        } finally {
+          await raf.close();
+        }
+      }
       final lines = const LineSplitter().convert(raw);
+      // 倒序只解析最近 maxEntries 条有效行,省去对旧行的全部 jsonDecode。
       final out = <LogEntry>[];
-      for (final line in lines) {
+      for (var i = lines.length - 1; i >= 0 && out.length < maxEntries; i--) {
+        final line = lines[i];
         if (line.trim().isEmpty) continue;
         try {
           final json = jsonDecode(line) as Map<String, dynamic>;
@@ -214,8 +250,8 @@ class LogCapture {
           // 单行解析失败,跳过,不影响其它行。
         }
       }
-      // 倒序:最新在前。
-      return out.reversed.toList(growable: false);
+      // 已按新到旧排列。
+      return out;
     } catch (e) {
       debugPrint('LogCapture._readFromFile failed: $e');
       return const [];
@@ -244,8 +280,12 @@ class LogCapture {
     }
     _scheduleNotify();
 
-    // 进入节流队列。
+    // 进入按需节流队列(无日志时零定时器唤醒)。
     _pending.add(entry);
+    _flushTimer ??= Timer(_flushInterval, () {
+      _flushTimer = null;
+      _scheduleFlush();
+    });
   }
 
   /// 合并窗口内只发布一次快照(见类注释)。

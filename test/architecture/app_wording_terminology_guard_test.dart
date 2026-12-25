@@ -2,7 +2,7 @@
 //
 // Turna shows its card system as 记忆卡. Internal identifiers, protocol keys
 // and the third-party AGPL notice keep the Anki name on purpose — the exact
-// split is written down in AGENTS.md §7.2. This test enforces the app half.
+// split is enforced mechanically by this test.
 //
 // Why a source scan instead of widget tests: the wording lives in one string
 // table plus a handful of inline literals, and a widget test would only cover
@@ -59,7 +59,7 @@ void main() {
     expect(
       offenders,
       isEmpty,
-      reason: '界面文案写「记忆卡」，不写 anki（AGENTS.md §7.2）',
+      reason: '界面文案写「记忆卡」，不写 anki',
     );
   });
 
@@ -79,7 +79,7 @@ void main() {
     expect(
       offenders,
       isEmpty,
-      reason: '中文界面文案写「记忆卡」，不写 anki（AGENTS.md §7.2）',
+      reason: '中文界面文案写「记忆卡」，不写 anki',
     );
   });
 
@@ -88,7 +88,7 @@ void main() {
     expect(
       source.toLowerCase(),
       isNot(contains('anki')),
-      reason: '应用内更新日志写「记忆卡」，不写 anki（AGENTS.md §7.2）',
+      reason: '应用内更新日志写「记忆卡」，不写 anki',
     );
   });
 

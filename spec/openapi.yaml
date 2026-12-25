@@ -1,0 +1,282 @@
+openapi: 3.1.0
+info:
+  title: Turna Local Preview API
+  version: 1.0.0
+  description: >
+    HTTP surface exposed by the two course-preview servers: the standalone
+    Python preview service
+    (tool/course_preview_service/src/backend/course_preview/server.py) and the
+    Rust GUI editor (tool/gui_rs/crates/turna-media/src/preview.rs). The
+    Python server renders the catalog/course/lesson HTML and form feedback;
+    the Rust server serves interactive preview pages and JSON feedback.
+servers:
+  - url: http://127.0.0.1:8765
+    description: Python course preview (course_preview.py serve)
+paths:
+  /healthz:
+    get:
+      operationId: healthz
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Server is alive
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /:
+    get:
+      operationId: getCatalog
+      summary: Course catalog (Python) or section index (Rust)
+      responses:
+        "200":
+          description: HTML page
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            text/html:
+              schema:
+                type: string
+  /c/{courseId}:
+    get:
+      operationId: getCourse
+      summary: Render a published course page (Python)
+      parameters:
+        - $ref: "#/components/parameters/CourseId"
+      responses:
+        "200":
+          description: HTML course page
+          content:
+            text/html:
+              schema:
+                type: string
+        "404":
+          description: Course not found
+  /p/{previewId}/:
+    get:
+      operationId: getPreviewOutline
+      summary: Render a section preview outline (Python)
+      parameters:
+        - $ref: "#/components/parameters/PreviewId"
+      responses:
+        "200":
+          description: HTML outline page
+          content:
+            text/html:
+              schema:
+                type: string
+        "404":
+          description: Preview not found
+  /p/{previewId}/lesson/{lessonRef}:
+    get:
+      operationId: getPreviewLesson
+      summary: Render one lesson in a section preview (Python)
+      parameters:
+        - $ref: "#/components/parameters/PreviewId"
+        - name: lessonRef
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: HTML lesson page
+          content:
+            text/html:
+              schema:
+                type: string
+        "404":
+          description: Lesson or preview not found
+  /p/{previewId}/feedback:
+    post:
+      operationId: submitPreviewFeedbackForm
+      summary: Submit reviewer feedback for a preview (Python form flow)
+      parameters:
+        - $ref: "#/components/parameters/PreviewId"
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/FeedbackForm"
+      responses:
+        "303":
+          description: Feedback saved; redirects back to the preview
+          headers:
+            Location:
+              schema:
+                type: string
+        "413":
+          description: Form body empty or too large
+        "429":
+          description: Rate limit exceeded
+  /section/{sectionId}:
+    get:
+      operationId: getPreviewSection
+      summary: Render an interactive section preview (Rust)
+      parameters:
+        - name: sectionId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: HTML section page
+          content:
+            text/html:
+              schema:
+                type: string
+        "404":
+          description: Section not found
+  /api/feedback:
+    get:
+      operationId: listFeedback
+      summary: List preview feedback items (Rust)
+      responses:
+        "200":
+          description: Feedback items
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/FeedbackItem"
+    post:
+      operationId: createFeedback
+      summary: Submit one preview feedback item (Rust)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FeedbackCreate"
+      responses:
+        "200":
+          description: Feedback stored
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedbackStoredResponse"
+        "400":
+          description: Invalid or empty feedback payload
+components:
+  headers:
+    XRequestId:
+      description: Correlation id echoed from the request (or generated by the server)
+      schema:
+        type: string
+  parameters:
+    CourseId:
+      name: courseId
+      in: path
+      required: true
+      schema:
+        type: string
+    PreviewId:
+      name: previewId
+      in: path
+      required: true
+      schema:
+        type: string
+  schemas:
+    HealthResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+    FeedbackForm:
+      type: object
+      required: [revision, message]
+      properties:
+        revision:
+          type: integer
+          minimum: 0
+        item_key:
+          type: string
+        category:
+          type: string
+          default: other
+        reviewer:
+          type: string
+        message:
+          type: string
+        website:
+          type: string
+          description: Honeypot field; must stay empty
+    FeedbackCreate:
+      type: object
+      required: [comment]
+      properties:
+        section_id:
+          type: string
+        lesson_id:
+          type: string
+        item_index:
+          type: integer
+          minimum: 0
+        item_key:
+          type: string
+        category:
+          type: string
+          default: other
+        author:
+          type: string
+        comment:
+          type: string
+        snapshot_prompt:
+          type: string
+        snapshot_answer:
+          type: string
+    FeedbackStoredResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        error:
+          type: string
+    FeedbackItem:
+      type: object
+      required: [id, section_id, lesson_id, comment, created_at]
+      properties:
+        id:
+          type: string
+        section_id:
+          type: string
+        lesson_id:
+          type: string
+        item_index:
+          type: [integer, "null"]
+        item_key:
+          type: string
+        location:
+          type: string
+        category:
+          type: string
+        author:
+          type: string
+        comment:
+          type: string
+        revision:
+          type: [integer, "null"]
+        snapshot_prompt:
+          type: string
+        snapshot_answer:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        handled:
+          type: boolean

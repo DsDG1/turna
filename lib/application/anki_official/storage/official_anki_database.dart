@@ -52,7 +52,11 @@ class OfficialAnkiDatabase {
   /// ignore journal_mode=WAL, so the pragma is harmless there.
   static Database _configure(Database db) {
     db.execute('PRAGMA journal_mode = WAL');
+    db.execute('PRAGMA synchronous = NORMAL');
     db.execute('PRAGMA busy_timeout = 5000');
+    db.execute('PRAGMA temp_store = MEMORY');
+    db.execute('PRAGMA cache_size = -16000');
+    db.execute('PRAGMA mmap_size = 67108864');
     return db;
   }
 

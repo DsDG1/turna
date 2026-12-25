@@ -74,17 +74,28 @@ abstract final class LogRedaction {
   /// the three groups.
   static String redact(String input) {
     if (input.isEmpty) return input;
-    var out = input.replaceAll(_bearer, 'Bearer $placeholder');
-    out = out.replaceAllMapped(
-      _apiKeyQuoted,
-      (m) => '${m.group(1)}${m.group(2)}${m.group(3)}'
-          '$placeholder${m.group(3)}',
-    );
-    out = out.replaceAllMapped(
-      _apiKeyBare,
-      (m) => '${m.group(1)}${m.group(2)}$placeholder',
-    );
-    return out.replaceAll(_openAiStyleKey, placeholder);
+    var out = input;
+    // Fast-path substring guards avoid running 4 RegExp passes on 99%+ of
+    // ordinary log messages that carry no credential markers.
+    final lower = out.toLowerCase();
+    if (lower.contains('bearer')) {
+      out = out.replaceAll(_bearer, 'Bearer $placeholder');
+    }
+    if (lower.contains('key')) {
+      out = out.replaceAllMapped(
+        _apiKeyQuoted,
+        (m) => '${m.group(1)}${m.group(2)}${m.group(3)}'
+            '$placeholder${m.group(3)}',
+      );
+      out = out.replaceAllMapped(
+        _apiKeyBare,
+        (m) => '${m.group(1)}${m.group(2)}$placeholder',
+      );
+    }
+    if (out.contains('sk-')) {
+      out = out.replaceAll(_openAiStyleKey, placeholder);
+    }
+    return out;
   }
 
   /// [redact] for optional fields (an absent `error` stays absent).

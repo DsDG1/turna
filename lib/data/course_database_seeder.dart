@@ -13,6 +13,7 @@ import 'package:drift/drift.dart' hide Expression;
 import 'package:turna/application/language_registry.dart';
 import 'package:turna/core/logger.dart';
 import 'package:turna/courses/bundled_media_paths.dart';
+import 'package:turna/service/remote_update/media_resolver.dart';
 import 'package:turna/courses/course_content_source.dart';
 import 'package:turna/courses/course_loader.dart';
 import 'package:turna/courses/course_validator.dart';
@@ -148,7 +149,6 @@ class DatabaseSeeder {
     _contentReaders.clear();
     final languages = LanguageRegistry.instance.languages;
     var wrote = false;
-    CourseLoader.invalidateCaches();
     for (final language in languages) {
       try {
         wrote = await _seedLanguageIfNeeded(language) || wrote;
@@ -165,7 +165,9 @@ class DatabaseSeeder {
         );
       }
     }
-    CourseLoader.invalidateCaches();
+    if (wrote) {
+      CourseLoader.invalidateCaches();
+    }
     return wrote;
   }
 
@@ -253,86 +255,133 @@ class DatabaseSeeder {
     return wrote;
   }
 
-  Future<bool> _seedLanguageIfNeeded(LanguageDescriptor language) =>
-      db.transaction(() async {
-        final uninstalled = await _readMeta(metaUninstalledFor(language.code));
-        if (uninstalled != null) {
-          return false;
-        }
-        final indexRaw =
-            await _tryLoadAsset(CourseLoader.indexAssetFor(language.code));
-        if (indexRaw == null) {
-          logger.w(
-            'Skipping seed for ${language.code}: missing '
-            '${CourseLoader.indexAssetFor(language.code)}',
-          );
-          return false;
-        }
-        final index = jsonDecode(indexRaw) as Map<String, dynamic>;
-        final indexLanguage = LanguageCodes.canonicalize(
-          '${index['language'] ?? language.code}',
-        );
-        if (indexLanguage != language.code) {
-          throw StateError(
-            'Language manifest/index mismatch: manifest ${language.code} '
-            'vs index.json $indexLanguage',
-          );
-        }
-        final indexVersion = '${index['version'] ?? 0}';
-
-        final expressionsRaw = await _tryLoadAsset(
-          CourseLoader.expressionsAssetFor(language.code),
-        );
-        final expressionsVersion = expressionsRaw == null
-            ? '0'
-            : '${(jsonDecode(expressionsRaw) as Map<String, dynamic>)['version'] ?? 0}';
-        final assetVersion = '$indexVersion+$expressionsVersion';
-
-        var storedVersion =
-            await _readMeta(metaContentVersionFor(language.code));
-        if (language.code == LanguageCodes.turkish) {
-          final legacy = await _readMeta(metaContentVersion);
-          if (storedVersion == null) {
-            storedVersion = legacy;
-          } else if (legacy != null &&
-              legacy != storedVersion &&
-              legacy != assetVersion) {
-            storedVersion = legacy;
-          }
-        }
-        final existingSections = await (db.select(db.sections)
+  Future<bool> _seedLanguageIfNeeded(LanguageDescriptor language) async {
+    // Perform read-only version checks and asset I/O outside a write
+    // transaction so we never hold a SQLite write lock during asset reads.
+    //
+    // Fast-path for bundled/OTA sources: peek only `index.json` +
+    // `expressions.json` concurrently with the DB version/existence checks.
+    // When SQLite already matches the winning version, skip full OTA graph
+    // validation completely; only fall through to [readerFor] when a reseed
+    // is actually needed.
+    if (source == null) {
+      final (uninstalled, storedMeta, legacyMeta, existingSections, peeked) =
+          await (
+        _readMeta(metaUninstalledFor(language.code)),
+        _readMeta(metaContentVersionFor(language.code)),
+        language.code == LanguageCodes.turkish
+            ? _readMeta(metaContentVersion)
+            : Future<String?>.value(null),
+        (db.select(db.sections)
               ..where((t) => t.languageCode.equals(language.code))
               ..limit(1))
-            .get();
-        final hasSections = existingSections.isNotEmpty;
-
-        if (storedVersion == assetVersion && hasSections) {
+            .get(),
+        contentSource.peekMetadata(language.code),
+      ).wait;
+      if (uninstalled != null) {
+        return false;
+      }
+      if (peeked != null && existingSections.isNotEmpty) {
+        final peekVersion =
+            '${peeked.version.index}+${peeked.version.expressions}';
+        var storedVersion = storedMeta;
+        if (language.code == LanguageCodes.turkish) {
+          if (storedVersion == null) {
+            storedVersion = legacyMeta;
+          } else if (legacyMeta != null &&
+              legacyMeta != storedVersion &&
+              legacyMeta != peekVersion) {
+            storedVersion = legacyMeta;
+          }
+        }
+        if (storedVersion == peekVersion) {
           return false;
         }
+      }
+    } else {
+      final uninstalled = await _readMeta(metaUninstalledFor(language.code));
+      if (uninstalled != null) {
+        return false;
+      }
+    }
+    final (indexRaw, expressionsRaw) = await (
+      _tryLoadAsset(CourseLoader.indexAssetFor(language.code)),
+      _tryLoadAsset(CourseLoader.expressionsAssetFor(language.code)),
+    ).wait;
+    if (indexRaw == null) {
+      logger.w(
+        'Skipping seed for ${language.code}: missing '
+        '${CourseLoader.indexAssetFor(language.code)}',
+      );
+      return false;
+    }
+    final index = jsonDecode(indexRaw) as Map<String, dynamic>;
+    final indexLanguage = LanguageCodes.canonicalize(
+      '${index['language'] ?? language.code}',
+    );
+    if (indexLanguage != language.code) {
+      throw StateError(
+        'Language manifest/index mismatch: manifest ${language.code} '
+        'vs index.json $indexLanguage',
+      );
+    }
+    final indexVersion = '${index['version'] ?? 0}';
+    final expressionsVersion = expressionsRaw == null
+        ? '0'
+        : '${(jsonDecode(expressionsRaw) as Map<String, dynamic>)['version'] ?? 0}';
+    final assetVersion = '$indexVersion+$expressionsVersion';
 
-        if (storedVersion != null && storedVersion != assetVersion) {
-          logger.i(
-            'Course ${language.code} version $storedVersion → $assetVersion; reseeding',
-          );
-        } else if (storedVersion == assetVersion && !hasSections) {
-          logger.i(
-            'Course ${language.code} version $assetVersion matches but sections '
-            'missing; reseeding',
-          );
-        } else {
-          logger.i(
-            'Course ${language.code} empty or unversioned; seeding $assetVersion',
-          );
-        }
+    final (storedMeta, legacyMeta, existingSections) = await (
+      _readMeta(metaContentVersionFor(language.code)),
+      language.code == LanguageCodes.turkish
+          ? _readMeta(metaContentVersion)
+          : Future<String?>.value(null),
+      (db.select(db.sections)
+            ..where((t) => t.languageCode.equals(language.code))
+            ..limit(1))
+          .get(),
+    ).wait;
+    var storedVersion = storedMeta;
+    if (language.code == LanguageCodes.turkish) {
+      if (storedVersion == null) {
+        storedVersion = legacyMeta;
+      } else if (legacyMeta != null &&
+          legacyMeta != storedVersion &&
+          legacyMeta != assetVersion) {
+        storedVersion = legacyMeta;
+      }
+    }
+    final hasSections = existingSections.isNotEmpty;
 
-        await _clearLanguageTables(language.code);
-        await _seedLanguage(language, indexRaw: indexRaw, index: index);
-        await _writeMeta(metaContentVersionFor(language.code), assetVersion);
-        if (language.code == LanguageCodes.turkish) {
-          await _writeMeta(metaContentVersion, assetVersion);
-        }
-        return true;
-      });
+    if (storedVersion == assetVersion && hasSections) {
+      return false;
+    }
+
+    if (storedVersion != null && storedVersion != assetVersion) {
+      logger.i(
+        'Course ${language.code} version $storedVersion → $assetVersion; reseeding',
+      );
+    } else if (storedVersion == assetVersion && !hasSections) {
+      logger.i(
+        'Course ${language.code} version $assetVersion matches but sections '
+        'missing; reseeding',
+      );
+    } else {
+      logger.i(
+        'Course ${language.code} empty or unversioned; seeding $assetVersion',
+      );
+    }
+
+    return db.transaction(() async {
+      await _clearLanguageTables(language.code);
+      await _seedLanguage(language, indexRaw: indexRaw, index: index);
+      await _writeMeta(metaContentVersionFor(language.code), assetVersion);
+      if (language.code == LanguageCodes.turkish) {
+        await _writeMeta(metaContentVersion, assetVersion);
+      }
+      return true;
+    });
+  }
 
   Future<String?> _readMeta(String key) async {
     final row = await (db.select(db.courseMeta)
@@ -380,6 +429,9 @@ class DatabaseSeeder {
     required Map<String, dynamic> index,
   }) async {
     final code = language.code;
+    await MediaResolver.prepareLogicalIndex();
+    String? resolveMedia(String relative) =>
+        MediaResolver.resolveLogicalMediaRef(relative, languageCode: code);
     final vocabRaw = await _loadAsset(CourseLoader.vocabAssetFor(code));
     final vocab = parseVocabulary(vocabRaw);
     final grammarPoints = await _loadGrammarPointsAsset(code);
@@ -425,9 +477,22 @@ class DatabaseSeeder {
       }
       throw CourseValidationException(poolErrors);
     }
-    await _seedSections(language, index: index, vocab: vocab);
-    await _seedGrammarPoints(language, grammarPoints);
-    await _seedExpressions(language, expressions);
+    await _seedSections(
+      language,
+      index: index,
+      vocab: vocab,
+      resolveMedia: resolveMedia,
+    );
+    await _seedGrammarPoints(
+      language,
+      grammarPoints,
+      resolveMedia: resolveMedia,
+    );
+    await _seedExpressions(
+      language,
+      expressions,
+      resolveMedia: resolveMedia,
+    );
   }
 
   /// Every id in [table] owned by another non-Anki language — the prime set
@@ -448,6 +513,7 @@ class DatabaseSeeder {
     LanguageDescriptor language, {
     required Map<String, dynamic> index,
     required List<WordEntry> vocab,
+    MediaRefResolver? resolveMedia,
   }) async {
     final entries = (index['sections'] as List).cast<Map<String, dynamic>>();
     final code = language.code;
@@ -464,7 +530,13 @@ class DatabaseSeeder {
             term: Value(w.term),
             translation: Value(w.translation),
             pronunciation: Value(w.pronunciation),
-            audioAsset: Value(rewriteBundledMediaRef(w.audioAsset, baseDir)),
+            audioAsset: Value(
+              rewriteBundledMediaRef(
+                w.audioAsset,
+                baseDir,
+                resolveMedia: resolveMedia,
+              ),
+            ),
             pos: Value(PosTag.parse(w.pos)?.name),
             tags: Value(jsonEncode(w.tags)),
           ),
@@ -625,7 +697,11 @@ class DatabaseSeeder {
                   languageCode: Value(code),
                   contentJson: Value(
                     jsonEncode(
-                      rewriteBundledMediaTree(l.content.toJson(), baseDir),
+                      rewriteBundledMediaTree(
+                        l.content.toJson(),
+                        baseDir,
+                        resolveMedia: resolveMedia,
+                      ),
                     ),
                   ),
                 ),
@@ -733,8 +809,9 @@ class DatabaseSeeder {
 
   Future<void> _seedGrammarPoints(
     LanguageDescriptor language,
-    List<GrammarPoint> points,
-  ) async {
+    List<GrammarPoint> points, {
+    MediaRefResolver? resolveMedia,
+  }) async {
     if (points.isEmpty) return;
     final code = language.code;
 
@@ -754,6 +831,7 @@ class DatabaseSeeder {
                 rewriteBundledMediaTree(
                   gp.practiceItems.map((i) => i.toJson()).toList(),
                   CourseLoader.baseDirFor(code),
+                  resolveMedia: resolveMedia,
                 ),
               ),
             ),
@@ -767,8 +845,9 @@ class DatabaseSeeder {
 
   Future<void> _seedExpressions(
     LanguageDescriptor language,
-    List<Expression> expressions,
-  ) async {
+    List<Expression> expressions, {
+    MediaRefResolver? resolveMedia,
+  }) async {
     if (expressions.isEmpty) return;
     final code = language.code;
 
@@ -784,7 +863,10 @@ class DatabaseSeeder {
             pronunciation: Value(e.pronunciation),
             audioAsset: Value(
               rewriteBundledMediaRef(
-                  e.audioAsset, CourseLoader.baseDirFor(code)),
+                e.audioAsset,
+                CourseLoader.baseDirFor(code),
+                resolveMedia: resolveMedia,
+              ),
             ),
             tags: Value(jsonEncode(e.tags)),
           ),

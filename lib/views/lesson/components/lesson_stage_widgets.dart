@@ -241,43 +241,66 @@ Future<void> showReadingPassageSheet(
           ),
           const SizedBox(height: AppSpacing.lg),
         ],
-        for (final paragraph in paragraphs) ...[
-          if (passage case final value?)
-            _InteractiveParagraph(text: paragraph, passage: value)
-          else
+        if (passage != null)
+          ...() {
+            // Precompute normalized vocab lookup maps ONCE per passage rather
+            // than scanning the entire global vocabById map for every paragraph.
+            final allowed = passage.linkedWordIds.toSet();
+            final forms = <String, String>{
+              for (final entry in passage.wordFormMap.entries)
+                normalizeCourseAnswer(entry.key): entry.value,
+            };
+            final direct = <String, String>{
+              for (final entry in vocabById.values)
+                if (allowed.isEmpty || allowed.contains(entry.id))
+                  normalizeCourseAnswer(entry.term): entry.id,
+            };
+            return [
+              for (final paragraph in paragraphs) ...[
+                _InteractiveParagraph(
+                  text: paragraph,
+                  forms: forms,
+                  direct: direct,
+                  allowed: allowed,
+                ),
+                const SizedBox(height: AppSpacing.lg),
+              ],
+            ];
+          }()
+        else
+          for (final paragraph in paragraphs) ...[
             Text(
               paragraph,
               style: AppTextStyles.bodyText(context).copyWith(height: 1.75),
             ),
-          const SizedBox(height: AppSpacing.lg),
-        ],
+            const SizedBox(height: AppSpacing.lg),
+          ],
       ],
     ),
   );
 }
 
 class _InteractiveParagraph extends StatelessWidget {
-  final String text;
-  final ReadingPassage passage;
+  static final RegExp _whitespaceTokenRe = RegExp(r'(\s+)');
 
-  const _InteractiveParagraph({required this.text, required this.passage});
+  final String text;
+  final Map<String, String> forms;
+  final Map<String, String> direct;
+  final Set<String> allowed;
+
+  const _InteractiveParagraph({
+    required this.text,
+    required this.forms,
+    required this.direct,
+    required this.allowed,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final allowed = passage.linkedWordIds.toSet();
-    final forms = <String, String>{
-      for (final entry in passage.wordFormMap.entries)
-        normalizeCourseAnswer(entry.key): entry.value,
-    };
-    final direct = <String, String>{
-      for (final entry in vocabById.values)
-        if (allowed.isEmpty || allowed.contains(entry.id))
-          normalizeCourseAnswer(entry.term): entry.id,
-    };
     final baseStyle = AppTextStyles.bodyText(context).copyWith(height: 1.75);
     return Wrap(
       children: [
-        for (final token in text.split(RegExp(r'(\s+)')))
+        for (final token in text.split(_whitespaceTokenRe))
           if (token.trim().isEmpty)
             Text(token, style: baseStyle)
           else

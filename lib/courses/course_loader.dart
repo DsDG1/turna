@@ -173,6 +173,8 @@ class CourseLoader {
     List<Section> shells,
     String languageCode,
   ) async {
+    final needsOverlay = shells.any((s) => (s.level?.trim() ?? '').isEmpty);
+    if (!needsOverlay) return shells;
     final levels = await indexLevelsFor(languageCode);
     if (levels.isEmpty) return shells;
     return [for (final shell in shells) overlaySectionLevel(shell, levels)];
@@ -258,24 +260,43 @@ class CourseLoader {
 
   /// Every section shell in the database (all builtin languages + Anki).
   static Future<List<Section>> loadAllSectionShells() async {
-    final shells = await CourseRepository(_db).sectionShells();
-    if (shells.isEmpty) return shells;
-    final codes = await sectionLanguageCodes();
+    final result = await loadAllSectionShellsWithLanguages();
+    return result.shells;
+  }
+
+  /// Single-query load of all section shells plus their `sectionId ->
+  /// languageCode` mapping. Skips reading `index.json` via
+  /// [CourseContentSource] whenever every section already has a stored level.
+  static Future<({List<Section> shells, Map<String, String> languageCodes})>
+      loadAllSectionShellsWithLanguages() async {
+    final (:shells, :languageCodes) =
+        await CourseRepository(_db).sectionShellsWithLanguages();
+    if (shells.isEmpty) {
+      return (shells: shells, languageCodes: languageCodes);
+    }
     final grouped = <String, List<int>>{};
     for (var i = 0; i < shells.length; i++) {
-      final code = codes[shells[i].id];
+      if ((shells[i].level?.trim() ?? '').isNotEmpty) continue;
+      final code = languageCodes[shells[i].id];
       if (code == null) continue;
       grouped.putIfAbsent(code, () => []).add(i);
     }
+    if (grouped.isEmpty) {
+      return (shells: shells, languageCodes: languageCodes);
+    }
     final out = List<Section>.of(shells);
-    for (final entry in grouped.entries) {
-      final levels = await indexLevelsFor(entry.key);
+    final entries = grouped.entries.toList(growable: false);
+    final levelMaps = await Future.wait([
+      for (final entry in entries) indexLevelsFor(entry.key),
+    ]);
+    for (var e = 0; e < entries.length; e++) {
+      final levels = levelMaps[e];
       if (levels.isEmpty) continue;
-      for (final index in entry.value) {
+      for (final index in entries[e].value) {
         out[index] = overlaySectionLevel(out[index], levels);
       }
     }
-    return out;
+    return (shells: out, languageCodes: languageCodes);
   }
 
   /// section id → language code for builtin rows (Anki rows still carry a
@@ -354,10 +375,13 @@ class CourseLoader {
       try {
         final section =
             await CourseRepository(_db).section(id, languageCode: languageCode);
-        final code = languageCode ?? await _languageCodeOfSection(id);
-        final overlaid = code == null
-            ? section
-            : overlaySectionLevel(section, await indexLevelsFor(code));
+        Section overlaid = section;
+        if ((section.level?.trim() ?? '').isEmpty) {
+          final code = languageCode ?? await _languageCodeOfSection(id);
+          if (code != null) {
+            overlaid = overlaySectionLevel(section, await indexLevelsFor(code));
+          }
+        }
         validateSectionTree(overlaid);
         return overlaid;
       } catch (e) {

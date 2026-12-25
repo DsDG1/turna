@@ -44,6 +44,7 @@ dependencies:
   path_provider: ^2.1.4
   provider: ^6.1.2
   share_plus: ^10.0.0
+  shorebird_code_push: ^2.0.7
   # Direct dep: remote backup reads prefs values untyped (sp.get) on top of
   # streaming_shared_preferences, which only exposes typed getters.
   shared_preferences: ^2.2.3
@@ -76,6 +77,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - shorebird.yaml
     - assets/icons/
     - assets/sounds/
     - assets/images/

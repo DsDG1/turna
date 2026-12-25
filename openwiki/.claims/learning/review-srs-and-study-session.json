@@ -1,0 +1,146 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:768fe0c206f1d2489f4938369dec4d4d7dfb49d3b98f4725c8bf0bea280924b3",
+  "claims": [
+    {
+      "id": "claim_a5e586f56e6f49378a30ca2a5cd9956c",
+      "statement": "Turna maintains separate SM-2 and FSRS-oriented scheduling implementations, with local optimization, desired-retention settings, relearn behavior, and binary pass/fail mapping rather than exposing SM-2 quality grades as the main user model.",
+      "evidence": [
+        {
+          "resource": "repo://lib/core/fsrs_engine.dart",
+          "version": "repo-file-v1:sha256:b4cba802dbd850aeaedc222d5468bcc0ce75a59bebad5891c3cc683ba1c3acbc"
+        },
+        {
+          "resource": "repo://lib/core/fsrs_optimizer.dart",
+          "version": "repo-file-v1:sha256:b38a9a7451c8af5d42b53a931fd913bfe23e1de3133a450f47961bacf2c43853"
+        },
+        {
+          "resource": "repo://lib/core/sm2.dart",
+          "version": "repo-file-v1:sha256:9ddc9ea34e519f0b4b9de64461f3db0d95280dde24c1972e59a17fcdb488e6a2"
+        }
+      ]
+    },
+    {
+      "id": "claim_d40d68357aaa4759a33148e092c325ae",
+      "statement": "SrsQueueProvider is the shared queue owner for durable state, due caches, review application, undo gates, and review-event recording, while SrsProvider and GrammarReviewProvider own separate word/expression and grammar queues.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/grammar_review_provider.dart",
+          "version": "repo-file-v1:sha256:815045a9c137f4c83fb2c893ca6cd18217de83e22ff04e1ec829184f225e4eb9"
+        },
+        {
+          "resource": "repo://lib/application/srs_provider.dart",
+          "version": "repo-file-v1:sha256:6a3f70b5a05a71a9202df9cb7c34fe4b4b1b66d2a56bdf153c173cc60c7546c2"
+        },
+        {
+          "resource": "repo://lib/application/srs_queue_provider.dart",
+          "version": "repo-file-v1:sha256:6b0a2ca83e1bfc02d92257fcc8f26baea86fc4ef19f07e9c015427b7497512ce"
+        }
+      ]
+    },
+    {
+      "id": "claim_867af1967daf47f28025838593079df2",
+      "statement": "Due caches are explicitly time-windowed so wall-clock movement can make cards due without waiting for a write, and Anki-owned IDs are excluded from ordinary course SRS due lists.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/srs_provider.dart",
+          "version": "repo-file-v1:sha256:6a3f70b5a05a71a9202df9cb7c34fe4b4b1b66d2a56bdf153c173cc60c7546c2"
+        }
+      ]
+    },
+    {
+      "id": "claim_bd7f51c412574c4b924456f47e6acaff",
+      "statement": "The unified study-session controller adapts backend-specific ledgers into a common interface and can rebuild visible session items when the backing scheduler queue changes rather than treating a batch as a fixed array.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/study_session/study_ledger_adapters.dart",
+          "version": "repo-file-v1:sha256:b31f1d10230ace659b823201014a3f599f627d6c36dc157fddf93f3a605829c0"
+        },
+        {
+          "resource": "repo://lib/application/study_session/study_session_controller.dart",
+          "version": "repo-file-v1:sha256:a611fab7889f489d79f96651a645c4d615da4c766f6ed892368e36ac5dcf5137"
+        }
+      ]
+    },
+    {
+      "id": "claim_e9a27bb4bfa64ab2bc9c827f296ea2d5",
+      "statement": "Presentation receipts and mutation receipts are distinct correctness boundaries: drawing a card, answering it, failing to render it, and completing a session must not be collapsed into one ambiguous event.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/study_session/study_session_controller.dart",
+          "version": "repo-file-v1:sha256:a611fab7889f489d79f96651a645c4d615da4c766f6ed892368e36ac5dcf5137"
+        }
+      ]
+    },
+    {
+      "id": "claim_d8d4ef54a15c42eb83cfc53c10df7ad3",
+      "statement": "Turna review undo is gate-protected against in-flight grade writes and restores captured durable SRS state rather than approximating reversal; lesson UI counter restoration is separate from queue rollback.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_viewmodel.dart",
+          "version": "repo-file-v1:sha256:44e77124fd1be8cf3796fc1e955f7a1a169ccb7869b9d260ccc611c8e2c0fccf"
+        },
+        {
+          "resource": "repo://lib/application/srs_queue_provider.dart",
+          "version": "repo-file-v1:sha256:6b0a2ca83e1bfc02d92257fcc8f26baea86fc4ef19f07e9c015427b7497512ce"
+        }
+      ]
+    },
+    {
+      "id": "claim_6b57645beaf54e4f8b12963a2b77165a",
+      "statement": "Review history supports narrow deletion of the latest event for a specific card for undo and bulk/source deletion for ownership cleanup, but must not be casually bulk-edited as a UI convenience.",
+      "evidence": [
+        {
+          "resource": "repo://lib/domain/repositories/i_review_history_store.dart",
+          "version": "repo-file-v1:sha256:add7711f8bf55a5810f644913c3f4b8af71f3c3f9fab34899192a7f0db6d4d2c"
+        }
+      ]
+    },
+    {
+      "id": "claim_3b621b0a5519453b95215f4ae5e4125b",
+      "statement": "Session settlement turns completed learning activity into rewards, progress, study statistics, and achievements with authoritative writes preceding achievement evaluation.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_completion_coordinator.dart",
+          "version": "repo-file-v1:sha256:85cdea9ab0dadfd6d5ce0d51a1170037c4768700634cab8fcc535a91b130041e"
+        },
+        {
+          "resource": "repo://lib/application/study_session/session_settlement_service.dart",
+          "version": "repo-file-v1:sha256:0ccd217c6b1c54f45810f1c7e77100da34b574b9817e85b5a0e115586d3bdcb1"
+        }
+      ]
+    },
+    {
+      "id": "claim_10f97aae15b94098bcc0525658049398",
+      "statement": "Review dashboards are read-side projections over durable review events, SRS states, mistakes, study logs, and source identity rather than independent scheduler truth.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/review_dashboard/review_dashboard_repository.dart",
+          "version": "repo-file-v1:sha256:c19e513b9fd71fe15bb101900f4e190dc78b711ec2801cd6aa0ca72455325664"
+        },
+        {
+          "resource": "repo://lib/domain/repositories/i_review_history_store.dart",
+          "version": "repo-file-v1:sha256:add7711f8bf55a5810f644913c3f4b8af71f3c3f9fab34899192a7f0db6d4d2c"
+        }
+      ]
+    },
+    {
+      "id": "claim_428cb1de2a75400a948604fa91363497",
+      "statement": "Official Anki formal review shares the unified host but remains scheduler-owned by rslib; Turna must not write equivalent official scheduling state into Turna SRS rows.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/review/official_anki_review_ledger.dart",
+          "version": "repo-file-v1:sha256:463c7fa40cdf77c7b127bb592aa132d2752e9c18eaccfffe76b0b2072bf6d634"
+        },
+        {
+          "resource": "repo://lib/core/fsrs_engine.dart",
+          "version": "repo-file-v1:sha256:b4cba802dbd850aeaedc222d5468bcc0ce75a59bebad5891c3cc683ba1c3acbc"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

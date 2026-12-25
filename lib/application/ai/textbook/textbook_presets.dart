@@ -1,6 +1,6 @@
 /// Textbook-type presets for the textbook-import extraction pipeline.
 ///
-/// Mirrors `tool/gui/src/backend/textbook_presets.py`. Distinct from AI
+/// Mirrors `the retired Python editor`. Distinct from AI
 /// *provider* presets (DeepSeek/OpenAI): a [TextbookPreset] models the
 /// *content type* of the source material.
 class TextbookPreset {

@@ -2,7 +2,7 @@
 import 'package:turna/application/ai/textbook/knowledge_schema.dart';
 
 /// Builds a Turna section dict from extracted textbook knowledge.
-/// Mirrors `tool/gui/src/backend/textbook_to_course.py`.
+/// Mirrors `the retired Python editor`.
 class TextbookToCourse {
   const TextbookToCourse();
 

@@ -1,0 +1,160 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:b9cac56056912ebf998b88eba05df8ea2aee57abd31ceb4c07a23bd836475ac2",
+  "claims": [
+    {
+      "id": "claim_408a1786dc6c464e83a98b6956ebf606",
+      "statement": "tool/course_cli.py owns course validate, lint, CSV import/export, audio-manifest, and diff commands, with validate covering structural invariants and lint covering content-quality problems.",
+      "evidence": [
+        {
+          "resource": "repo://tool/course_cli.py",
+          "version": "repo-file-v1:sha256:9883fcbdb72a576a5207899dca0f58facba0b46d1e366d65677d47eaaaf3b898"
+        }
+      ]
+    },
+    {
+      "id": "claim_276657a3ce2d4b72bfba8fd78c41a665",
+      "statement": "publish_course validates and lints before packaging, uses a publish lock and temporary output directory, validates URLs explicitly, and refuses to commit a release when validation fails.",
+      "evidence": [
+        {
+          "resource": "repo://tool/publish_course.py",
+          "version": "repo-file-v1:sha256:b060185703053eb460879f3aee2ea655c679464e0fabbbb370023d121f7c8726"
+        }
+      ]
+    },
+    {
+      "id": "claim_bde25f23e48441b2b9206d2f163ee083",
+      "statement": "The Rust desktop editor in tool/gui_rs is the sole graphical authoring frontend, with editing, AI workshop, overview, resource management, Copilot, teacher preview, and finalization workflows; the legacy PySide6 tool/gui editor has been removed.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui_rs/MIGRATION_PLAN.md",
+          "version": "repo-file-v1:sha256:ad77e6b000ec57f05b532aa9393a78afb2c0e0042f34ee8b2e09c66f3acb02d2"
+        },
+        {
+          "resource": "repo://tool/gui_rs/Cargo.toml",
+          "version": "repo-file-v1:sha256:c92d1afc2a4732b9bda6e31e527f47d84557cd71bd23127586ccf73c19e690be"
+        }
+      ]
+    },
+    {
+      "id": "claim_46330a21f75e4a44b436e916a3319780",
+      "statement": "Saving is a shared pipeline across Ctrl+S, menu, command palette, and close flows; it normalizes content, validates through NativeCourseValidator, and keeps in-memory edits while leaving disk unchanged when validation fails.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui_rs/crates/turna-course-core/src/store.rs",
+          "version": "repo-file-v1:sha256:17dd8e0f6698b46cb6f178d9a70c781b62d47714208567d566b1ab8f76a20f9f"
+        },
+        {
+          "resource": "repo://tool/gui_rs/crates/turna-experience/src/autopilot.rs",
+          "version": "repo-file-v1:sha256:5f67e346136d9d7cb14b282f5e48e2fda5e15750eb0ed09bd6ebbbf56bcfe093"
+        }
+      ]
+    },
+    {
+      "id": "claim_5ca9696a79944089a240a7534946135e",
+      "statement": "The editor uses a single-shell multi-view layout with Edit, Workshop, Overview, Resources, Copilot dock, teacher mode, activity-bar badges, and persisted workspace layout state.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui_rs/crates/turna-gui/src/app/mod.rs",
+          "version": "repo-file-v1:sha256:9fcd39e0e9c7b3a3ddaa1931f537f6e1dfebaa3114b50e4e8e85f13a25c064ca"
+        },
+        {
+          "resource": "repo://tool/gui_rs/crates/turna-gui/src/workspace.rs",
+          "version": "repo-file-v1:sha256:b276e91ded8c7723da195b122ce40ff401e754439aa43f5d3bbd06826cf180e3"
+        }
+      ]
+    },
+    {
+      "id": "claim_fc1c44ad2fc345d9854ec399b1f0c9cb",
+      "statement": "The AI workshop is a non-modal multi-stage authoring canvas for textbook extraction, grounded generation, local regeneration, review, and explicit idempotent import rather than automatic trust in AI output.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui_rs/crates/turna-gui/src/views/workshop.rs",
+          "version": "repo-file-v1:sha256:69b24e1bde9f4a5ea42a5f65274242f323b0168a255bbc3bbe43fd9d30374888"
+        },
+        {
+          "resource": "repo://tool/gui_rs/crates/turna-ai/src/textbook.rs",
+          "version": "repo-file-v1:sha256:dfaa72d471e7ade41fc280725c91b1eebd0461dc157fa3b5a05a72b63c83e806"
+        }
+      ]
+    },
+    {
+      "id": "claim_75416d522db746f7bea85e8040425f46",
+      "statement": "AI credentials in the editor are isolated behind settings/OS-keyring/config boundaries and must not be exposed in logs or documentation.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui_rs/crates/turna-gui/src/settings.rs",
+          "version": "repo-file-v1:sha256:e2238472294fe228ca0a3e3a7ccd6df1be06338bc73870dcb97242d9e48dbc44"
+        },
+        {
+          "resource": "repo://tool/gui_rs/crates/turna-ai/src/config.rs",
+          "version": "repo-file-v1:sha256:aeb4306cbff35930eb957e1b930b8750ecdca0052e9bb1bacd889aeff57a90ce"
+        }
+      ]
+    },
+    {
+      "id": "claim_92cb7a17042542d4a9c3141f61ccd3a5",
+      "statement": "Finalization requires validation, media existence/registration/human-review checks, same-ID diff, and report export, while external OTA version assignment belongs to separate application update tooling.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui_rs/crates/turna-media/src/delivery.rs",
+          "version": "repo-file-v1:sha256:032f3cd4fa03c4b753830f911d63116b1e9b7b161d0d6b0c23f961fb85726cd9"
+        },
+        {
+          "resource": "repo://tool/gui_rs/MIGRATION_PLAN.md",
+          "version": "repo-file-v1:sha256:ad77e6b000ec57f05b532aa9393a78afb2c0e0042f34ee8b2e09c66f3acb02d2"
+        }
+      ]
+    },
+    {
+      "id": "claim_c9a50b9febbc43e7af4351b6756d1a27",
+      "statement": "Web preview publishes rough drafts for private question-level feedback, but feedback-driven AI/diff revisions are not automatically imported into the authoritative local course.",
+      "evidence": [
+        {
+          "resource": "repo://tool/course_preview.py",
+          "version": "repo-file-v1:sha256:dd4107dbc51ffe9889c25db5eb072cc1eeb77a68b9ca583c1e8a4483eece1179"
+        },
+        {
+          "resource": "repo://tool/course_preview_service/src/backend/course_preview/client.py",
+          "version": "repo-file-v1:sha256:d31412f99e77f61a75d89a40c43401deb56890fad2843e72e41a0be0e46d0fcb"
+        }
+      ]
+    },
+    {
+      "id": "claim_b078dba1f1aa4a84ba656f5883214a61",
+      "statement": "The Rust editor keeps headless domain logic in turna-course-core/turna-ai/turna-media/turna-git/turna-experience crates and a thin egui turna-gui shell so AI, IO, and UI layers do not leak across boundaries.",
+      "evidence": [
+        {
+          "resource": "repo://tool/gui_rs/Cargo.toml",
+          "version": "repo-file-v1:sha256:c92d1afc2a4732b9bda6e31e527f47d84557cd71bd23127586ccf73c19e690be"
+        },
+        {
+          "resource": "repo://tool/gui_rs/MIGRATION_PLAN.md",
+          "version": "repo-file-v1:sha256:ad77e6b000ec57f05b532aa9393a78afb2c0e0042f34ee8b2e09c66f3acb02d2"
+        }
+      ]
+    },
+    {
+      "id": "claim_0c03d2a4d77e413a99d4625c8485f085",
+      "statement": "Rust GUI CI and release workflows, course-validation CI, and Flutter CI are separate operational gates; workspace tests and clippy run independently of Flutter tests.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/course_validation.yml",
+          "version": "repo-file-v1:sha256:eb5783ba10c3617521c155e51da01955e3aa64c86acd9731970de1b2d89f0cd5"
+        },
+        {
+          "resource": "repo://.github/workflows/gui_rs_ci.yml",
+          "version": "repo-file-v1:sha256:785341f9d36979388cde0f957599a7d94f4ec6c9fe72ec5d4bbc96e5e2d2537a"
+        },
+        {
+          "resource": "repo://.github/workflows/gui_rs_release.yml",
+          "version": "repo-file-v1:sha256:64dba52478f555ba5a6252e282340ce9bbe9aadf9ef303374591a3cb4785d5d6"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

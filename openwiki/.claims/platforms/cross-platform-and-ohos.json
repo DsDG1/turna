@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:9d6e43769c3c3af8500e1ac941921a3025a08c39224c80588674b2ef5806f9c0",
+  "claims": [
+    {
+      "id": "claim_87bc95e382214347bf120c45a9127c15",
+      "statement": "Android, iOS, and OHOS are distinct host shells around shared Flutter product code, with separate packaging, native integration, and build behavior.",
+      "evidence": [
+        {
+          "resource": "repo://android/app/build.gradle",
+          "version": "repo-file-v1:sha256:52150186e246150b05bdd69218618de05621c8af1da9563af92c76f21f480ed1"
+        },
+        {
+          "resource": "repo://ios/Runner.xcodeproj/project.pbxproj",
+          "version": "repo-file-v1:sha256:c1269f5a7a3fbc8df96ad12e253fa7fbdb24cc85ec8fe06e31062760170b4727"
+        },
+        {
+          "resource": "repo://ohos/build-profile.json5",
+          "version": "repo-file-v1:sha256:5e6ca2136af5b41821f6b57927bf1a389090c5ade29bfce305cc7827c217f196"
+        }
+      ]
+    },
+    {
+      "id": "claim_47f0c4d49f3d44f3a528dbd2862da030",
+      "statement": "OHOS depends on load-bearing forked or overridden Flutter framework/plugin packages under third_party/flutter and pubspec dependency overrides; removing them can break framework compatibility, platform channels, secure storage, file access, audio, and build resolution.",
+      "evidence": [
+        {
+          "resource": "repo://pubspec.yaml",
+          "version": "repo-file-v1:sha256:fe94b720e7fd54d80d96b80f21695ebb3a235e2ee026c6aa651766c68c80b1b7"
+        },
+        {
+          "resource": "repo://third_party/flutter/flutter_secure_storage/README.md",
+          "version": "repo-file-v1:sha256:776a98aa36c967623a9c00b1fba997ac1ffe03fe8795c3518449bfd71e5d0275"
+        }
+      ]
+    },
+    {
+      "id": "claim_83d1af2d3f904ee59d3a54f618a30ba9",
+      "statement": "The OHOS build is centrally owned by make build-ohos, tool/build_ohos.py, and ohos CI because codegen SDK selection, fork resolution, native libraries, signing configuration, icon sync, and packaging order are coupled.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/ohos_ci.yml",
+          "version": "repo-file-v1:sha256:4ab2bcc4ce2a677d0fc6e8bb8a4247505035fd68c59e1bce582af9e3d6c12047"
+        },
+        {
+          "resource": "repo://Makefile",
+          "version": "repo-file-v1:sha256:c0114817a81afa6f1512a0f6945837e3a8806835107cd0c2079e218daccffbe7"
+        },
+        {
+          "resource": "repo://tool/build_ohos.py",
+          "version": "repo-file-v1:sha256:b9d7ec6c85ac435699e9e54494bda5e9eee877ed3ee6f298d3c9a85cb2c2fa82"
+        }
+      ]
+    },
+    {
+      "id": "claim_430149e08e354e92924051c8771a8ca7",
+      "statement": "OHOS local signing material is configuration that must remain local and secret; only its abstract setup is documented, never real certificates or passwords.",
+      "evidence": [
+        {
+          "resource": "repo://ohos/SIGNING.local.md",
+          "version": "repo-file-v1:sha256:7d5e27363a6c486e7b19d14537411add2c32758f0d5bde76f6dc4b5b523b4e03"
+        }
+      ]
+    },
+    {
+      "id": "claim_81567454ee9e400c878e6e9e95194938",
+      "statement": "Non-web builds use sqlite3 FFI, and OHOS loads the hap-bundled libsqlite3.so shared with Official Anki rather than the retired ArkData RDB bridge.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/locator.dart",
+          "version": "repo-file-v1:sha256:bb6eab1213969c45023c023905e4317d5831ad37efc19f54627c5d05bbf249dc"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/README.md",
+          "version": "repo-file-v1:sha256:fa0353685c0c7ad801668f4a9f985104983245346154600fd642a745afa05f81"
+        }
+      ]
+    },
+    {
+      "id": "claim_ba0000f8b4f04ca3a29a7733b3e2f6ea",
+      "statement": "The OHOS reviewer uses a native ability and mirrored Dart/ArkTS method-channel protocol because WebView lifecycle and synchronous interception behavior differ from Android-style embedding.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/render/official_anki_reviewer_channel.dart",
+          "version": "repo-file-v1:sha256:e8ce5a8bec3068ab6d9cc79e65b30f047d12c0449b109f1663814ea6aadd7fae"
+        },
+        {
+          "resource": "repo://lib/application/anki_official/render/official_anki_reviewer_protocol.dart",
+          "version": "repo-file-v1:sha256:6590863cfa00db65af37c87eb2d5d671e3e4adecb04ef980f1ed3886638a403d"
+        }
+      ]
+    },
+    {
+      "id": "claim_7f908f6192c34558b513e839bd521649",
+      "statement": "Read-aloud and microphone recognition are opt-in platform capabilities and degrade to listen-only behavior when recognition is unavailable.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/settings_provider.dart",
+          "version": "repo-file-v1:sha256:73973be2e7969bc4fac90fdaafd229fe34ecd7603560fcc177ff2ae2593a40a4"
+        },
+        {
+          "resource": "repo://lib/domain/course/interaction.dart",
+          "version": "repo-file-v1:sha256:48580a8302204830d46c25308f22581cf83c2c6a98211f6d30d0f8750905fbfc"
+        }
+      ]
+    },
+    {
+      "id": "claim_f390c92ef6e946189efc060bd95e82e9",
+      "statement": "Flutter CI, OHOS CI, and official Anki native CI are separate gates because success in one platform or build system does not prove the others work.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/flutter_ci.yml",
+          "version": "repo-file-v1:sha256:8b769ab4dab5aa9b07f038d4eedd393aabaa4314b171590301e41b906cc2d296"
+        },
+        {
+          "resource": "repo://.github/workflows/official_anki.yml",
+          "version": "repo-file-v1:sha256:8308fb9650ae25f24881ae63a1522db1118c9ed8a43dfeab6f832bae913c5c37"
+        },
+        {
+          "resource": "repo://.github/workflows/ohos_ci.yml",
+          "version": "repo-file-v1:sha256:4ab2bcc4ce2a677d0fc6e8bb8a4247505035fd68c59e1bce582af9e3d6c12047"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

@@ -14,6 +14,8 @@ import 'package:turna/application/accessibility_provider.dart';
 import 'package:turna/application/audio_controller.dart';
 import 'package:turna/application/settings_provider.dart';
 import 'package:turna/application/providers.dart';
+import 'package:turna/application/update/foreground_update_coordinator.dart';
+import 'package:turna/application/update/update_controller.dart';
 import 'package:turna/application/theme_provider.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/routing/routing.dart';
@@ -44,6 +46,8 @@ class _AppShell extends StatefulWidget {
 
 class _AppShellState extends State<_AppShell> with WidgetsBindingObserver {
   late final _routeConfig = router.config();
+  Brightness? _lastOverlayBrightness;
+  bool? _lastOverlayHighContrast;
 
   @override
   void initState() {
@@ -59,9 +63,24 @@ class _AppShellState extends State<_AppShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (getIt.isRegistered<UpdateController>()) {
+        unawaited(getIt<UpdateController>().onAppResumed());
+      }
+      if (getIt.isRegistered<ForegroundUpdateCoordinator>()) {
+        getIt<ForegroundUpdateCoordinator>().onAppResumed();
+      }
+      return;
+    }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      if (getIt.isRegistered<UpdateController>()) {
+        getIt<UpdateController>().onAppPaused();
+      }
+      if (getIt.isRegistered<ForegroundUpdateCoordinator>()) {
+        getIt<ForegroundUpdateCoordinator>().onAppPaused();
+      }
       unawaited(getIt<AudioController>().stopSystemTts());
       unawaited(getIt<AudioController>().stopSpeechPlayer());
     }
@@ -106,14 +125,21 @@ class _AppShellState extends State<_AppShell> with WidgetsBindingObserver {
         routerConfig: _routeConfig,
         builder: (context, child) {
           // Keep Android/iOS status + nav bar in sync with the resolved
-          // theme (including ThemeMode.system and high-contrast).
+          // theme (including ThemeMode.system and high-contrast). Only call
+          // SystemChrome when brightness/highContrast actually change so
+          // keyboard MediaQuery frames don't spam the platform channel.
           final brightness = Theme.of(context).brightness;
-          SystemChrome.setSystemUIOverlayStyle(
-            TurnaTheme.systemUiOverlayFor(
-              brightness: brightness,
-              highContrast: acc.highContrast,
-            ),
-          );
+          if (brightness != _lastOverlayBrightness ||
+              acc.highContrast != _lastOverlayHighContrast) {
+            _lastOverlayBrightness = brightness;
+            _lastOverlayHighContrast = acc.highContrast;
+            SystemChrome.setSystemUIOverlayStyle(
+              TurnaTheme.systemUiOverlayFor(
+                brightness: brightness,
+                highContrast: acc.highContrast,
+              ),
+            );
+          }
 
           // Apply the accessibility MediaQuery overrides at the root so every
           // descendant inherits them: text magnification and (when reduced

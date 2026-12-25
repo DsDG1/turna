@@ -1,5 +1,5 @@
 /// Builds the per-chapter extraction prompt. Mirrors
-/// `tool/gui/src/backend/knowledge_prompt.py`.
+/// `the retired Python editor`.
 class KnowledgePrompt {
   const KnowledgePrompt._();
 

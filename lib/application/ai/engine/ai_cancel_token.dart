@@ -4,7 +4,7 @@ import 'dart:async';
 /// Cooperative cancellation handle for an in-flight AI request.
 ///
 /// Mirrors the `cancel_check` callable polled between SSE lines in
-/// `tool/gui/src/backend/ai_stream.py:iter_sse` and `ai/client.py:request_chat`.
+/// `the retired Python editor` and `ai/client.py:request_chat`.
 /// The Dart side wraps the same idea in a token object: the engine polls
 /// [isCanceled] between streamed lines and aborts the underlying `http` request
 /// when it flips true.
@@ -35,7 +35,7 @@ class AiCancelToken {
 
 /// Exception raised by the engine when a request is aborted via [AiCancelToken].
 ///
-/// Mirrors `tool/gui/src/backend/ai/config.py:AiCancelled`. Kept as a distinct
+/// Mirrors `the retired Python editor`. Kept as a distinct
 /// type so callers can distinguish a user-initiated cancel from a network error
 /// and restore their UI to idle instead of showing an error banner.
 class AiCancelled implements Exception {

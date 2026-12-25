@@ -730,11 +730,40 @@ class _WeakWordPreviewTile extends StatelessWidget {
 /// 复习进度长按：近 7 天复习柱状图 + 累计。7 日数据是异步聚合，由调用方
 /// 注入 [stats] 实例——浮窗挂根 Overlay（页面 Provider 树之上），面板内
 /// 不能做 inherited provider 查找。
-class ReviewProgressPanelBody extends StatelessWidget {
+class ReviewProgressPanelBody extends StatefulWidget {
   final StudyStatsProvider stats;
   final VoidCallback? onEnter;
 
   const ReviewProgressPanelBody({super.key, required this.stats, this.onEnter});
+
+  @override
+  State<ReviewProgressPanelBody> createState() =>
+      _ReviewProgressPanelBodyState();
+}
+
+class _ReviewProgressPanelBodyState extends State<ReviewProgressPanelBody> {
+  late Future<List<Object>> _statsFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _statsFuture = _loadStats(widget.stats);
+  }
+
+  @override
+  void didUpdateWidget(covariant ReviewProgressPanelBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.stats, widget.stats)) {
+      _statsFuture = _loadStats(widget.stats);
+    }
+  }
+
+  static Future<List<Object>> _loadStats(StudyStatsProvider stats) =>
+      Future.wait<Object>([
+        stats.getLastNDays(7),
+        stats.getTotalRecordedReviews(),
+        stats.getTotalStudyMinutes(),
+      ]);
 
   @override
   Widget build(BuildContext context) {
@@ -742,13 +771,9 @@ class ReviewProgressPanelBody extends StatelessWidget {
       title: AppStrings.playReviewProgressTitle,
       icon: TurnaIconId.insights,
       accentColor: TurnaTheme.brandTeal,
-      onEnter: onEnter,
+      onEnter: widget.onEnter,
       child: FutureBuilder<List<Object>>(
-        future: Future.wait<Object>([
-          stats.getLastNDays(7),
-          stats.getTotalRecordedReviews(),
-          stats.getTotalStudyMinutes(),
-        ]),
+        future: _statsFuture,
         builder: (context, snapshot) {
           final data = snapshot.data;
           if (data == null) {

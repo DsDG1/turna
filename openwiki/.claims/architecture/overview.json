@@ -1,0 +1,176 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:fac6c3519aef9d40d41f1e772f9f708cbddc373329199a7ba5e06ea350e1938f",
+  "claims": [
+    {
+      "id": "claim_9985e6d8ad0148b5821d7db58e967d97",
+      "statement": "Turna is a local-first Flutter application whose global error handling logs locally rather than sending errors to a remote backend, and whose app shell centralizes theme, accessibility, routing, and orientation behavior.",
+      "evidence": [
+        {
+          "resource": "repo://lib/main.dart",
+          "version": "repo-file-v1:sha256:4f0c6bcee17f9c66346dafa783fe92fe82dfd09991284120449351724164f561"
+        },
+        {
+          "resource": "repo://lib/views/app.dart",
+          "version": "repo-file-v1:sha256:0e8e2194ae780261d7c399812a99961c420df73881ed77ad6479eaab4224eb42"
+        }
+      ]
+    },
+    {
+      "id": "claim_94eaae8ccfc2436b8ecd1f7b2f1ef336",
+      "statement": "Startup uses a two-track composition model: generated Injectable registrations cover synchronous factories and lazy singletons, while manual locator setup owns async construction, database open/probe/restore/reopen, conditional DAO registration, and services closing over async state.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/app_startup.dart",
+          "version": "repo-file-v1:sha256:f6594fa6e7fbd3b6db9f41c4341580ab3fc6fecf9c6a0b39a2e840ca8ccf0855"
+        },
+        {
+          "resource": "repo://lib/service/locator.dart",
+          "version": "repo-file-v1:sha256:bb6eab1213969c45023c023905e4317d5831ad37efc19f54627c5d05bbf249dc"
+        }
+      ]
+    },
+    {
+      "id": "claim_d4187f59b56f4f628447409693dd7855",
+      "statement": "Already-seeded launches can fast-boot by reading only active-course section shells and the first section tree before frame one, while full seeding and secondary hydration continue after the first frame.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/app_startup.dart",
+          "version": "repo-file-v1:sha256:f6594fa6e7fbd3b6db9f41c4341580ab3fc6fecf9c6a0b39a2e840ca8ccf0855"
+        }
+      ]
+    },
+    {
+      "id": "claim_6dc3fab9da3c46a8898f0faad0d40e62",
+      "statement": "The app-wide provider graph requires getIt lookups to resolve the same stateful singleton instances received by constructor-injected collaborators, preventing split learner state.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/providers.dart",
+          "version": "repo-file-v1:sha256:841d95a1de59172c11c96ddf9b6d9bd0a406e3f66bc145e90aab7addeb9ae7be"
+        }
+      ]
+    },
+    {
+      "id": "claim_4d517fa2b61943f4a89436567196f373",
+      "statement": "CourseReadyGuard redirects Home to Splash until course shells are loaded, and the fast-boot path exists specifically to make normal already-seeded launches pass that guard on the first frame.",
+      "evidence": [
+        {
+          "resource": "repo://lib/routing/course_ready_guard.dart",
+          "version": "repo-file-v1:sha256:145d8ad7174c74d953c9f3097992c94419d94485f5873427b1239116821dc41f"
+        },
+        {
+          "resource": "repo://lib/routing/routing.dart",
+          "version": "repo-file-v1:sha256:0b44799279145a00b12abeba88b5d1c5860e257b2ae91d5c174ed1b1bcc857db"
+        }
+      ]
+    },
+    {
+      "id": "claim_f12e5c358cd1465195b4b641909217fe",
+      "statement": "The SQLite course database is the runtime cache and progress store rather than the authoring format; seeding, import, projection rebuild, and content-update paths must explicitly invalidate or refresh course caches.",
+      "evidence": [
+        {
+          "resource": "repo://lib/courses/course_loader.dart",
+          "version": "repo-file-v1:sha256:cf8312fd4d26a377cce878ffddd69bf6320856815a3f6718de8e5965777d8340"
+        },
+        {
+          "resource": "repo://lib/data/course_database_seeder.dart",
+          "version": "repo-file-v1:sha256:df2a777b8c280215e2657638597b73c930d56f2768faf50257b8219157e9836c"
+        },
+        {
+          "resource": "repo://lib/service/locator.dart",
+          "version": "repo-file-v1:sha256:bb6eab1213969c45023c023905e4317d5831ad37efc19f54627c5d05bbf249dc"
+        }
+      ]
+    },
+    {
+      "id": "claim_6f0059057d7d4c24b7663120aa4745f8",
+      "statement": "Course validation is shared across runtime content, AI-generated sections, and authoring tools so content does not become playable merely because one entry point skipped validation.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_pipeline.dart",
+          "version": "repo-file-v1:sha256:46565a1e35fa69864122001e54cf8e7339dfbfecd407373d0dda4a5d7716f5aa"
+        },
+        {
+          "resource": "repo://lib/courses/course_validator.dart",
+          "version": "repo-file-v1:sha256:1c170f543529fed2da6cddd61f12c720868995d64de53c685663e037b5664962"
+        },
+        {
+          "resource": "repo://tool/course_cli.py",
+          "version": "repo-file-v1:sha256:70946b1ec93067f971b5919a9c6c838c79c20dc0588265fe916efeceec20002b"
+        }
+      ]
+    },
+    {
+      "id": "claim_9fa1850f750a4bf0907d94e9c6dc6faf",
+      "statement": "Turna FSRS/SM-2 scheduling and Official Anki scheduling are separate authorities: Turna SRS owns built-in or projected course-item review, while the official engine owns formal scheduling for official Anki cards.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/review/official_anki_review_ledger.dart",
+          "version": "repo-file-v1:sha256:463c7fa40cdf77c7b127bb592aa132d2752e9c18eaccfffe76b0b2072bf6d634"
+        },
+        {
+          "resource": "repo://lib/core/fsrs_engine.dart",
+          "version": "repo-file-v1:sha256:b4cba802dbd850aeaedc222d5468bcc0ce75a59bebad5891c3cc683ba1c3acbc"
+        }
+      ]
+    },
+    {
+      "id": "claim_f04e73c9d6964fd8aba7325c22fe2508",
+      "statement": "AI feature providers own prompts and parsing while AiEngine owns transport/cache/stream/cancel behavior; conversational assistance does not write curriculum, practice generation writes AI-library rows, and textbook import enters course content only through validated save logic.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/ai/engine/ai_engine.dart",
+          "version": "repo-file-v1:sha256:763341694cd7529ee4b308b1c39ad2cbe029fc93b14b8ab6156a8f24670dbabf"
+        },
+        {
+          "resource": "repo://lib/application/ai/practice/ai_practice_job_queue.dart",
+          "version": "repo-file-v1:sha256:5c4afea83296df92a2ec967876aea8310e6a57010f2e56236fb92550f1160ed1"
+        },
+        {
+          "resource": "repo://lib/application/ai/textbook/textbook_import_provider.dart",
+          "version": "repo-file-v1:sha256:54bde788734ca4995a94b09dff93cba44c8c15faba2f5e54f74d7379af31b1b5"
+        }
+      ]
+    },
+    {
+      "id": "claim_02b4644191a24024aefbf205255dff0a",
+      "statement": "Backup, restore, migration, and Anki maintenance use explicit staging, ordering, leases, jobs, or audit state because course rows, collections, media, preferences, and generated content have different consistency boundaries.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/lifecycle/official_anki_maintenance.dart",
+          "version": "repo-file-v1:sha256:3ba5691d059b61e05b898e95c696472a9f11f7eb32a3bf52075b9e561d9137d2"
+        },
+        {
+          "resource": "repo://lib/application/maintenance/database_doctor_service.dart",
+          "version": "repo-file-v1:sha256:3bea391b1d2c8e3e82a7d4f5d5a81ae7c267a81a416dbbc1df48173af408e786"
+        },
+        {
+          "resource": "repo://lib/service/remote_backup/remote_backup_service.dart",
+          "version": "repo-file-v1:sha256:abd81f1bfe1fcf2d0319a7f82671094c960f43e49b22f84bb00afe9e7a5a10d2"
+        }
+      ]
+    },
+    {
+      "id": "claim_f2407ce2b3434399b9501424c3470c17",
+      "statement": "Android, iOS, and OHOS share the Flutter application but diverge in dependency overrides, native library packaging, reviewer presentation, and platform capability degradation.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/render/official_anki_reviewer_channel.dart",
+          "version": "repo-file-v1:sha256:e8ce5a8bec3068ab6d9cc79e65b30f047d12c0449b109f1663814ea6aadd7fae"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/README.md",
+          "version": "repo-file-v1:sha256:fa0353685c0c7ad801668f4a9f985104983245346154600fd642a745afa05f81"
+        },
+        {
+          "resource": "repo://pubspec.yaml",
+          "version": "repo-file-v1:sha256:fe94b720e7fd54d80d96b80f21695ebb3a235e2ee026c6aa651766c68c80b1b7"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

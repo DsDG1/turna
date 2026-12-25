@@ -285,16 +285,20 @@ class GemsProvider extends ChangeNotifier {
     await _mirrorProjection(ledger);
   }
 
+  IGemLedger? _migratedLedger;
+
   Future<void> _ensureLedgerMigrated(IGemLedger ledger) async {
+    if (identical(_migratedLedger, ledger)) return;
     final unlocked = appPrefs.preferences
         .getStringList(LocalStateKeys.cosmeticsUnlocked, defaultValue: const [])
         .getValue()
         .toSet()
       ..add(kAvatarRingMist);
-    await ledger.migrateFromPrefs(
+    final migrated = await ledger.migrateFromPrefs(
       prefsBalance: _readInt(LocalStateKeys.gems, 0),
       unlockedItemIds: unlocked,
     );
+    if (migrated) _migratedLedger = ledger;
   }
 
   Future<void> _recordAndMirror({

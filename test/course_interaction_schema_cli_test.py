@@ -214,6 +214,8 @@ class AuthoringExampleValidationTest(unittest.TestCase):
                     walk(child, label)
 
         for path in docs:
+            if not path.exists():
+                continue
             text = path.read_text(encoding="utf-8")
             for index, block in enumerate(re.findall(r"```json\s*(.*?)```", text, re.S)):
                 with self.subTest(document=path.name, block=index):

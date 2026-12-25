@@ -15,7 +15,7 @@ import 'package:flutter/services.dart';
 /// **Primary CTA:** always teal ([buttonGradient] = teal → tealLight).
 /// Clay is secondary brand only — markers, chips, brand strips; never main CTA fill.
 ///
-/// **Single source of truth** with GUI `tool/gui/src/theme_tokens.py` (BRAND_*).
+/// **Single source of truth** synced with `tool/gui_rs/crates/turna-gui/src/theme.rs` (BRAND_*).
 /// Scheme A locked: brandTeal = `#1F727E`. Brand tokens only — no legacy color aliases.
 ///
 /// **Dark mode is neutral black, not tinted.** The night background stack is a
@@ -776,8 +776,15 @@ class TurnaTheme {
     );
   }
 
+  static final Map<int, Color> _glassCalmCache = <int, Color>{};
+
   /// 混色前先降 accent 的饱和度。[glassChroma] 只动彩度，不动浓度。
   static Color _glassCalm(Color accent) {
+    final key = accent.toARGB32();
+    return _glassCalmCache[key] ??= _computeGlassCalm(accent);
+  }
+
+  static Color _computeGlassCalm(Color accent) {
     final hsl = HSLColor.fromColor(accent);
     return hsl
         .withSaturation((hsl.saturation * glassChroma).clamp(0.0, 1.0))

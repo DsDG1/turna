@@ -34,7 +34,7 @@ class AiPracticeGenerationException implements Exception {
 ///
 /// Network calls go through [AiEngine]; shape/normalization rules live in
 /// [AiPracticePipeline] / `AiPracticeNormalizer`. Borrows the core reliability
-/// patterns from `tool/gui`:
+/// patterns from `the retired Python editor`:
 ///   * deterministic pre-validation normalization (fixes template/item slips);
 ///   * FormatException-tolerant repair loop with temperature decay;
 ///   * automatic compact retry when a lesson hits output token truncation;
@@ -54,7 +54,7 @@ class AiPracticeGenerator {
   static const int _maxRepairs = 2;
 
   /// Temperature schedule across initial attempt + repair passes (mirrors
-  /// `tool/gui/src/backend/ai/validate_loop.py` temperature decay).
+  /// `the retired Python editor` temperature decay).
   static double _temperatureForAttempt(double base, int attempt) {
     final decayed = base - attempt * 0.18;
     return decayed < 0.05 ? 0.05 : decayed;
@@ -551,7 +551,7 @@ class AiPracticeGenerator {
     );
   }
 
-  /// Ported from `tool/gui/src/backend/ai/section_ops.py:fill_needs_review_resources`.
+  /// Ported from `the retired Python editor`.
   /// Best-effort single cheap JSON call that replaces `auto-fix` / empty
   /// translations; failures are logged and ignored so valid sections are never
   /// rejected over polish.

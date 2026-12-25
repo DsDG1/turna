@@ -152,8 +152,12 @@ def build_quality_report(course_dir: Path) -> dict[str, Any]:
                 {
                     "location": location,
                     "phases": len(phases),
-                    "missing_audio": sum(not str(phase.get("audioAsset") or "").strip() for phase in phases),
-                    "missing_transcript": sum(not str(phase.get("transcript") or "").strip() for phase in phases),
+                    "missing_audio": sum(
+                        not str(phase.get("audioAsset") or "").strip() for phase in phases
+                    ),
+                    "missing_transcript": sum(
+                        not str(phase.get("transcript") or "").strip() for phase in phases
+                    ),
                 }
             )
         if template == "reading":
@@ -171,10 +175,16 @@ def build_quality_report(course_dir: Path) -> dict[str, Any]:
         def walk_media(value: Any, loc: str) -> None:
             if isinstance(value, dict):
                 for field, child in value.items():
-                    if field in {"audioAsset", "imageAsset"} and isinstance(child, str) and child.strip():
+                    if (
+                        field in {"audioAsset", "imageAsset"}
+                        and isinstance(child, str)
+                        and child.strip()
+                    ):
                         values = [child]
                     elif field in {"audioAssets", "imageAssets"} and isinstance(child, list):
-                        values = [entry for entry in child if isinstance(entry, str) and entry.strip()]
+                        values = [
+                            entry for entry in child if isinstance(entry, str) and entry.strip()
+                        ]
                     else:
                         values = []
                     for asset in values:
@@ -182,7 +192,12 @@ def build_quality_report(course_dir: Path) -> dict[str, Any]:
                         key = (asset, kind)
                         row = media.setdefault(
                             key,
-                            {"asset": asset, "kind": kind, "exists": _media_exists(course_dir, asset, kind), "locations": set()},
+                            {
+                                "asset": asset,
+                                "kind": kind,
+                                "exists": _media_exists(course_dir, asset, kind),
+                                "locations": set(),
+                            },
                         )
                         row["locations"].add(loc)
                     walk_media(child, loc)
@@ -236,21 +251,71 @@ def render_quality_markdown(report: dict[str, Any]) -> str:
     lines.extend(["", "### Interaction items", "", "| type | count |", "|---|---:|"])
     for runtime_type, count in report["interaction_counts"].items():
         lines.append(f"| {runtime_type} | {count} |")
-    lines.extend(["", "### Vocabulary recurrence", "", "| word | first exposure | production | later lesson |", "|---|---|---|---|"])
+    lines.extend(
+        [
+            "",
+            "### Vocabulary recurrence",
+            "",
+            "| word | first exposure | production | later lesson |",
+            "|---|---|---|---|",
+        ]
+    )
     for word_id, row in report["words"].items():
-        lines.append(f"| {word_id} | {row['first'] or '—'} | {row['production'] or '—'} | {row['review'] or '—'} |")
-    lines.extend(["", "### Listening coverage", "", "| lesson | phases | missing audio | missing transcript |", "|---|---:|---:|---:|"])
+        lines.append(
+            f"| {word_id} | {row['first'] or '—'} | {row['production'] or '—'} | {row['review'] or '—'} |"
+        )
+    lines.extend(
+        [
+            "",
+            "### Listening coverage",
+            "",
+            "| lesson | phases | missing audio | missing transcript |",
+            "|---|---:|---:|---:|",
+        ]
+    )
     for row in report["listening"]:
-        lines.append(f"| {row['location']} | {row['phases']} | {row['missing_audio']} | {row['missing_transcript']} |")
-    lines.extend(["", "### Reading coverage", "", "| lesson | paragraphs | linked words | missing links |", "|---|---:|---:|---|"])
+        lines.append(
+            f"| {row['location']} | {row['phases']} | {row['missing_audio']} | {row['missing_transcript']} |"
+        )
+    lines.extend(
+        [
+            "",
+            "### Reading coverage",
+            "",
+            "| lesson | paragraphs | linked words | missing links |",
+            "|---|---:|---:|---|",
+        ]
+    )
     for row in report["reading"]:
-        lines.append(f"| {row['location']} | {row['paragraphs']} | {row['linked_words']} | {', '.join(row['missing_links']) or '—'} |")
-    lines.extend(["", "### Review pools", "", "| lesson | pool | min | max | terms not seen before |", "|---|---:|---:|---:|---|"])
+        lines.append(
+            f"| {row['location']} | {row['paragraphs']} | {row['linked_words']} | {', '.join(row['missing_links']) or '—'} |"
+        )
+    lines.extend(
+        [
+            "",
+            "### Review pools",
+            "",
+            "| lesson | pool | min | max | terms not seen before |",
+            "|---|---:|---:|---:|---|",
+        ]
+    )
     for row in report["reviews"]:
-        lines.append(f"| {row['location']} | {row['pool']} | {row['min']} | {row['max']} | {', '.join(row['unknown']) or '—'} |")
-    lines.extend(["", "### Media existence", "", "| asset | kind | status | referenced in |", "|---|---|---|---|"])
+        lines.append(
+            f"| {row['location']} | {row['pool']} | {row['min']} | {row['max']} | {', '.join(row['unknown']) or '—'} |"
+        )
+    lines.extend(
+        [
+            "",
+            "### Media existence",
+            "",
+            "| asset | kind | status | referenced in |",
+            "|---|---|---|---|",
+        ]
+    )
     for row in report["media"]:
         status = "external" if row["exists"] is None else ("ok" if row["exists"] else "missing")
-        lines.append(f"| {row['asset']} | {row['kind']} | {status} | {'; '.join(sorted(row['locations']))} |")
+        lines.append(
+            f"| {row['asset']} | {row['kind']} | {status} | {'; '.join(sorted(row['locations']))} |"
+        )
     lines.append("")
     return "\n".join(lines)

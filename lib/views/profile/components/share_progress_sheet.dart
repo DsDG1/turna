@@ -15,6 +15,7 @@ import 'package:turna/core/text_styles.dart';
 import 'package:turna/core/theme.dart';
 import 'package:turna/core/turna_icon_id.dart';
 import 'package:turna/domain/auth/local_user.dart';
+import 'package:turna/domain/game/user_game_state.dart';
 import 'package:turna/l10n/app_strings.dart';
 import 'package:turna/views/profile/components/share_progress_card.dart';
 import 'package:turna/views/profile/utils/share_image_generator.dart';
@@ -46,17 +47,24 @@ class _ShareProgressBody extends StatefulWidget {
 class _ShareProgressBodyState extends State<_ShareProgressBody> {
   final ShareProgressImageGenerator _generator = ShareProgressImageGenerator();
   bool _sharing = false;
+  Future<UserGameState>? _gameStateFuture;
+  Future<int>? _gemsFuture;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _gameStateFuture ??= context.read<GameProvider>().getUserGameStateOnce();
+    _gemsFuture ??= _initialGems(context.read<GemsProvider>());
+  }
 
   @override
   Widget build(BuildContext context) {
     final settings = readOptionalProvider<SettingsProvider>(context);
     final LocalUser user = ProfilePrefsFacade.currentUser(settings: settings);
     final languageProvider = context.read<LanguageProvider>();
-    final gameProvider = context.read<GameProvider>();
-    final gemsProvider = context.read<GemsProvider>();
 
-    return FutureBuilder(
-      future: gameProvider.getUserGameStateOnce(),
+    return FutureBuilder<UserGameState>(
+      future: _gameStateFuture,
       builder: (context, stateSnapshot) {
         final gameState = stateSnapshot.data;
         final streak = gameState?.streak ?? 0;
@@ -65,7 +73,7 @@ class _ShareProgressBodyState extends State<_ShareProgressBody> {
         final perfectLessons = gameState?.perfectLessons ?? 0;
 
         return FutureBuilder<int>(
-          future: _initialGems(gemsProvider),
+          future: _gemsFuture,
           builder: (context, gemsSnapshot) {
             final gems = gemsSnapshot.data ?? 0;
 

@@ -195,16 +195,30 @@ class WeakWordQuizAssembler {
     required Random random,
   }) {
     final distractors = <String>{};
-    final candidates = vocabPool
-        .where((v) => v.id != excludeId && v.translation != correct)
-        .map((v) => v.translation)
-        .where((t) => t.isNotEmpty)
-        .toList()
-      ..shuffle(random);
-
-    for (final t in candidates) {
-      if (distractors.length >= 3) break;
-      distractors.add(t);
+    final poolLen = vocabPool.length;
+    if (poolLen > 12) {
+      // O(1) expected-time rejection sampling avoids filtering & shuffling the
+      // entire vocabulary pool for every question.
+      final maxProbes = poolLen < 48 ? poolLen * 2 : 48;
+      for (var i = 0; i < maxProbes && distractors.length < 3; i++) {
+        final v = vocabPool[random.nextInt(poolLen)];
+        if (v.id == excludeId) continue;
+        final t = v.translation;
+        if (t.isEmpty || t == correct) continue;
+        distractors.add(t);
+      }
+    }
+    if (distractors.length < 3) {
+      final candidates = vocabPool
+          .where((v) => v.id != excludeId && v.translation != correct)
+          .map((v) => v.translation)
+          .where((t) => t.isNotEmpty)
+          .toList()
+        ..shuffle(random);
+      for (final t in candidates) {
+        if (distractors.length >= 3) break;
+        distractors.add(t);
+      }
     }
 
     // Pad if vocab too small.

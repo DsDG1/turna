@@ -510,68 +510,78 @@ class ReportHeatmap extends StatelessWidget {
     final accentColor = accent ?? TurnaTheme.brandTeal;
     final track = TurnaTheme.dividerBg(context);
     final rows = (levels.length / columns).ceil();
+    // Precompute the 5-level BoxDecorations ONCE instead of calling
+    // Theme.of(context) and allocating new BoxDecorations 378 times, and
+    // eliminate all 378 unnecessary Builder wrappers while preserving exact
+    // per-cell Semantics widgets for screen readers & tests.
+    const alphas = [0.0, 0.18, 0.38, 0.62, 0.88];
+    final decorations = List<BoxDecoration>.generate(
+      5,
+      (lvl) => BoxDecoration(
+        color: lvl == 0
+            ? track
+            : TurnaTheme.softTint(context, accentColor, alpha: alphas[lvl]),
+        borderRadius: TurnaTheme.borderRadius,
+      ),
+      growable: false,
+    );
+    final gapBox = SizedBox(width: gap);
+    final len = levels.length;
+    final labelFn = cellLabel;
 
     return Semantics(
       label: semanticsLabel,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var r = 0; r < rows; r++)
-            Padding(
-              padding: EdgeInsets.only(bottom: r == rows - 1 ? 0 : gap),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (var c = 0; c < columns; c++) ...[
-                    if (c > 0) SizedBox(width: gap),
-                    Builder(
-                      builder: (context) {
-                        final index = r * columns + c;
-                        final level = index < levels.length ? levels[index] : 0;
-                        final cell = Container(
-                          width: cellSize,
-                          height: cellSize,
-                          decoration: BoxDecoration(
-                            color: _cellColor(
-                              context,
-                              track,
-                              accentColor,
-                              level,
-                            ),
-                            borderRadius: TurnaTheme.borderRadius,
-                          ),
-                        );
-                        final raw = cellLabel?.call(index, level);
-                        final label = raw == null || raw.isEmpty ? null : raw;
-                        return label == null
-                            ? cell
-                            : Semantics(
-                                // container：逐格成为独立语义节点，否则会被
-                                // 合并进父级、逐日粒度丢失。
-                                container: true,
-                                label: label,
-                                excludeSemantics: true,
-                                child: cell,
-                              );
-                      },
-                    ),
+      child: RepaintBoundary(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var r = 0; r < rows; r++)
+              Padding(
+                padding: EdgeInsets.only(bottom: r == rows - 1 ? 0 : gap),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var c = 0; c < columns; c++) ...[
+                      if (c > 0) gapBox,
+                      _buildCell(
+                        r * columns + c,
+                        len,
+                        decorations,
+                        labelFn,
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
-  /// 档位 → 色值。0 = 轨道；1–4 走 [TurnaTheme.softTint] 阶梯（浅色罩白、
-  /// 深色罩暗面，同一条主题感知混色）。
-  Color _cellColor(BuildContext context, Color track, Color accent, int level) {
-    if (level <= 0) return track;
-    const alphas = [0.0, 0.18, 0.38, 0.62, 0.88];
-    // 数据侧不保证截断，这里防御 0–4 之外的档位。
-    final clamped = level.clamp(0, 4);
-    return TurnaTheme.softTint(context, accent, alpha: alphas[clamped]);
+  Widget _buildCell(
+    int index,
+    int len,
+    List<BoxDecoration> decorations,
+    String Function(int index, int level)? labelFn,
+  ) {
+    final level = index < len ? levels[index] : 0;
+    final clamped = level <= 0 ? 0 : (level > 4 ? 4 : level);
+    final cell = Container(
+      width: cellSize,
+      height: cellSize,
+      decoration: decorations[clamped],
+    );
+    if (labelFn == null) return cell;
+    final raw = labelFn(index, level);
+    if (raw.isEmpty) return cell;
+    return Semantics(
+      // container：逐格成为独立语义节点，否则会被合并进父级、逐日粒度丢失。
+      container: true,
+      label: raw,
+      excludeSemantics: true,
+      child: cell,
+    );
   }
 }
 

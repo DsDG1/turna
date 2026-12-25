@@ -9,6 +9,7 @@ import 'package:streaming_shared_preferences/streaming_shared_preferences.dart';
 // Project imports:
 import 'package:turna/application/grammar_review_provider.dart';
 import 'package:turna/application/srs_provider.dart';
+import 'package:turna/application/update/remote_config_store.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/domain/auth/local_user.dart';
 import 'package:turna/service/locator.dart';
@@ -95,37 +96,29 @@ class SettingsProvider extends ChangeNotifier {
   }
 
   void _load() {
-    _soundEffectsEnabled = _appPrefs.preferences
-        .getBool(LocalStateKeys.soundEffects, defaultValue: true)
-        .getValue();
-    _hapticFeedbackEnabled = _appPrefs.preferences
-        .getBool(LocalStateKeys.haptic, defaultValue: true)
-        .getValue();
-    _ttsSpeed = _appPrefs.preferences
-        .getDouble(LocalStateKeys.ttsSpeed, defaultValue: 1.0)
-        .getValue();
-    _ttsFeatureEnabled = _appPrefs.preferences
-        .getBool(LocalStateKeys.ttsFeatureEnabled, defaultValue: false)
-        .getValue();
-    _readAloudExercisesEnabled = _appPrefs.preferences
-        .getBool(LocalStateKeys.readAloudExercisesEnabled, defaultValue: false)
-        .getValue();
-    _dailyReminderEnabled = _appPrefs.preferences
-        .getBool(LocalStateKeys.dailyReminderEnabled, defaultValue: false)
-        .getValue();
-    _dailyReminderHour = _appPrefs.preferences
-        .getInt(LocalStateKeys.dailyReminderHour, defaultValue: 19)
-        .getValue();
-    _dailyReminderMinute = _appPrefs.preferences
-        .getInt(LocalStateKeys.dailyReminderMinute, defaultValue: 0)
-        .getValue();
-    _autoRotateEnabled = _appPrefs.preferences
-        .getBool(LocalStateKeys.autoRotate, defaultValue: false)
-        .getValue();
-    _srsDesiredRetention = _appPrefs.preferences
-        .getDouble(LocalStateKeys.srsDesiredRetention, defaultValue: 0.9)
-        .getValue()
-        .clamp(0.8, 0.95);
+    _soundEffectsEnabled =
+        _readBool(LocalStateKeys.soundEffects, compiledDefault: true);
+    _hapticFeedbackEnabled =
+        _readBool(LocalStateKeys.haptic, compiledDefault: true);
+    _ttsSpeed = _readDouble(LocalStateKeys.ttsSpeed, compiledDefault: 1.0);
+    _ttsFeatureEnabled =
+        _readBool(LocalStateKeys.ttsFeatureEnabled, compiledDefault: false);
+    _readAloudExercisesEnabled = _readBool(
+      LocalStateKeys.readAloudExercisesEnabled,
+      compiledDefault: false,
+    );
+    _dailyReminderEnabled =
+        _readBool(LocalStateKeys.dailyReminderEnabled, compiledDefault: false);
+    _dailyReminderHour =
+        _readInt(LocalStateKeys.dailyReminderHour, compiledDefault: 19);
+    _dailyReminderMinute =
+        _readInt(LocalStateKeys.dailyReminderMinute, compiledDefault: 0);
+    _autoRotateEnabled =
+        _readBool(LocalStateKeys.autoRotate, compiledDefault: false);
+    _srsDesiredRetention = _readDouble(
+      LocalStateKeys.srsDesiredRetention,
+      compiledDefault: 0.9,
+    ).clamp(0.8, 0.95);
     _hasCustomFsrsWeights = _appPrefs.preferences
         .getString(LocalStateKeys.srsFsrsParameters, defaultValue: '')
         .getValue()
@@ -136,14 +129,86 @@ class SettingsProvider extends ChangeNotifier {
     _fsrsOptimizedReviews = _appPrefs.preferences
         .getInt(LocalStateKeys.srsFsrsOptimizedReviews, defaultValue: 0)
         .getValue();
-    _ankiForceDisableJs = _appPrefs.preferences
-        .getBool(LocalStateKeys.ankiForceDisableJs, defaultValue: false)
-        .getValue();
-    final stored = _appPrefs.preferences
-        .getInt(LocalStateKeys.reviewBatchSize, defaultValue: 25)
-        .getValue();
+    _ankiForceDisableJs =
+        _readBool(LocalStateKeys.ankiForceDisableJs, compiledDefault: false);
+    final stored =
+        _readInt(LocalStateKeys.reviewBatchSize, compiledDefault: 25);
     _reviewBatchSize =
         (stored == 20 || stored == 25 || stored == 30) ? stored : 25;
+  }
+
+  // Precedence for compiled settings: explicit local value -> remote default
+  // (active signed config) -> compiled default. A value equal to the compiled
+  // default only counts as explicit when a setter marker was recorded.
+  bool _readBool(String key, {required bool compiledDefault}) {
+    final stored = _appPrefs.preferences
+        .getBool(key, defaultValue: compiledDefault)
+        .getValue();
+    if (stored != compiledDefault || _appPrefs.isExplicitlySet(key)) {
+      return stored;
+    }
+    final remote = _remoteDefaultFor(key);
+    return remote is bool ? remote : compiledDefault;
+  }
+
+  int _readInt(String key, {required int compiledDefault}) {
+    final stored = _appPrefs.preferences
+        .getInt(key, defaultValue: compiledDefault)
+        .getValue();
+    if (stored != compiledDefault || _appPrefs.isExplicitlySet(key)) {
+      return stored;
+    }
+    final remote = _remoteDefaultFor(key);
+    return remote is int ? remote : compiledDefault;
+  }
+
+  double _readDouble(String key, {required double compiledDefault}) {
+    final stored = _appPrefs.preferences
+        .getDouble(key, defaultValue: compiledDefault)
+        .getValue();
+    if (stored != compiledDefault || _appPrefs.isExplicitlySet(key)) {
+      return stored;
+    }
+    final remote = _remoteDefaultFor(key);
+    return remote is num ? remote.toDouble() : compiledDefault;
+  }
+
+  Object? _remoteDefaultFor(String key) {
+    if (!getIt.isRegistered<RemoteConfigStore>()) return null;
+    return getIt<RemoteConfigStore>().remoteDefault(key);
+  }
+
+  /// Current compiled setting value for a remote setting id, used by remote
+  /// visibility conditions that compare against a compiled setting.
+  Object? compiledValueFor(String id) {
+    switch (id) {
+      case LocalStateKeys.soundEffects:
+        return _soundEffectsEnabled;
+      case LocalStateKeys.haptic:
+        return _hapticFeedbackEnabled;
+      case LocalStateKeys.ttsSpeed:
+        return _ttsSpeed;
+      case LocalStateKeys.ttsFeatureEnabled:
+        return _ttsFeatureEnabled;
+      case LocalStateKeys.readAloudExercisesEnabled:
+        return _readAloudExercisesEnabled;
+      case LocalStateKeys.dailyReminderEnabled:
+        return _dailyReminderEnabled;
+      case LocalStateKeys.dailyReminderHour:
+        return _dailyReminderHour;
+      case LocalStateKeys.dailyReminderMinute:
+        return _dailyReminderMinute;
+      case LocalStateKeys.autoRotate:
+        return _autoRotateEnabled;
+      case LocalStateKeys.srsDesiredRetention:
+        return _srsDesiredRetention;
+      case LocalStateKeys.ankiForceDisableJs:
+        return _ankiForceDisableJs;
+      case LocalStateKeys.reviewBatchSize:
+        return _reviewBatchSize;
+      default:
+        return null;
+    }
   }
 
   /// Re-reads every persisted setting and notifies listeners. Used after a

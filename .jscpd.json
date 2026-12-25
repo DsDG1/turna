@@ -1,0 +1,23 @@
+{
+  "threshold": 2,
+  "reporters": ["console"],
+  "gitignore": true,
+  "absolute": true,
+  "minLines": 30,
+  "minTokens": 120,
+  "format": ["dart", "python", "rust", "typescript", "javascript", "markdown"],
+  "ignore": [
+    "**/node_modules/**",
+    "**/.dart_tool/**",
+    "**/build/**",
+    "**/dist/**",
+    "**/third_party/**",
+    "**/native/turna_anki_core/anki/**",
+    "**/lib/gen/**",
+    "**/*.g.dart",
+    "**/*.freezed.dart",
+    "**/*.gr.dart",
+    "**/test/fixtures/**",
+    "**/openwiki/**"
+  ]
+}

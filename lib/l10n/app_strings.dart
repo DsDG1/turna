@@ -2851,4 +2851,95 @@ class AppStrings {
       '$received / $total 字节';
 
   static String cosmeticCompletionStaticLabel(String label) => '$label（静态效果）';
+
+  // ── Signed remote updates ──
+  static String get settingsAdvancedAppUpdatesTitle => '应用更新';
+  static String get settingsAdvancedAppUpdatesSubtitle => '更新通道、版本检查与回滚';
+  static String get appUpdatesTitle => '应用更新';
+  static String get appUpdatesSubtitle => '从云端通道获取签名更新';
+  static String get appUpdatesChannelLabel => '更新通道';
+  static String get appUpdatesLastCheckLabel => '上次检查';
+  static String get appUpdatesMediaCacheLabel => '媒体缓存';
+  static String appUpdatesMediaCacheSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  static String get appUpdatesNotesLabel => '更新说明';
+  static String get appUpdatesCheckNow => '检查更新';
+  static String get appUpdatesPreview => '预览';
+  static String get appUpdatesApplyPending => '应用待定更新';
+  static String get appUpdatesRollback => '回滚上一版本';
+  static String get appUpdatesBuiltinVersion => '内置版本';
+  static String get appUpdatesNotChecked => '尚未检查';
+  static String get appUpdatesAutoApply => '自动下载并应用';
+  static String get appUpdatesDevSection => '开发通道（仅调试可用）';
+  static String get appUpdatesDevEndpointLabel => '开发通道地址';
+  static String get appUpdatesSaveEndpoint => '保存地址';
+  static String get appUpdatesDeviceIdLabel => '设备 ID';
+  static String get appUpdatesPhaseChecking => '正在检查更新…';
+  static String get appUpdatesPhaseDownloading => '正在下载更新…';
+  static String get appUpdatesPhaseValidating => '正在校验更新…';
+  static String get appUpdatesPhaseApplying => '正在应用更新…';
+  static String get appUpdatesPhaseRollingBack => '正在回滚…';
+  static String appUpdatesProgress(int received, int total) =>
+      total > 0 ? '$received / $total 字节' : '$received 字节';
+
+  // ── Version, sync & native package updates ──
+  static String get appUpdatesCompositeVersionLabel => '完整版本';
+  static String get appUpdatesCodePatchSectionTitle => '代码补丁';
+  static String get appUpdatesSyncNow => '立即同步指令与代码补丁';
+  static String get appUpdatesSyncing => '正在同步…';
+  static String get appUpdatesLastSyncLabel => '上次同步';
+  static String get appUpdatesSyncFailedHint => '同步未完成，请检查网络后重试';
+  static String get appUpdatesSyncDone => '已完成一次更新同步';
+  static String get appUpdatesNativeSectionTitle => '完整安装包更新';
+  static String get appUpdatesNativeTargetLabel => '目标版本';
+  static String appUpdatesNativeTargetVersion(String version, int? build) =>
+      build == null ? version : '$version ($build)';
+  static String appUpdatesNativeTargetBuild(int build) => 'Build $build';
+  static String get appUpdatesNativeStatusAvailable => '发现新版本完整安装包';
+  static String get appUpdatesNativeStatusDownloading => '正在下载安装包';
+  static String get appUpdatesNativeStatusReady => '安装包已下载并校验完成';
+  static String get appUpdatesNativeStatusInstalling => '正在调起系统安装器…';
+  static String get appUpdatesNativeStatusInstallIntent => '已交给系统安装器，请按提示完成安装';
+  static String get appUpdatesNativeStatusStore => '新版本需前往应用商店或下载页获取';
+  static String get appUpdatesNativeStatusStoreOpened => '已打开商店/下载页，完成后请返回 App';
+  static String get appUpdatesNativeStatusFailed => '安装包下载或安装失败，请重试';
+  static String appUpdatesNativeErrorCode(String code) => '错误代码：$code';
+  static String appUpdatesNativeProgressPercent(int percent) =>
+      '下载进度 $percent%';
+  static String get appUpdatesNativeDownload => '下载完整安装包';
+  static String get appUpdatesNativeRetryDownload => '重试下载';
+  static String get appUpdatesNativeInstallNow => '安装新版本';
+  static String get appUpdatesNativeOpenStore => '打开应用商店/下载页';
+  static String get appUpdatesNativeInstallNote =>
+      '安装需系统确认且安装后重启 App 生效，安装前会校验安装包完整性与签名证书';
+  static String get appUpdatesPermissionNote =>
+      '若系统提示需要“安装未知来源应用”权限，请在系统设置中允许后返回重试安装';
+  static String get appUpdatesNativeMandatoryBanner =>
+      '重要版本更新：建议尽快升级完整安装包。此提示不会中断当前使用，安装仍需系统确认并在重启后生效。';
+  static String get appUpdatesNativeStoreOpenFailed => '无法打开商店或下载链接，请稍后重试';
+
+  // ── Remote-defined settings ──
+  static String get settingsRemoteSectionTitle => '云端设置';
+  static String get settingsRemoteReset => '恢复默认';
+  static String get settingsRemoteOutOfRangeNote => '当前值与云端推荐范围不同，已保留本地选择。';
+
+  // ── Declarative feature bundles ──
+  static String get featureEntriesSectionTitle => '云端功能';
+  static String get featurePageUnavailableTitle => '功能不可用';
+  static String get featurePageMissingTitle => '找不到页面';
+  static String get featurePageMissingBody => '该功能页已不可用或尚未加载。';
+  static String get featureUnsupportedBlockTitle => '无法显示的内容';
+  static String featureUnsupportedBlock(String kind) => '暂不支持的内容类型：$kind';
+  static String get featureSelfCheckCorrect => '回答正确';
+  static String get featureSelfCheckIncorrect => '回答不正确';
+  static String get featureOpenUrlConfirmTitle => '打开外部链接？';
+  static String featureOpenUrlConfirmMessage(String url) => '将使用外部浏览器打开：$url';
+  static String get featureOpenUrlAction => '打开';
+  static String get featureSettingApplied => '设置已更新';
+  static String get featureSettingRejected => '当前设置不可用';
+  static String get featureActionUnavailable => '该操作暂不可用';
 }

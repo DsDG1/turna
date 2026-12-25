@@ -204,6 +204,9 @@ abstract class SrsQueueProvider extends ChangeNotifier {
   DateTime? _cachedDueValidUntil;
   bool _loaded = false;
 
+  /// Whether [ensureLoaded] has completed for the current language filter.
+  bool get isLoaded => _loaded;
+
   /// Monotonic token bumped by [setLanguageFilter] and [reloadFromStorage].
   /// A hydration run or in-flight grade started under an older token discards
   /// its result — a slow load for language A must not merge into the cache
@@ -829,6 +832,22 @@ abstract class SrsQueueProvider extends ChangeNotifier {
   Future<void> persist(Map<String, SrsWord> map) async {
     _commit(map);
     await _writeBatch(map.values, languageCode: _languageFilter);
+    _bumpReviewDataRevision();
+  }
+
+  /// Persist a single modified [word] without rewriting the entire queue table.
+  @protected
+  Future<void> persistOne(Map<String, SrsWord> map, SrsWord word) async {
+    _commit(map);
+    try {
+      await srsDao.upsert(
+        queueId,
+        word,
+        languageCode: languageFilter,
+      );
+    } catch (e, st) {
+      logger.w('$logTag persistOne failed: $e', stackTrace: st);
+    }
     _bumpReviewDataRevision();
   }
 

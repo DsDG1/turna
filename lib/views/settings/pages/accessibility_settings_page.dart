@@ -8,6 +8,7 @@ import 'package:auto_route/auto_route.dart';
 import 'package:turna/application/settings/settings_destination.dart';
 import 'package:turna/core/turna_icon_id.dart';
 import 'package:turna/l10n/app_strings.dart';
+import 'package:turna/views/settings/components/remote_settings_section.dart';
 import 'package:turna/views/settings/components/settings_accessibility_section.dart';
 import 'package:turna/views/settings/components/settings_common.dart';
 import 'package:turna/views/settings/pages/settings_category_body.dart';
@@ -46,7 +47,7 @@ class AccessibilitySettingsPage extends StatelessWidget {
                 const SettingsFocusModeTile(),
               ],
             ),
-            const SizedBox(height: 24),
+            const RemoteSettingsSection(destinationId: 'accessibility'),
           ],
         ),
       ),

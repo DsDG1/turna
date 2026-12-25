@@ -102,9 +102,13 @@ class MistakeProvider extends ChangeNotifier {
       await _migratePrefsIfNeeded();
       final repo = _repo;
       if (repo != null) {
-        _cached = await repo.load(_languageCode);
-        _dailyCountsCache = await repo.loadDailyCounts(_languageCode);
-        _masteredTotalCache = await repo.loadMasteredTotal(_languageCode);
+        final (entries, aggregates) = await (
+          repo.load(_languageCode),
+          repo.loadAggregates(_languageCode),
+        ).wait;
+        _cached = entries;
+        _dailyCountsCache = aggregates.dailyCounts;
+        _masteredTotalCache = aggregates.masteredTotal;
         _cachedView = List.unmodifiable(_cached!);
       } else {
         _readPrefsIntoCache();

@@ -79,6 +79,7 @@ class ProgressProvider extends ChangeNotifier {
   void dispose() {
     _subscription?.cancel();
     _subscription = null;
+    _lessonProgress?.removeListener(notifyListeners);
     super.dispose();
   }
 }

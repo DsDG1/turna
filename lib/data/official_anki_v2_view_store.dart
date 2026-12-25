@@ -237,6 +237,48 @@ class OfficialAnkiV2ViewStore implements IOfficialAnkiV2ViewStore {
     }, const <OfficialAnkiV2ViewRow>[]);
   }
 
+  /// SQL 侧按课时聚合树壳行，避免把数万张卡行全量物化回主 isolate。
+  @override
+  Future<List<OfficialAnkiV2LessonShellRow>> treeLessonShells({
+    Set<String>? sourceIds,
+  }) {
+    if (sourceIds != null && sourceIds.isEmpty) {
+      return Future.value(const <OfficialAnkiV2LessonShellRow>[]);
+    }
+    return _readView(() async {
+      final hasFilter = sourceIds != null && sourceIds.isNotEmpty;
+      final whereClause = hasFilter
+          ? 'WHERE source_id IN (${List.filled(sourceIds.length, '?').join(',')}) '
+          : '';
+      final rows = await course
+          .customSelect(
+            'SELECT source_id, section_id, unit_id, MIN(unit_key) AS unit_key, '
+            'lesson_id, MIN(lesson_key) AS lesson_key, MIN(card_id) AS first_card_id '
+            'FROM anki_course_tree_view '
+            '$whereClause'
+            'GROUP BY source_id, section_id, unit_id, lesson_id '
+            'ORDER BY source_id, section_id, first_card_id',
+            variables: [
+              if (hasFilter)
+                for (final id in sourceIds) Variable.withString(id),
+            ],
+          )
+          .get();
+      return [
+        for (final row in rows)
+          OfficialAnkiV2LessonShellRow(
+            sourceId: row.read<String>('source_id'),
+            sectionId: row.read<String>('section_id'),
+            unitId: row.read<String>('unit_id'),
+            unitKey: row.read<String>('unit_key'),
+            lessonId: row.read<String>('lesson_id'),
+            lessonKey: row.read<String>('lesson_key'),
+            firstCardId: row.read<int>('first_card_id'),
+          ),
+      ];
+    }, const <OfficialAnkiV2LessonShellRow>[]);
+  }
+
   OfficialAnkiV2ViewRow _rowFromQuery(QueryRow row) {
     return OfficialAnkiV2ViewRow(
       sourceId: row.read<String>('source_id'),

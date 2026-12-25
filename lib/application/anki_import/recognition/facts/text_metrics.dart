@@ -9,8 +9,29 @@ class CardText {
   );
 
   static final RegExp _htmlTagRegex = RegExp(r'<[^>]+>');
+  static final RegExp _brTagRegex = RegExp(r'<br\s*/?>', caseSensitive: false);
   static final RegExp _numericEntityRegex =
       RegExp(r'&#(?:x([0-9a-fA-F]+)|([0-9]+));');
+  static final RegExp _soundTagOnlyRegex = RegExp(r'\[sound:[^\]]+\]');
+  static final RegExp _multiSpaceRegex = RegExp(r'\s+');
+  static final RegExp _pathSepRegex = RegExp(r'[/\\]');
+  static final RegExp _soundExtractRegex = RegExp(
+    r'\[sound:([^\]\r\n]+)\]',
+    caseSensitive: false,
+  );
+  static final RegExp _avPlayExtractRegex = RegExp(
+    r'\[anki:play:[^\]]*?:([^\]\r\n]+)\]',
+    caseSensitive: false,
+  );
+  static final RegExp _imgExtractRegex = RegExp(
+    r'''<img[^>]+src=["']([^"'>\s]+)["']''',
+    caseSensitive: false,
+  );
+  static final RegExp _customImgExtractRegex = RegExp(
+    r'\[image:([^\]\r\n]+)\]',
+    caseSensitive: false,
+  );
+  static final RegExp _sentencePunctRegex = RegExp(r'[。！？!?]');
 
   static String _decodeNumericEntity(Match m) {
     final hex = m.group(1);
@@ -27,23 +48,30 @@ class CardText {
 
   /// Strip HTML tags and decode common HTML entities.
   static String stripHtml(String html) {
-    return html
-        .replaceAll(_soundMarkerRegex, '')
-        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
-        .replaceAll(_htmlTagRegex, '')
-        // Mirror core stripHtml's numeric decoding (İ = &#304; / &#x130;):
-        // recognition metrics must see the same text TTS reads.
-        .replaceAllMapped(_numericEntityRegex, _decodeNumericEntity)
-        .replaceAll('&nbsp;', ' ')
-        .replaceAll('&lt;', '<')
-        .replaceAll('&gt;', '>')
-        .replaceAll('&quot;', '"')
-        .replaceAll('&#39;', "'")
-        .replaceAll('&apos;', "'")
-        // &amp; decodes LAST: decoding it earlier would double-unescape
-        // sequences like `&amp;lt;` (literal "&lt;") into "<".
-        .replaceAll('&amp;', '&')
-        .trim();
+    if (html.isEmpty) return '';
+    var t = html;
+    if (t.contains('[')) {
+      t = t.replaceAll(_soundMarkerRegex, '');
+    }
+    if (t.contains('<')) {
+      t = t.replaceAll(_brTagRegex, '\n').replaceAll(_htmlTagRegex, '');
+    }
+    if (t.contains('&')) {
+      // Mirror core stripHtml's numeric decoding (İ = &#304; / &#x130;):
+      // recognition metrics must see the same text TTS reads.
+      t = t
+          .replaceAllMapped(_numericEntityRegex, _decodeNumericEntity)
+          .replaceAll('&nbsp;', ' ')
+          .replaceAll('&lt;', '<')
+          .replaceAll('&gt;', '>')
+          .replaceAll('&quot;', '"')
+          .replaceAll('&#39;', "'")
+          .replaceAll('&apos;', "'")
+          // &amp; decodes LAST: decoding it earlier would double-unescape
+          // sequences like `&amp;lt;` (literal "&lt;") into "<".
+          .replaceAll('&amp;', '&');
+    }
+    return t.trim();
   }
 
   /// Whether [text] contains HTML tags or sound markers.
@@ -55,16 +83,15 @@ class CardText {
 
   /// Collapse whitespace and strip tags/sound markers to one plain line.
   static String shortText(String raw) {
-    return raw
-        .replaceAll(_htmlTagRegex, ' ')
-        .replaceAll(RegExp(r'\[sound:[^\]]+\]'), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
+    var t = raw;
+    if (t.contains('<')) t = t.replaceAll(_htmlTagRegex, ' ');
+    if (t.contains('[sound:')) t = t.replaceAll(_soundTagOnlyRegex, '');
+    return t.replaceAll(_multiSpaceRegex, ' ').trim();
   }
 
   /// Safe media basename without directory traversal or schemes.
   static String? safeMediaName(String raw) {
-    final name = raw.trim().split(RegExp(r'[/\\]')).last;
+    final name = raw.trim().split(_pathSepRegex).last;
     if (name.isEmpty) return null;
     if (name.contains('://') || name.startsWith('file:')) return null;
     if (name.contains('..')) return null;
@@ -73,31 +100,24 @@ class CardText {
 
   /// Extract audio filename from `[sound:...]` or `[anki:play:...]`.
   static String? extractAudioFilename(String raw) {
-    final sound = RegExp(
-      r'\[sound:([^\]\r\n]+)\]',
-      caseSensitive: false,
-    ).firstMatch(raw);
+    if (!raw.contains('[')) return null;
+    final sound = _soundExtractRegex.firstMatch(raw);
     if (sound != null) return safeMediaName(sound.group(1)!);
-    final av = RegExp(
-      r'\[anki:play:[^\]]*?:([^\]\r\n]+)\]',
-      caseSensitive: false,
-    ).firstMatch(raw);
+    final av = _avPlayExtractRegex.firstMatch(raw);
     if (av != null) return safeMediaName(av.group(1)!);
     return null;
   }
 
   /// Extract image filename from `<img src="...">` or `[image:...]`.
   static String? extractImageFilename(String raw) {
-    final img = RegExp(
-      r'''<img[^>]+src=["']([^"'>\s]+)["']''',
-      caseSensitive: false,
-    ).firstMatch(raw);
-    if (img != null) return safeMediaName(img.group(1)!);
-    final customImg = RegExp(
-      r'\[image:([^\]\r\n]+)\]',
-      caseSensitive: false,
-    ).firstMatch(raw);
-    if (customImg != null) return safeMediaName(customImg.group(1)!);
+    if (raw.contains('<')) {
+      final img = _imgExtractRegex.firstMatch(raw);
+      if (img != null) return safeMediaName(img.group(1)!);
+    }
+    if (raw.contains('[')) {
+      final customImg = _customImgExtractRegex.firstMatch(raw);
+      if (customImg != null) return safeMediaName(customImg.group(1)!);
+    }
     return null;
   }
 
@@ -122,10 +142,13 @@ class CardText {
   static bool isSentence(String text) {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return false;
-    if (RegExp(r'[。！？!?]').hasMatch(trimmed)) return true;
-    final words =
-        trimmed.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
-    return words.length >= 6 || trimmed.length > 50;
+    if (trimmed.length > 50) return true;
+    if (_sentencePunctRegex.hasMatch(trimmed)) return true;
+    var words = 0;
+    for (final part in trimmed.split(_multiSpaceRegex)) {
+      if (part.isNotEmpty && ++words >= 6) return true;
+    }
+    return false;
   }
 
   /// Plain, non-empty, tag-free single run of text.

@@ -56,6 +56,7 @@ class LanguageProvider extends ChangeNotifier {
   /// `unawaited(...)` — the selection is already in memory, this just durably
   /// writes it so a fast app-kill doesn't lose the choice.
   Future<void> cacheLanguage() async {
+    if (appPrefs.currentLanguage.getValue() == selectedLanguageCode) return;
     await appPrefs.setString(
         PrefsConstants.currentLanguage, selectedLanguageCode);
 

@@ -35,6 +35,10 @@ class MarkdownBlock {
   final String code;
 }
 
+final RegExp _headingRe = RegExp(r'^(#{1,3})\s+(.*)$');
+final RegExp _bulletRe = RegExp(r'^[-*]\s+(.*)$');
+final RegExp _numberedRe = RegExp(r'^(\d+)\.\s+(.*)$');
+
 List<MarkdownBlock> parseSimpleMarkdown(String source) {
   final lines = source.replaceAll('\r\n', '\n').split('\n');
   final blocks = <MarkdownBlock>[];
@@ -79,7 +83,7 @@ List<MarkdownBlock> parseSimpleMarkdown(String source) {
       flushParagraph();
       continue;
     }
-    final heading = RegExp(r'^(#{1,3})\s+(.*)$').firstMatch(trimmed);
+    final heading = _headingRe.firstMatch(trimmed);
     if (heading != null) {
       flushParagraph();
       blocks.add(MarkdownBlock(
@@ -89,7 +93,7 @@ List<MarkdownBlock> parseSimpleMarkdown(String source) {
       ));
       continue;
     }
-    final bullet = RegExp(r'^[-*]\s+(.*)$').firstMatch(trimmed);
+    final bullet = _bulletRe.firstMatch(trimmed);
     if (bullet != null) {
       flushParagraph();
       blocks.add(MarkdownBlock(
@@ -98,7 +102,7 @@ List<MarkdownBlock> parseSimpleMarkdown(String source) {
       ));
       continue;
     }
-    final numbered = RegExp(r'^(\d+)\.\s+(.*)$').firstMatch(trimmed);
+    final numbered = _numberedRe.firstMatch(trimmed);
     if (numbered != null) {
       flushParagraph();
       blocks.add(MarkdownBlock(

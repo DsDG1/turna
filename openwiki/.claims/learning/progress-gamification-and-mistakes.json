@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:4b4de760c10d29107ad61b3a48d74afbe723e2f328f5cc7ceba9f8b4a001aeb0",
+  "claims": [
+    {
+      "id": "claim_d8f337b430e648379f8c858bc785ce07",
+      "statement": "ProgressProvider is a read-only UI seam combining lesson completion with per-sub-lesson records; legacy completed parents imply sub-lesson completion while new per-node writes require direct listening because they do not emit lesson-level stream events.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/lesson_progress_provider.dart",
+          "version": "repo-file-v1:sha256:1d547799d0409028e523ecd3fb63e982daadfe44f6895c963342908db89c5240"
+        },
+        {
+          "resource": "repo://lib/application/progress_provider.dart",
+          "version": "repo-file-v1:sha256:cbe1fcf9fe4188d32e36240c8e637876da977f3cafb6d989ab8d65953c550e49"
+        }
+      ]
+    },
+    {
+      "id": "claim_6d4fd948a4e949d5ac16e458bdb51f85",
+      "statement": "StreakProvider owns practice-day resolution, and its display-preserving path deliberately does not write StudyLog, review events, dueAt, or SRS state.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/streak_provider.dart",
+          "version": "repo-file-v1:sha256:fa0135ac9a8966d9d29661b11556d55620a3cebaca4980fc222860d83b96b38d"
+        }
+      ]
+    },
+    {
+      "id": "claim_58e4da31dd3e490abf88f9e4d0e30ffd",
+      "statement": "StudyStatsProvider projects study activity into time, accuracy, XP, lesson, review, weak-word, and Anki-specific statistics rather than owning scheduler truth.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/study_stats_provider.dart",
+          "version": "repo-file-v1:sha256:77a8b422c9985504de5eac78d1f80cde55b0ee82243b4975a60b5ec4968c47b1"
+        }
+      ]
+    },
+    {
+      "id": "claim_c209f5b4c4cb435c931976bb32011038",
+      "statement": "GemsProvider serializes wallet mutations through a write chain so concurrent rewards and spends cannot lose deltas or drive the balance negative.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/gems_provider.dart",
+          "version": "repo-file-v1:sha256:99f7049fa7c28582b4e4654264a3e33379f08230fe2e1083c6bed490559eb334"
+        }
+      ]
+    },
+    {
+      "id": "claim_bdc5d1a0431d42ba9588b980d23717df",
+      "statement": "GemLedgerDao is the durable auditable economy store, using signed events with unique event IDs so repeated rewards cannot double-credit.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/gem_ledger_dao.dart",
+          "version": "repo-file-v1:sha256:3ebe0ef099a6757c5f7d55e10c4e34d22d245ec6fed5fc383a5a627292f3c6cf"
+        }
+      ]
+    },
+    {
+      "id": "claim_e038dc6b87434021b6311cb080a8924d",
+      "statement": "Gem constraint handling deliberately detects backend-specific constraint message shapes rather than requiring SqliteException because different SQLite integrations report the same violation differently.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/gem_ledger_dao.dart",
+          "version": "repo-file-v1:sha256:3ebe0ef099a6757c5f7d55e10c4e34d22d245ec6fed5fc383a5a627292f3c6cf"
+        }
+      ]
+    },
+    {
+      "id": "claim_b9c0af49ca124f46962580f56321dcdf",
+      "statement": "Cosmetic purchases atomically insert spend and entitlement rows in one SQLite transaction, and repeated idempotency keys are success/no-op rather than double charges.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/gem_ledger_dao.dart",
+          "version": "repo-file-v1:sha256:3ebe0ef099a6757c5f7d55e10c4e34d22d245ec6fed5fc383a5a627292f3c6cf"
+        }
+      ]
+    },
+    {
+      "id": "claim_20de4c114b2b441bb3d9bc7fb022a962",
+      "statement": "The legacy preference economy migration uses fixed migration transaction IDs and verifies expected balance before writing its completion marker.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/gem_ledger_dao.dart",
+          "version": "repo-file-v1:sha256:3ebe0ef099a6757c5f7d55e10c4e34d22d245ec6fed5fc383a5a627292f3c6cf"
+        }
+      ]
+    },
+    {
+      "id": "claim_2757569ed9bf4232a2a8267ebe4c2ad7",
+      "statement": "AchievementService is the single achievement writer, serializing evaluate, persist-unlock, grant-gems, mark-reward-granted, and notify steps; startup recovery repays pending rewards so crashes do not lose or duplicate gem grants.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/achievements/achievement_service.dart",
+          "version": "repo-file-v1:sha256:e5a8a27d5d4e373118ff628fb477c9fcb5690dea9af3654ca58ab476048f185d"
+        }
+      ]
+    },
+    {
+      "id": "claim_0a29faf0fad14cd3a0bd6de4d420f843",
+      "statement": "MistakeProvider maintains a bounded FIFO wrong-answer log plus daily-count and mastered-total aggregates; entries leave the active log through rewrite mastery or correct review answers.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/mistake_provider.dart",
+          "version": "repo-file-v1:sha256:db6dd989824891021bdaf847ea388187a15f013de27f30a614d9e32fd72f5920"
+        }
+      ]
+    },
+    {
+      "id": "claim_d63f9653a82c47c495b1e76fa1f53867",
+      "statement": "Mistake removals caused by undoing a mistaken forgotten grade are explicitly not counted as mastery, unlike correct review completions.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/mistake_provider.dart",
+          "version": "repo-file-v1:sha256:db6dd989824891021bdaf847ea388187a15f013de27f30a614d9e32fd72f5920"
+        }
+      ]
+    },
+    {
+      "id": "claim_40b163f83bee4062851163d736ac189b",
+      "statement": "MistakeReviewAssembler creates a synthetic review lesson from frozen interaction snapshots newest-first and keeps entryIds aligned one-to-one with assembled interactions for mastery mapping.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/mistake_review_assembler.dart",
+          "version": "repo-file-v1:sha256:be6f162623c0a7cd8ed1d9f0f2f1249b1ccacb00f118b672dd22a1bbfdb73ff5"
+        }
+      ]
+    },
+    {
+      "id": "claim_f4955baf46944659a93b97795e46d3e4",
+      "statement": "Account reset is coordinated through GameProvider so score, streak, gems, achievements, cosmetics, and lesson progress reset in one ordered pass and emit a consistent aggregate state.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/game_provider.dart",
+          "version": "repo-file-v1:sha256:a85bf87e67c9552a8dbe52678d3448c2dd25d1083798880dcd03fca3537e3b22"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

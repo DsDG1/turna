@@ -1,0 +1,154 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:b484ea7702a0ea02ef741f393422006e815a1e7d288873b7ca18ef830b93c38b",
+  "claims": [
+    {
+      "id": "claim_371fec5ea2464f54b4401faeee2486f3",
+      "statement": "AudioController is the application-facing facade for system TTS, media playback, speech-rate mapping, asset normalization, vocabulary playback, course-pack media, and Official Anki media playback.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/audio_controller.dart",
+          "version": "repo-file-v1:sha256:b362fbfd32e5ff2e5113202cd810a77475a75137d783e8f4a2eb783908c8fb0c"
+        }
+      ]
+    },
+    {
+      "id": "claim_e62f71f0ba8b4af19f07219abcdc0a7b",
+      "statement": "flutter_tts uses 0.5 as normal speech rate on Android/iOS, so AudioController maps UI multipliers instead of passing them directly and clamps the supported speed range.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/audio_controller.dart",
+          "version": "repo-file-v1:sha256:b362fbfd32e5ff2e5113202cd810a77475a75137d783e8f4a2eb783908c8fb0c"
+        }
+      ]
+    },
+    {
+      "id": "claim_bb30413ffeaf420bbf64e0ed21b43059",
+      "statement": "Android TTS prefers Google TTS and requires a usable locale binding; failure is reported rather than silently speaking with the wrong voice.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/audio_controller.dart",
+          "version": "repo-file-v1:sha256:b362fbfd32e5ff2e5113202cd810a77475a75137d783e8f4a2eb783908c8fb0c"
+        }
+      ]
+    },
+    {
+      "id": "claim_9e335f5bebdb4c498896d6151a704874",
+      "statement": "Official Anki bare media filenames resolve against collection.media only when available, image surfaces can resolve files without playback, and the media player must be stopped before deleting deck media because open handles can block deletion.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/audio_controller.dart",
+          "version": "repo-file-v1:sha256:b362fbfd32e5ff2e5113202cd810a77475a75137d783e8f4a2eb783908c8fb0c"
+        }
+      ]
+    },
+    {
+      "id": "claim_5f25cf31b1144b4fa8cae307a9efd447",
+      "statement": "The app shell stops system TTS and speech playback when the application is paused, hidden, or detached, preventing background audio and releasing platform resources.",
+      "evidence": [
+        {
+          "resource": "repo://lib/views/app.dart",
+          "version": "repo-file-v1:sha256:0e8e2194ae780261d7c399812a99961c420df73881ed77ad6479eaab4224eb42"
+        }
+      ]
+    },
+    {
+      "id": "claim_9af1a26d629d4537b8d3926e611c1df2",
+      "statement": "Read-aloud recognition has separate user opt-in and platform capability gates; unsupported platforms degrade cards to listen-only, while calling start on an unavailable backend is treated as a wiring bug.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/read_aloud_gate.dart",
+          "version": "repo-file-v1:sha256:879df768b8066999e4d9eeceba04deb0fd17c9cee3d318a0cf8fab71f295b210"
+        },
+        {
+          "resource": "repo://lib/service/read_aloud_backend.dart",
+          "version": "repo-file-v1:sha256:951ee004457bf98acbd5efb7b739e4bec70246b6505af7159a2bbdd049350b7b"
+        }
+      ]
+    },
+    {
+      "id": "claim_e77107876bd44394a569615e9cacc6f6",
+      "statement": "The speech_to_text read-aloud backend uses session guards, locale resolution, and watchdogs so stalled recognition surfaces as retryable recognitionFailed rather than silence.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/read_aloud_backend.dart",
+          "version": "repo-file-v1:sha256:951ee004457bf98acbd5efb7b739e4bec70246b6505af7159a2bbdd049350b7b"
+        }
+      ]
+    },
+    {
+      "id": "claim_588cc8ea40994d64ba4994de3a5477d7",
+      "statement": "SpeechBackend abstracts engine existence, language availability, locale selection, rate control, playback success/failure, and stop behavior across flutter_tts and OHOS-specific implementations.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/speech_backend.dart",
+          "version": "repo-file-v1:sha256:31331c9b3e75fefff131feda5d1b839e17ddbce3852888b31f98adf75bf7bf0f"
+        }
+      ]
+    },
+    {
+      "id": "claim_576720248fde455fab9c7e67be3638cd",
+      "statement": "The OHOS sherpa-onnx backend is Turkish-only and exists because verified CoreSpeechKit behavior can falsely report successful voice playback while producing no audible sound; language support must not be inferred from initialization alone.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/speech_backend.dart",
+          "version": "repo-file-v1:sha256:31331c9b3e75fefff131feda5d1b839e17ddbce3852888b31f98adf75bf7bf0f"
+        }
+      ]
+    },
+    {
+      "id": "claim_81c4ac1f4bba4212a35103f53bf69d71",
+      "statement": "TtsAvailabilityChecker inspects Android engine packages and voice-data installation separately from OHOS voice lists, prefers Google TTS for Android Turkish, and treats unavailable preferred voices as product-facing errors rather than falling back silently.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/tts_availability_checker.dart",
+          "version": "repo-file-v1:sha256:573c11b2d78f4af5bac523dc004406492efc112ac191cc8b0c391d64d5437897"
+        }
+      ]
+    },
+    {
+      "id": "claim_e9055e071d194eeeae08b23915775719",
+      "statement": "Concurrent Android flutter_tts engine configuration is serialized because simultaneous setEngine calls can crash the plugin with Reply already submitted, and failed probes are not cached.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/tts_availability_checker.dart",
+          "version": "repo-file-v1:sha256:573c11b2d78f4af5bac523dc004406492efc112ac191cc8b0c391d64d5437897"
+        }
+      ]
+    },
+    {
+      "id": "claim_1737d8d9cff147bda9336c78c6ef32e8",
+      "statement": "Smart speech resolves course-specific target and native languages plus distinguishing letters, with non-throwing fallbacks for incomplete DI environments, so mixed-language content can choose a more appropriate voice.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/smart_speech.dart",
+          "version": "repo-file-v1:sha256:2682484532dcba8157d0ff091dbd799f66f701d882a5b58cac9b6de2e1c0f01b"
+        }
+      ]
+    },
+    {
+      "id": "claim_afa291a6756042ceb92f2092a2a511d2",
+      "statement": "AccessibilityProvider persists text scale, card scale, reduced motion, high contrast, sensory reduction, and focus mode; live slider previews update memory immediately but persist only at drag end, and restore reloads preferences without restart.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/accessibility_provider.dart",
+          "version": "repo-file-v1:sha256:04afe7d2c1b4be608c5c78abe7a90e5e87857fcddea24d71cb7a324b44238460"
+        }
+      ]
+    },
+    {
+      "id": "claim_05871518ae594ec387d810ceaee5754e",
+      "statement": "Sensory reduction acts as an independent quiet-feedback signal for audio and haptics even when individual sound or haptic settings are enabled.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/accessibility_provider.dart",
+          "version": "repo-file-v1:sha256:04afe7d2c1b4be608c5c78abe7a90e5e87857fcddea24d71cb7a324b44238460"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

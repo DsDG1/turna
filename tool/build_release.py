@@ -63,9 +63,7 @@ def _version_core(version: str) -> str:
     return version.split("+", 1)[0].split("-", 1)[0]
 
 
-def assert_version_matches_pubspec(
-    version: str, root: Path, *, allow_mismatch: bool
-) -> None:
+def assert_version_matches_pubspec(version: str, root: Path, *, allow_mismatch: bool) -> None:
     """Fail unless --version and pubspec.yaml agree on their X.Y.Z core.
 
     Artifact names come from --version while the in-app About page reads
@@ -146,11 +144,7 @@ def ensure_native_library(root: Path) -> None:
 def assert_native_in_artifact(artifact: Path) -> None:
     with zipfile.ZipFile(artifact) as zf:
         names = zf.namelist()
-        embedded = [
-            name
-            for name in names
-            if name.endswith("lib/arm64-v8a/libturna_anki.so")
-        ]
+        embedded = [name for name in names if name.endswith("lib/arm64-v8a/libturna_anki.so")]
         other_abis = sorted(
             {
                 part
@@ -222,14 +216,7 @@ def build_release(
         ],
         cwd=root,
     )
-    apk_src = (
-        root
-        / "build"
-        / "app"
-        / "outputs"
-        / "flutter-apk"
-        / "app-arm64-v8a-release.apk"
-    )
+    apk_src = root / "build" / "app" / "outputs" / "flutter-apk" / "app-arm64-v8a-release.apk"
     apk_dst = output_dir / f"turna-v{version}-release.apk"
     copy_artifact(apk_src, apk_dst)
     if not skip_native:
@@ -250,9 +237,7 @@ def build_release(
             ],
             cwd=root,
         )
-        aab_src = (
-            root / "build" / "app" / "outputs" / "bundle" / "release" / "app-release.aab"
-        )
+        aab_src = root / "build" / "app" / "outputs" / "bundle" / "release" / "app-release.aab"
         aab_dst = output_dir / f"turna-v{version}-release.aab"
         copy_artifact(aab_src, aab_dst)
         if not skip_native:
@@ -322,9 +307,7 @@ def main(argv: list[str] | None = None) -> int:
 
     version = validate_version(args.version)
     root = project_root()
-    assert_version_matches_pubspec(
-        version, root, allow_mismatch=args.allow_version_mismatch
-    )
+    assert_version_matches_pubspec(version, root, allow_mismatch=args.allow_version_mismatch)
     output_dir = args.output_dir or (root / "build" / "releases" / version)
     output_dir.mkdir(parents=True, exist_ok=True)
 

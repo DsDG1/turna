@@ -47,8 +47,11 @@ class TurnaTopBar extends StatelessWidget implements PreferredSizeWidget {
   static const double barHeight = kToolbarHeight;
 
   @override
-  Size get preferredSize =>
-      Size.fromHeight(barHeight + (bottom?.preferredSize.height ?? 0.0));
+  Size get preferredSize => Size.fromHeight(
+    barHeight +
+        (bottom?.preferredSize.height ?? 0.0) +
+        (showDivider ? 1.0 : 0.0),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -93,37 +96,40 @@ class TurnaTopBar extends StatelessWidget implements PreferredSizeWidget {
               )
             : null);
 
+    final appBar = AppBar(
+      backgroundColor: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      centerTitle: centerTitle,
+      automaticallyImplyLeading: false,
+      leading: resolvedLeading,
+      titleSpacing: resolvedLeading == null
+          ? AppSpacing.pageMargin
+          : AppSpacing.xs,
+      title: resolvedTitle,
+      actions: actions == null || actions!.isEmpty
+          ? null
+          : [...actions!, const SizedBox(width: AppSpacing.sm)],
+      bottom: bottom,
+    );
+
     return Material(
       color: backgroundColor ?? Colors.transparent,
       surfaceTintColor: Colors.transparent,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          AppBar(
-            backgroundColor: Colors.transparent,
-            surfaceTintColor: Colors.transparent,
-            elevation: 0,
-            scrolledUnderElevation: 0,
-            centerTitle: centerTitle,
-            automaticallyImplyLeading: false,
-            leading: resolvedLeading,
-            titleSpacing: resolvedLeading == null
-                ? AppSpacing.pageMargin
-                : AppSpacing.xs,
-            title: resolvedTitle,
-            actions: actions == null || actions!.isEmpty
-                ? null
-                : [...actions!, const SizedBox(width: AppSpacing.sm)],
-            bottom: bottom,
-          ),
-          if (showDivider)
-            Divider(
-              height: 1,
-              thickness: 1,
-              color: TurnaTheme.dividerBg(context),
-            ),
-        ],
-      ),
+      child: showDivider
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(child: appBar),
+                Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: TurnaTheme.dividerBg(context),
+                ),
+              ],
+            )
+          : appBar,
     );
   }
 }

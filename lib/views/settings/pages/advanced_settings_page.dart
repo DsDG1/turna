@@ -6,9 +6,12 @@ import 'package:auto_route/auto_route.dart';
 
 // Project imports:
 import 'package:turna/application/settings/settings_destination.dart';
+import 'package:turna/domain/update/feature_bundle.dart';
 import 'package:turna/routing/routing.gr.dart';
 import 'package:turna/l10n/app_strings.dart';
+import 'package:turna/views/feature/components/remote_feature_entries.dart';
 import 'package:turna/views/settings/pages/settings_category_body.dart';
+import 'package:turna/views/settings/components/remote_settings_section.dart';
 import 'package:turna/views/settings/components/settings_advanced_section.dart';
 import 'package:turna/views/settings/components/settings_common.dart';
 
@@ -25,9 +28,16 @@ class AdvancedSettingsPage extends StatelessWidget {
       title: SettingsDestination.advanced.title,
       body: SettingsCategoryBody(
         pageStorageKey: 'settings-advanced',
-        child: SettingsAdvancedSection(
-          onOpenLegacy: () =>
-              context.router.push(const LegacyCompatibilityRoute()),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SettingsAdvancedSection(
+              onOpenLegacy: () =>
+                  context.router.push(const LegacyCompatibilityRoute()),
+            ),
+            const RemoteFeatureEntries(surface: FeatureSurface.settings),
+            const RemoteSettingsSection(destinationId: 'advanced'),
+          ],
         ),
       ),
     );

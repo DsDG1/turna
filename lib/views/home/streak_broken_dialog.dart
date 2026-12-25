@@ -23,6 +23,7 @@ class StreakBrokenDialog extends StatefulWidget {
 
 class _StreakBrokenDialogState extends State<StreakBrokenDialog> {
   bool _usingVoucher = false;
+  Future<int>? _voucherBalanceFuture;
 
   @override
   Widget build(BuildContext context) {
@@ -34,6 +35,9 @@ class _StreakBrokenDialogState extends State<StreakBrokenDialog> {
     }
     final streak = game?.streakProvider;
     final canProtect = streak?.canProtectPendingBreak ?? false;
+    if (canProtect) {
+      _voucherBalanceFuture ??= streak!.voucherBalance;
+    }
 
     Widget buildPanel({int? voucherCount}) {
       return TurnaDialogPanel(
@@ -108,7 +112,7 @@ class _StreakBrokenDialogState extends State<StreakBrokenDialog> {
 
     if (!canProtect) return buildPanel();
     return FutureBuilder<int>(
-      future: streak!.voucherBalance,
+      future: _voucherBalanceFuture,
       builder: (context, snapshot) => buildPanel(voucherCount: snapshot.data),
     );
   }

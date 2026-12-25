@@ -47,9 +47,7 @@ def find(xml: str, *needles: str) -> list[tuple[str, int, int]]:
         )
         if bounds is None:
             continue
-        label = (text_m.group(1) if text_m else "") or (
-            desc_m.group(1) if desc_m else ""
-        )
+        label = (text_m.group(1) if text_m else "") or (desc_m.group(1) if desc_m else "")
         if any(needle in label for needle in needles):
             x1, y1, x2, y2 = map(int, bounds.groups())
             hits.append((label, (x1 + x2) // 2, (y1 + y2) // 2))
@@ -93,7 +91,7 @@ def main() -> int:
         "good": ["Good"],
         "easy": ["Easy"],
     }
-    counts = {name: 0 for name in ("again", "hard", "good", "easy")}
+    counts = dict.fromkeys(("again", "hard", "good", "easy"), 0)
     timeouts = 0
     superseded = 0
     unrenderable = 0

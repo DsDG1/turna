@@ -8,6 +8,13 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Minimum dependency release age policy: wait before adopting new releases
+    # (see CONTRIBUTING.md "Dependencies and supply chain").
+    cooldown:
+      default-days: 14
+      semver-major-days: 30
+      semver-minor-days: 14
+      semver-patch-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -16,14 +23,24 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 14
+      semver-major-days: 30
+      semver-minor-days: 14
+      semver-patch-days: 7
     groups:
       dart-deps:
         patterns: ["*"]
 
   - package-ecosystem: pip
-    directory: /tool/gui
+    directory: /
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 14
+      semver-major-days: 30
+      semver-minor-days: 14
+      semver-patch-days: 7
     groups:
-      gui-python-deps:
+      docs-python-deps:
         patterns: ["*"]

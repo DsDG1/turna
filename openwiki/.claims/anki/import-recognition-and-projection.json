@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:f7e955e46bb2010b7b31e434e5e9787b8058874f439388528210d367d0d61f4e",
+  "claims": [
+    {
+      "id": "claim_bd0a9c3c46e643299af13eb2e59fe9e1",
+      "statement": "New Anki imports are official-first: one frozen atomic execution plan decides official, unsupported, or fail-closed behavior, and missing Official capability never degrades to a legacy writer.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_import/anki_import_controller.dart",
+          "version": "repo-file-v1:sha256:3009ac42b4ddf98d54882fcb1a173662042b569d3d322e86f0d37b12b8855aa8"
+        },
+        {
+          "resource": "repo://lib/application/anki_official/import/anki_import_execution_plan.dart",
+          "version": "repo-file-v1:sha256:44ed0ee0a59a18234d3db7d0a8284ae6fde98f5053ce0ebe6f2452a93847b27c"
+        }
+      ]
+    },
+    {
+      "id": "claim_2e532baa1e6e417e8b4b7e7000e4727c",
+      "statement": "AnkiImportController is a typed wizard state-machine owner whose long operations are single-flight and generation-tagged, with parse and commit work protected by the remote-backup study-activity mutual-exclusion scope.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_import/anki_import_controller.dart",
+          "version": "repo-file-v1:sha256:3009ac42b4ddf98d54882fcb1a173662042b569d3d322e86f0d37b12b8855aa8"
+        }
+      ]
+    },
+    {
+      "id": "claim_e40e1750fe944df2b9225bbff5144a82",
+      "statement": "Official-first import uses a one-shot staging collection for schema and projection preview; cancellation or discard leaves the live Collection untouched, while commit promotes staging or falls back to package import before projection.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_import/anki_import_official_flow.dart",
+          "version": "repo-file-v1:sha256:7a731a7c164ada0ac5eee68e0efd46ac45691933cf199b8fc851d7f06a5184d6"
+        },
+        {
+          "resource": "repo://lib/application/anki_official/import/official_anki_staging_manager.dart",
+          "version": "repo-file-v1:sha256:4c578f039187c397d8cd290d2f898f7e46559d7124d05d4bc16f31aa206fa108"
+        }
+      ]
+    },
+    {
+      "id": "claim_2b6e4fcc31dd447da76cb1c03822e021",
+      "statement": "Post-commit completion invalidates caches, reloads course data, and persists course order, but does not itself switch the active course.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_import/anki_import_completion_coordinator.dart",
+          "version": "repo-file-v1:sha256:287662d3ab1ac7b9620b09f69c308e7858555abfb7948c85b98d136590adf029"
+        }
+      ]
+    },
+    {
+      "id": "claim_d57d08220d834db39f1d23d0de364a06",
+      "statement": "Card recognition runs once per notetype from structure, sample values, role bindings, and template facts; cards are validated under that plan rather than reclassified individually.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_import/recognition/recognize/recognizer.dart",
+          "version": "repo-file-v1:sha256:f49e6ddad50586c5a43d7c635357f77112bcfb8a43b832458068e13fa063c35c"
+        }
+      ]
+    },
+    {
+      "id": "claim_d2c4ecbb30fe42828d87edc6519b7de9",
+      "statement": "Persisted mapping decisions use auto, review, manual, or skipped states and carry recognition provenance plus template-face facts needed for later media-side proof.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/projection/official_anki_mapping_suggestion.dart",
+          "version": "repo-file-v1:sha256:83c36d2aae73717300a48f27954bc44966ef72f580a34ef7ef8fbe2d6e21bc91"
+        }
+      ]
+    },
+    {
+      "id": "claim_da1f7132380a4160b4ea077a6cdd3c22",
+      "statement": "Per-card extraction validates conformance to the notetype archetype and records media occurrences by proven face; archetype-violating or unproven-media cards must not be exposed through unsafe structured presentations.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/projection/official_anki_projection_payloads.dart",
+          "version": "repo-file-v1:sha256:2678ed3974161c9b66c68149467436bae4f89f021432fd3b0a257fc91c2c5d6f"
+        }
+      ]
+    },
+    {
+      "id": "claim_65035242ae0346c79318a470fdf60bb5",
+      "statement": "OfficialAnkiPresentationPolicy is the single card-level kind resolver, with formal review, low confidence, archetype violations, missing options, missing media, and unproven media sides falling back to original/canonical rendering or safer pair presentations.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_import/recognition/policy/presentation_policy.dart",
+          "version": "repo-file-v1:sha256:a7be6b48006ac4ba1c8565c06d859b652a0e54c0d6bf0c5741513839009f03ca"
+        }
+      ]
+    },
+    {
+      "id": "claim_802dd33e4cf246d4abffa9e94c178510",
+      "statement": "OfficialAnkiCourseEntry exposes official sections only when course-entry projection is enabled and active, reads view-store/catalog state rather than staging, and preserves cold-start resolution for v1 projected sections.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/projection/official_anki_course_entry.dart",
+          "version": "repo-file-v1:sha256:5655dfd4e52157ef6dff419c21578daf731c4bd74af276e17b0887637e9d3317"
+        }
+      ]
+    },
+    {
+      "id": "claim_c203ded207734572b1adcb7988ea2326",
+      "statement": "OfficialAnkiV2DecisionStore persists mapping decisions atomically in Collection config, treats corrupt values as missing, makes same-value writes no-ops, and removes a source's decision keyspace on deletion.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/v2/official_anki_v2_decision_store.dart",
+          "version": "repo-file-v1:sha256:794d5d08c23cfe91e32f09eb92e02f51eaef72326f50a883cafc20ad6e18783c"
+        }
+      ]
+    },
+    {
+      "id": "claim_5004bade1648425ca065915d43ef712e",
+      "statement": "Official hard uninstall deletes collection notes/cards plus projection, vocabulary, bookkeeping, catalog, review-history, and mistake data; if collection deletion cannot complete, catalog/migration rows are retained and cleanup is deferred for retry.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/anki_deck_manager.dart",
+          "version": "repo-file-v1:sha256:c065390d41dc9c25591e2f6b6f7ec02c6aa9fcfbc5146da8401abb848285e647"
+        }
+      ]
+    },
+    {
+      "id": "claim_a2369ceb81ca419a9abcda20d5634b07",
+      "statement": "OfficialAnkiStartupRecovery is the single startup path for lease acquisition, repair/census, re-anchoring, and pending cleanup using the normal importer composition path when engine access is required.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/lifecycle/official_anki_startup_recovery.dart",
+          "version": "repo-file-v1:sha256:62b52b2b39a3a4855f86789de8b9b3f95dbc4685c824683b891ecf5bffdefabb"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

@@ -234,9 +234,7 @@ def build_icon() -> Image.Image:
 
     # HarmonyOS rejects transparency in a media icon. The margin inpaint is
     # already opaque, but the source carries an alpha channel, so flatten it.
-    icon = filled.convert("RGB").resize(
-        (ICON_SIZE, ICON_SIZE), Image.Resampling.LANCZOS
-    )
+    icon = filled.convert("RGB").resize((ICON_SIZE, ICON_SIZE), Image.Resampling.LANCZOS)
     assert_full_bleed(icon)
     return icon
 

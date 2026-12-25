@@ -290,14 +290,14 @@ void main() {
         reason: 'nothing downloads before the user confirms');
 
     await tester.tap(
-        find.widgetWithText(TextButton, AppStrings.remoteBackupRestoreConfirm));
+        find.widgetWithText(FilledButton, AppStrings.remoteBackupRestoreConfirm));
     await tester.pumpAndSettle();
 
     expect(service.restoreCalls, 1);
     expect(
         find.text(AppStrings.remoteBackupRestoreStagedTitle), findsOneWidget);
 
-    await tester.tap(find.byType(TextButton).last);
+    await tester.tap(find.byType(FilledButton).last);
     await tester.pumpAndSettle();
   });
 }

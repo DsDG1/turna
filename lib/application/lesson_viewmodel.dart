@@ -30,10 +30,14 @@ import 'package:turna/application/review/review_lesson_sampler.dart';
 import 'package:turna/application/lesson_srs_undo_log.dart';
 import 'package:turna/application/srs_provider.dart';
 import 'package:turna/domain/review/review_grade.dart';
+import 'package:turna/application/language_registry.dart';
 import 'package:turna/courses/course_loader.dart';
+import 'package:turna/courses/languages/language_content_store.dart';
+import 'package:turna/domain/course/course_scope.dart';
 import 'package:turna/domain/course/interaction.dart';
 import 'package:turna/domain/course/guide_page.dart';
 import 'package:turna/domain/course/interaction_state.dart';
+import 'package:turna/domain/course/language_codes.dart';
 import 'package:turna/domain/course/lesson.dart';
 import 'package:turna/domain/course/lesson_segment.dart';
 import 'package:turna/domain/course/lesson_word_link.dart';
@@ -412,23 +416,49 @@ class LessonViewModel extends ChangeNotifier {
   /// (see [_targetedSubLessonSession]). Returns `true` if the lesson was
   /// found and loaded.
   Future<bool> loadLesson(String lessonId, {String? subLessonId}) async {
+    // Fast-boot hydrates vocabulary/SRS/mistakes in the background right after
+    // HomePage paints. Coalesce onto those already-in-flight futures if the
+    // learner taps a lesson within the first few milliseconds of launch; once
+    // hydrated, all checks below short-circuit synchronously.
+    if (CourseLoader.databaseOrNull() != null) {
+      final activeCode = switch (_courseProvider.scope) {
+        BuiltinCourseScope(languageCode: final code) =>
+          LanguageCodes.canonicalize(code),
+        _ => LanguageRegistry.instance.defaultCode,
+      };
+      final needsContent = !LanguageContentStore.of(activeCode).isLoaded ||
+          LanguageContentStore.activeCode != activeCode;
+      final needsSrs = !_srsProvider.isLoaded;
+      final needsGrammar = !_grammarReviewProvider.isLoaded;
+      if (needsContent || needsSrs || needsGrammar) {
+        await Future.wait([
+          if (needsContent) LanguageContentStore.activate(activeCode),
+          if (needsSrs) _srsProvider.ensureLoaded(),
+          if (needsGrammar) _grammarReviewProvider.ensureLoaded(),
+          _mistakeProvider.ensureLoaded(),
+        ]);
+      } else {
+        await _mistakeProvider.ensureLoaded();
+      }
+    }
+
     Lesson? lesson = _courseProvider.findLessonById(lessonId);
     if (lesson != null && !_lessonHasBody(lesson)) {
       lesson = null;
     }
     // v2 official-Anki 课时：正文派生自卡（lesson content is derived from
-    // the scheduler's cards）。miss（非 v2 课时 / feature flag 关 / 派生不可
-    // 用）返回 null，落回下面的 v1 课程资产管线；带 failure 说明这确实是
-    // v2 课时但坏了（映射损坏 / 全组 needsMapping / 全卡派生失败）——回落
-    // 行为不变，但日志里可区分（B1）。
-    final v2Outcome = await OfficialAnkiV2LessonContent.lessonFor(lessonId);
-    lesson ??= v2Outcome.lesson;
-    final v2Failure = v2Outcome.failure;
-    if (lesson == null && v2Failure != null) {
-      logger.w(
-        'v2 lesson $lessonId derive failed (${v2Failure.name}); '
-        'falling back to the v1 pipeline',
-      );
+    // the scheduler's cards）。内置课时的 id 不以 `official-anki-` 开头，
+    // 直接跳过避免每次打开内置课都多查一次 `anki_course_tree_view`。
+    if (lesson == null && lessonId.startsWith('official-anki-')) {
+      final v2Outcome = await OfficialAnkiV2LessonContent.lessonFor(lessonId);
+      lesson = v2Outcome.lesson;
+      final v2Failure = v2Outcome.failure;
+      if (lesson == null && v2Failure != null) {
+        logger.w(
+          'v2 lesson $lessonId derive failed (${v2Failure.name}); '
+          'falling back to the v1 pipeline',
+        );
+      }
     }
     if (lesson == null) {
       try {

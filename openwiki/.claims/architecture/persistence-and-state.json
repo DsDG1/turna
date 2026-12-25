@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:09ee7d4422332531d4698f2cc5471dd4919348b87886c8376409fb86bb9b9227",
+  "claims": [
+    {
+      "id": "claim_7a2f789aa6c248248627d21a38e4bda7",
+      "statement": "CourseDatabase is a hybrid store: normalized course tree tables are a derived cache seeded from course JSON, while the same database also contains durable SRS, review-event, mistake, AI-library, and economy state.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/course_database.dart",
+          "version": "repo-file-v1:sha256:b7e5e486a00f47b6a30cd1426cd37adae6381c5dbec8343fa668ebf497df8337"
+        }
+      ]
+    },
+    {
+      "id": "claim_2740d12bba08475abc037a11f1248462",
+      "statement": "Course content is stored as normalized tree index rows plus LessonContent JSON blobs, with small list fields such as prerequisites, tags, examples, and grammar practice drills encoded as JSON text.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/course_database.dart",
+          "version": "repo-file-v1:sha256:b7e5e486a00f47b6a30cd1426cd37adae6381c5dbec8343fa668ebf497df8337"
+        }
+      ]
+    },
+    {
+      "id": "claim_8f22fc21992a49449e5025c96c896e2c",
+      "statement": "Schema v26 introduced composite language-code-plus-ID primary keys so overlapping content IDs from different languages can coexist, and language deletion cascades explicitly because runtime foreign-key enforcement is not relied upon.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/course_database.dart",
+          "version": "repo-file-v1:sha256:b7e5e486a00f47b6a30cd1426cd37adae6381c5dbec8343fa668ebf497df8337"
+        }
+      ]
+    },
+    {
+      "id": "claim_dd3a2bc7eed3474eb8a4e2cbd7ad67d1",
+      "statement": "CourseDatabase.kSchemaVersion is the single source of truth for schema version, currently 35, and migrations are explicit stepwise upgrades plus creation of auxiliary indexes, Anki unification tables, gem economy tables, and v2 views.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/course_database.dart",
+          "version": "repo-file-v1:sha256:b7e5e486a00f47b6a30cd1426cd37adae6381c5dbec8343fa668ebf497df8337"
+        }
+      ]
+    },
+    {
+      "id": "claim_1b00f36c271b4cf09175a5b0e8085b7d",
+      "statement": "If the on-disk course database schema is newer than the running app, the downgrade policy wipes and recreates course-related tables to avoid a startup crash loop because the course tree is reseedable; this policy must not be generalized to authoritative user data.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/course_database.dart",
+          "version": "repo-file-v1:sha256:b7e5e486a00f47b6a30cd1426cd37adae6381c5dbec8343fa668ebf497df8337"
+        }
+      ]
+    },
+    {
+      "id": "claim_77313e0eb74d4b9d88ce69ea1a7bc491",
+      "statement": "Course database migration backup logic accounts for SQLite WAL state and can restore the newest compatible snapshot as last-resort startup recovery, accepting rollback rather than a permanent crash loop.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/course_db_backup.dart",
+          "version": "repo-file-v1:sha256:d8ddd6d5978e48ae25fab8adc22492fa3246300a7ae0ae2162d6a8047c88d329"
+        }
+      ]
+    },
+    {
+      "id": "claim_51dae3c642ad491a89fd1c6d43208218",
+      "statement": "DatabaseSeeder skips seeding only when the language-scoped content-version key matches and sections exist or the language is marked uninstalled; otherwise it clears and fully reseeds that language in a transaction.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/course_database_seeder.dart",
+          "version": "repo-file-v1:sha256:df2a777b8c280215e2657638597b73c930d56f2768faf50257b8219157e9836c"
+        }
+      ]
+    },
+    {
+      "id": "claim_6279f25e79e542e9abb1ae7ca8e7c0fc",
+      "statement": "The seeded content version combines index.json and expressions.json versions, so changing either resource family triggers reseeding, and successful writes invalidate CourseLoader caches.",
+      "evidence": [
+        {
+          "resource": "repo://lib/data/course_database_seeder.dart",
+          "version": "repo-file-v1:sha256:df2a777b8c280215e2657638597b73c930d56f2768faf50257b8219157e9836c"
+        }
+      ]
+    },
+    {
+      "id": "claim_1bf5a20ff6244069ad803eade6eaecc6",
+      "statement": "AppPrefs and LocalStateKeys centralize preference keys for settings, game progression, SRS tuning, migration markers, content-update acknowledgement, and schema bookkeeping, with course-scoped keys distinguishing built-in and Anki-imported scopes.",
+      "evidence": [
+        {
+          "resource": "repo://lib/service/locator.dart",
+          "version": "repo-file-v1:sha256:bb6eab1213969c45023c023905e4317d5831ad37efc19f54627c5d05bbf249dc"
+        }
+      ]
+    },
+    {
+      "id": "claim_203a0155e1994e279d9040430f76329a",
+      "statement": "Read-aloud and microphone recognition are opt-in feature gates because they use platform speech capabilities, and reset-learning-defaults does not re-enable them or reset unrelated theme, accessibility, language, sound, haptics, or lesson progress.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/settings_provider.dart",
+          "version": "repo-file-v1:sha256:73973be2e7969bc4fac90fdaafd229fe34ecd7603560fcc177ff2ae2593a40a4"
+        }
+      ]
+    },
+    {
+      "id": "claim_4d1957b086414294bbadafc16fc99486",
+      "statement": "SrsProvider maintains time-bounded due caches and stable identity sets so due cards surface as wall clock advances without sacrificing context.select equality, and undo is gate-protected against in-flight writes.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/srs_provider.dart",
+          "version": "repo-file-v1:sha256:6a3f70b5a05a71a9202df9cb7c34fe4b4b1b66d2a56bdf153c173cc60c7546c2"
+        }
+      ]
+    },
+    {
+      "id": "claim_63fc8ede5e1040f5ad5e94eec69959e7",
+      "statement": "GameProvider is a stable facade over narrower score, streak, gem, cosmetic, achievement, and lesson-progress providers, and aggregate resets are ordered to emit one consistent user-game state rather than racing independent preference writes.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/game_provider.dart",
+          "version": "repo-file-v1:sha256:a85bf87e67c9552a8dbe52678d3448c2dd25d1083798880dcd03fca3537e3b22"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

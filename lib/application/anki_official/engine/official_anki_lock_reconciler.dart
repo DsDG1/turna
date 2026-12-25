@@ -33,25 +33,28 @@ class OfficialAnkiLockReconciler {
   /// already suspended stay suspended, introduced cards (course-taught or
   /// imported history) are never touched. Fail-closed — errors are logged
   /// and retried on the next refresh, never thrown.
-  Future<int> reconcileSource({required String sourceId}) async {
+  Future<int> reconcileSource({
+    required String sourceId,
+    Set<int>? alreadySuspended,
+  }) async {
     try {
       final resolved = engine ?? OfficialAnkiCompositionRoot.engine;
       if (resolved == null) return 0;
       final catalog = OfficialAnkiCompositionRoot.readOnlyCatalog;
       if (catalog == null) return 0;
-      final cardIds = OfficialAnkiSourceDao(catalog)
-          .listCards(sourceId)
-          .map((c) => c.cardId)
-          .toList();
-      if (cardIds.isEmpty) return 0;
+      final pairs = OfficialAnkiSourceDao(catalog).listCardDeckPairs(sourceId);
+      if (pairs.isEmpty) return 0;
       // Ledger-direct on purpose: the lock must not depend on any
       // in-memory mirror (a cold process would otherwise suspend
       // everything, introduced cards included).
       final introduced = await CardIntroductionStore.resolve()
           .introducedCardIdsFromLedger(sourceId);
       final toSuspend = [
-        for (final cardId in cardIds)
-          if (!introduced.contains(cardId)) cardId,
+        for (final pair in pairs)
+          if (!introduced.contains(pair.cardId) &&
+              (alreadySuspended == null ||
+                  !alreadySuspended.contains(pair.cardId)))
+            pair.cardId,
       ]..sort();
       if (toSuspend.isEmpty) return 0;
       await _applyInBatches(
@@ -59,6 +62,7 @@ class OfficialAnkiLockReconciler {
         OfficialBuryOrSuspendAction.suspend,
         toSuspend,
       );
+      alreadySuspended?.addAll(toSuspend);
       return toSuspend.length;
     } catch (error) {
       logger.w('[OfficialAnkiLockReconciler] reconcile failed: $error');

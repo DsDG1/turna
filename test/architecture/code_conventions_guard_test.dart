@@ -1,4 +1,4 @@
-// Code conventions guard: turns previously self-enforced AGENTS.md §8 rules
+// Code conventions guard: executable rules for
 // (debugPrint ban, SQL LIKE discipline, *_page.dart / components/ ratchets,
 // views/ Color(0x...) & peacock* ban) into hard CI gates.
 //
@@ -126,7 +126,7 @@ const Set<String> _allowedConstantLikeFiles = {
   'lib/data/course_database.dart',
 };
 
-/// Surviving *_screen.dart files locked in under AGENTS.md §5 ratchet.
+/// Surviving *_screen.dart files locked in under this ratchet.
 /// Any new screen/page must use `*_page.dart`; legacy screens are retired.
 const Set<String> _legacyScreenFiles = {};
 
@@ -135,7 +135,7 @@ const Set<String> _legacyScreenFiles = {};
 const Set<String> _legacyFeatureWidgetsDirs = {};
 
 void main() {
-  group('AGENTS.md §8 code conventions guard', () {
+  group('code conventions guard', () {
     final libFiles = _allLibDartFiles();
 
     test('debugPrint is restricted to lib/core/log_capture.dart', () {
@@ -413,6 +413,332 @@ void main() {
         reason:
             'Use TurnaTheme semantic tokens (textOnPrimary, cardBg, '
             'dividerBg, etc.) instead of bare Colors.white / Colors.black.',
+      );
+    });
+
+    test('empty catch blocks must explain why silencing is safe', () {
+      final offenders = <String>[];
+      final catchPattern = RegExp(r'\bcatch\s*\([^)]*\)\s*\{');
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel)) continue;
+        final src = file.readAsStringSync();
+        for (final match in catchPattern.allMatches(src)) {
+          // Verify the `catch` is not inside a comment line.
+          final lineStart = src.lastIndexOf('\n', match.start) + 1;
+          final prefix = src.substring(lineStart, match.start).trimLeft();
+          if (prefix.startsWith('//') || prefix.startsWith('*')) continue;
+
+          // Scan balanced braces for the catch body.
+          var i = match.end;
+          var depth = 1;
+          while (i < src.length && depth > 0) {
+            final ch = src[i];
+            if (ch == '{') {
+              depth++;
+            } else if (ch == '}') {
+              depth--;
+            }
+            i++;
+          }
+          if (depth != 0) continue;
+          final body = src.substring(match.end, i - 1).trim();
+          if (body.isEmpty) {
+            final line = '\n'.allMatches(src.substring(0, match.start)).length + 1;
+            offenders.add('$rel:$line');
+          }
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason:
+            'Empty catch blocks must include a comment explaining why silencing '
+            'is safe (or log with logger.w):\n${offenders.join('\n')}',
+      );
+    });
+
+    test('manual GetIt registrations are restricted to lib/di/ and locator.dart', () {
+      const allowed = {'lib/service/locator.dart'};
+      final registerCall = RegExp(
+        r'\bregister(?:Lazy)?Singleton(?:Async)?\s*[<(]|\bregisterFactory(?:Async)?\s*[<(]',
+      );
+      final offenders = <String>[];
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel) ||
+            rel.startsWith('lib/di/') ||
+            allowed.contains(rel)) {
+          continue;
+        }
+        final tokens = _tokenizeDart(file.readAsStringSync());
+        if (registerCall.hasMatch(tokens.codeOnly)) {
+          offenders.add(rel);
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason:
+            'Use @injectable/@lazySingleton under lib/di/ instead of manual '
+            'GetIt.register* calls:\n${offenders.join('\n')}',
+      );
+    });
+
+    test('static-only utility classes must be declared abstract final class', () {
+      final classDecl = RegExp(
+        r'(?:^|\n)((?:abstract\s+|final\s+|sealed\s+|base\s+|interface\s+|mixin\s+)*)class\s+([A-Za-z_]\w*)(?:\s+extends\s+\w+|\s+with\s+\w+|\s+implements\s+\w+)?\s*\{',
+      );
+      final offenders = <String>[];
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel)) continue;
+        final src = file.readAsStringSync();
+        for (final m in classDecl.allMatches(src)) {
+          final header = m.group(0)!;
+          final mods = m.group(1)!;
+          final name = m.group(2)!;
+          if (header.contains(' extends ') ||
+              header.contains(' implements ') ||
+              header.contains(' with ') ||
+              mods.contains('abstract final') ||
+              mods.contains('sealed')) {
+            continue;
+          }
+          var i = m.end;
+          var depth = 1;
+          while (i < src.length && depth > 0) {
+            if (src[i] == '{') {
+              depth++;
+            } else if (src[i] == '}') {
+              depth--;
+            }
+            i++;
+          }
+          if (depth != 0) continue;
+          final body = _tokenizeDart(src.substring(m.end, i - 1)).codeOnly;
+          final memberLines = body
+              .split('\n')
+              .map((l) => l.trim())
+              .where((l) => l.isNotEmpty && l != '}')
+              .toList();
+          if (memberLines.isEmpty) continue;
+          final hasCtor = RegExp('\\b$name\\s*(?:\\.|\\()').hasMatch(body);
+          final allStatic = memberLines.every(
+            (l) => l.startsWith('static ') || l.startsWith('@'),
+          );
+          if (!hasCtor && allStatic) {
+            offenders.add('$rel: class $name');
+          }
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason:
+            'Static-only namespace/utility classes must use `abstract final class`:\n'
+            '${offenders.join('\n')}',
+      );
+    });
+
+    test('cardTextScale is consumed only by Anki card renderers and settings/backup', () {
+      const allowed = {
+        'lib/application/accessibility_provider.dart',
+        'lib/application/accessibility_capabilities.dart',
+        'lib/application/backup/backup_manifest_policy.dart',
+        'lib/application/backup/backup_validator.dart',
+        'lib/service/locator.dart',
+        'lib/views/settings/components/settings_accessibility_section.dart',
+        'lib/views/review/components/official_template_webview_body.dart',
+        'lib/views/anki_official/official_anki_reviewer_stage.dart',
+      };
+      final needle = RegExp(r'\bcardTextScale(?:Of)?\b');
+      final offenders = <String>[];
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel) || allowed.contains(rel)) continue;
+        final tokens = _tokenizeDart(file.readAsStringSync());
+        if (needle.hasMatch(tokens.codeOnly)) {
+          offenders.add(rel);
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason:
+            'cardTextScale is scoped to Anki card renderers only:\n'
+            '${offenders.join('\n')}',
+      );
+    });
+
+    test('google_fonts and dyslexiaFont remain banned (ANR regression guard)', () {
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      expect(
+        pubspec.contains('google_fonts'),
+        isFalse,
+        reason: 'Use system fonts; google_fonts caused runtime ANR.',
+      );
+      final fontPattern = RegExp(r'\b(?:google_fonts|GoogleFonts|dyslexiaFont)\b');
+      final offenders = <String>[];
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel)) continue;
+        final tokens = _tokenizeDart(file.readAsStringSync());
+        if (fontPattern.hasMatch(tokens.codeOnly) ||
+            fontPattern.hasMatch(tokens.stringLiterals)) {
+          offenders.add(rel);
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason: 'google_fonts / dyslexiaFont must not be reintroduced:\n'
+            '${offenders.join('\n')}',
+      );
+    });
+
+    test('MaterialPageRoute / CupertinoPageRoute stay behind platform_page_route.dart and pageTransitionsTheme is untouched', () {
+      const allowedRoute = {'lib/routing/platform_page_route.dart'};
+      final pageRouteCall = RegExp(r'\b(?:MaterialPageRoute|CupertinoPageRoute)\b');
+      final transitionsTheme = RegExp(r'\bpageTransitionsTheme\b');
+      final routeHits = <String>{};
+      final themeHits = <String>[];
+
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel)) continue;
+        final tokens = _tokenizeDart(file.readAsStringSync());
+        if (pageRouteCall.hasMatch(tokens.codeOnly)) routeHits.add(rel);
+        if (transitionsTheme.hasMatch(tokens.codeOnly)) themeHits.add(rel);
+      }
+
+      expect(
+        routeHits,
+        equals(allowedRoute),
+        reason: 'Use AutoRoute (@RoutePage) or platformAdaptiveRoute instead of direct MaterialPageRoute/CupertinoPageRoute.',
+      );
+      expect(
+        themeHits,
+        isEmpty,
+        reason: 'Do not override ThemeData.pageTransitionsTheme; adaptive routing is configured on AppRouter.',
+      );
+    });
+
+    test('lib/ uses sealed classes instead of base class hierarchies', () {
+      final baseClassDecl = RegExp(r'^\s*(?:abstract\s+)?base\s+class\b', multiLine: true);
+      final offenders = <String>[];
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel)) continue;
+        final tokens = _tokenizeDart(file.readAsStringSync());
+        if (baseClassDecl.hasMatch(tokens.codeOnly)) {
+          offenders.add(rel);
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason: 'Prefer sealed class + pattern matching over base class inheritance trees:\n'
+            '${offenders.join('\n')}',
+      );
+    });
+
+    test('high-contrast themes wire every button family through shared builders', () {
+      final src = File('lib/core/theme.dart').readAsStringSync();
+      for (final marker in [
+        'static ThemeData _buildHighContrastLight()',
+        'static ThemeData _buildHighContrastDark()',
+      ]) {
+        final start = src.indexOf(marker);
+        final end = src.indexOf('    cardTheme: CardThemeData', start);
+        expect(start, isNonNegative, reason: '$marker missing');
+        expect(end, greaterThan(start), reason: '$marker cardTheme boundary missing');
+        final block = src.substring(start, end);
+        for (final wiring in [
+          'elevatedButtonTheme: elevatedButtonTheme(',
+          'filledButtonTheme: filledButtonTheme(',
+          'textButtonTheme: textButtonTheme(',
+          'outlinedButtonTheme: outlinedButtonTheme(',
+          'floatingActionButtonTheme: floatingActionButtonTheme(',
+        ]) {
+          expect(
+            block,
+            contains(wiring),
+            reason: '$marker must wire $wiring via the shared button-theme builder',
+          );
+        }
+      }
+    });
+
+    test('Dart brand palette matches Rust theme.rs', () {
+      final rustFile = File('tool/gui_rs/crates/turna-gui/src/theme.rs');
+      expect(rustFile.existsSync(), isTrue, reason: 'missing Rust theme source');
+      final dartSrc = File('lib/core/theme.dart').readAsStringSync();
+      final rustSrc = rustFile.readAsStringSync();
+
+      final dartColors = <String, String>{};
+      for (final m in RegExp(r'static\s+const\s+Color\s+(\w+)\s*=\s*Color\(0x([0-9A-Fa-f]{8})\)\s*;')
+          .allMatches(dartSrc)) {
+        dartColors[m.group(1)!] = '#${m.group(2)!.substring(2).toUpperCase()}';
+      }
+
+      final rustColors = <String, String>{};
+      for (final m in RegExp(
+        r'pub\s+const\s+([A-Z0-9_]+)\s*:\s*Color32\s*=\s*Color32::from_rgb\(\s*'
+        r'0x([0-9A-Fa-f]{2})\s*,\s*0x([0-9A-Fa-f]{2})\s*,\s*0x([0-9A-Fa-f]{2})\s*\)',
+      ).allMatches(rustSrc)) {
+        final r = m.group(2)!.toUpperCase();
+        final g = m.group(3)!.toUpperCase();
+        final b = m.group(4)!.toUpperCase();
+        rustColors[m.group(1)!] = '#$r$g$b';
+      }
+
+      const pairs = <String, String>{
+        'brandNavy': 'BRAND_NAVY',
+        'brandTeal': 'BRAND_TEAL',
+        'brandTealLight': 'BRAND_TEAL_LIGHT',
+        'brandTealDark': 'BRAND_TEAL_DARK',
+        'brandSky': 'BRAND_SKY',
+        'brandReed': 'BRAND_REED',
+        'anatolianClay': 'BRAND_CLAY',
+        'warmSand': 'BRAND_SAND',
+      };
+
+      for (final entry in pairs.entries) {
+        expect(dartColors[entry.key], isNotNull, reason: 'missing ${entry.key} in theme.dart');
+        expect(rustColors[entry.value], isNotNull, reason: 'missing ${entry.value} in theme.rs');
+        expect(
+          dartColors[entry.key],
+          equals(rustColors[entry.value]),
+          reason: 'Palette drift between ${entry.key} and ${entry.value}',
+        );
+      }
+    });
+
+    test('lib/ and live docs contain no stale Varnamala/Firebase relics', () {
+      final relicPattern = RegExp(r'\b(?:words625|VarnamalaColors|FirebaseFirestore|FirebaseAuth)\b');
+      final offenders = <String>[];
+      for (final file in libFiles) {
+        final rel = _norm(file.path);
+        if (_isGeneratedDart(rel)) continue;
+        final src = file.readAsStringSync();
+        if (relicPattern.hasMatch(src)) offenders.add(rel);
+      }
+      final docsDir = Directory('docs');
+      if (docsDir.existsSync()) {
+        for (final entity in docsDir.listSync(recursive: true).whereType<File>()) {
+          if (!entity.path.endsWith('.md')) continue;
+          final rel = _norm(entity.path);
+          if (relicPattern.hasMatch(entity.readAsStringSync())) {
+            offenders.add(rel);
+          }
+        }
+      }
+      expect(
+        offenders,
+        isEmpty,
+        reason: 'Retired Varnamala/Firebase symbols must not appear in live code or docs:\n'
+            '${offenders.join('\n')}',
       );
     });
   });

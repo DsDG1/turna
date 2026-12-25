@@ -150,21 +150,19 @@ class AchievementMetricProjector {
   /// Build a consistent snapshot. Daily stats / review logs are read through
   /// the repository's cache so repeated calls in one flow stay cheap.
   Future<AchievementMetricSnapshot> buildSnapshot() async {
+    final languageCode = _srsLanguageCode();
     final persisted = await readProjection();
 
     var bestDailyXp = persisted.maxDailyXpEver;
     var reviewedFromLogs = 0;
     try {
-      final languageCode = _srsLanguageCode();
-      final dailyStats = await _studyLogRepository.readAllDailyStats(
-        languageCode: languageCode,
-      );
+      final (dailyStats, logs) = await (
+        _studyLogRepository.readAllDailyStats(languageCode: languageCode),
+        _studyLogRepository.readLogs(languageCode: languageCode),
+      ).wait;
       for (final stats in dailyStats.values) {
         if (stats.totalXp > bestDailyXp) bestDailyXp = stats.totalXp;
       }
-      final logs = await _studyLogRepository.readLogs(
-        languageCode: languageCode,
-      );
       for (final log in logs) {
         reviewedFromLogs += _reviewedCardsIn(log);
       }
@@ -172,8 +170,6 @@ class AchievementMetricProjector {
       // Fail closed for log-derived metrics: keep persisted projection only.
       logger.w('Achievement projector log read failed: $e');
     }
-
-    final studiedWords = persisted.studiedWordIds.toSet();
 
     return AchievementMetricSnapshot(
       uniqueLessonsCompleted: _lessonProgress.completedLessonIds.length,
@@ -186,7 +182,7 @@ class AchievementMetricProjector {
       totalReviewedCards: reviewedFromLogs > persisted.totalReviewedCards
           ? reviewedFromLogs
           : persisted.totalReviewedCards,
-      uniqueWordsStudied: studiedWords.length,
+      uniqueWordsStudied: persisted.studiedWordIds.length,
     );
   }
 

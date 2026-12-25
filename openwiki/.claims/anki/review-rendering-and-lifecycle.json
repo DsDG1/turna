@@ -1,0 +1,160 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:403ae0db87a772ff36539cc06d4db164a8541b02a50cc855d8bce0608cb52253",
+  "claims": [
+    {
+      "id": "claim_f51fd849d9204eb4bc1e9787e0f8cb07",
+      "statement": "Official cards must never route to the legacy renderer, and production formal-review entries all resolve onto the shared AnkiReviewSessionRoute host rather than forking Official and legacy pages.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/render/official_anki_reviewer_router.dart",
+          "version": "repo-file-v1:sha256:203939fc9f5314f172f38225ea65b2d8fc9cd10cb15ddc72bb759da9e378af00"
+        },
+        {
+          "resource": "repo://lib/application/anki_official/review/formal_review_launcher.dart",
+          "version": "repo-file-v1:sha256:6c0843658530a2513b583944cc1219afee585aefcde583f05bffc586f5dcac01"
+        }
+      ]
+    },
+    {
+      "id": "claim_34b8f89ea9a2464d9c8e96ef5852d29d",
+      "statement": "Review All freezes source identity and order at launch, opens one owner-specific session at a time, keeps card order live in each source scheduler, and can fail closed to exact official source IDs while the catalog is loading.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/review/formal_review_source_coordinator.dart",
+          "version": "repo-file-v1:sha256:ba100bf8728ebe02ad7b565211d9ce5cd3ed2fc879229aed4bbfb71bbf28863a"
+        }
+      ]
+    },
+    {
+      "id": "claim_93c5d4bcadef4f90b3453c95f94fffb0",
+      "statement": "A formal-review card snapshot is valid only for one scheduler current; after any answer or queue mutation the next card comes from a fresh scheduler queue read rather than a fixed pre-assembled array.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/review/official_formal_review_coordinator.dart",
+          "version": "repo-file-v1:sha256:7d879d4f3f8f62e49227fc0377eca8e71b5e0090e081f87a5bd10122fb9dd26b"
+        }
+      ]
+    },
+    {
+      "id": "claim_08c152e6bdd746e4822621e88096da66",
+      "statement": "Rendered faces may be cached per source and card for the lifetime of a session to avoid duplicate rendering during live queue rebuilds, without making the scheduler queue itself static.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/review/official_formal_review_coordinator.dart",
+          "version": "repo-file-v1:sha256:7d879d4f3f8f62e49227fc0377eca8e71b5e0090e081f87a5bd10122fb9dd26b"
+        }
+      ]
+    },
+    {
+      "id": "claim_35fe59e05dd74005ac67a88ff7741c5b",
+      "statement": "Correct mutation ordering is commit scheduler mutation, refresh/read the queue, advance the shared controller to scheduler current, present the card, and only then acknowledge presentation; advance failure must surface as an error/retry rather than a false completion receipt.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/review/official_review_advance.dart",
+          "version": "repo-file-v1:sha256:cf7aaada4e8901a25eabfdad149c7224e0b18d803fd125f195375ab80d423452"
+        }
+      ]
+    },
+    {
+      "id": "claim_61aee4e30f3b4b6495d7c9b2b2d20e04",
+      "statement": "OfficialAnkiReviewLedger determines whether a mutated card is still owed by inspecting the refreshed queue rather than inferring it from the rating, and conservatively treats error or truncated-queue cases as still owed.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/review/official_anki_review_ledger.dart",
+          "version": "repo-file-v1:sha256:463c7fa40cdf77c7b127bb592aa132d2752e9c18eaccfffe76b0b2072bf6d634"
+        }
+      ]
+    },
+    {
+      "id": "claim_3ea79a73145a44c089d61f95b606b862",
+      "statement": "Typed-answer comparison is engine-owned through COMPARE_TYPED_ANSWER; Dart must not reconstruct expected answers by parsing cloze markers locally.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/render/official_anki_typed_answer_controller.dart",
+          "version": "repo-file-v1:sha256:eb1007a2f5cfdd9db857a17956f0779dfe7e9ee3d708c3c50191ecf3d1234627"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/contract/operations.md",
+          "version": "repo-file-v1:sha256:628160b35c540eb74271b3709ae4ba15368ce8a5c8ffc5d3c439ec53e2693a2f"
+        }
+      ]
+    },
+    {
+      "id": "claim_6f121daad0e34b53beffc9ee3bca8593",
+      "statement": "Media resolution matches filenames exactly as stored, rejects traversal and missing/non-media paths, extracts references from the current card rather than pushing the entire collection, and treats unknown-side media as answer-sensitive.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/render/official_anki_media_resolver.dart",
+          "version": "repo-file-v1:sha256:e3e0dbd1f962729b943b5fe937b71ea40d324f70bad8ddeb8908fbf364678bdd"
+        },
+        {
+          "resource": "repo://lib/application/anki_official/render/official_anki_reviewer_channel.dart",
+          "version": "repo-file-v1:sha256:e8ce5a8bec3068ab6d9cc79e65b30f047d12c0449b109f1663814ea6aadd7fae"
+        }
+      ]
+    },
+    {
+      "id": "claim_ce56fd76895c42a89bad13c8e6f1d44c",
+      "statement": "The HarmonyOS reviewer channel pushes card-referenced media before present because synchronous origin-server interception cannot call back into Dart; small files are cached, large files are range-read from disk, large encodings move off the main isolate, and only transient media failures are retried.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/render/official_anki_reviewer_channel.dart",
+          "version": "repo-file-v1:sha256:e8ce5a8bec3068ab6d9cc79e65b30f047d12c0449b109f1663814ea6aadd7fae"
+        }
+      ]
+    },
+    {
+      "id": "claim_ee2b92602b074533b2d72ccad501e469",
+      "statement": "The HarmonyOS reviewer protocol is a mirrored Dart/ArkTS wire contract guarded against renames, and present acknowledgements preserve the difference between a drawn card and a frame failure.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/render/official_anki_reviewer_channel.dart",
+          "version": "repo-file-v1:sha256:e8ce5a8bec3068ab6d9cc79e65b30f047d12c0449b109f1663814ea6aadd7fae"
+        },
+        {
+          "resource": "repo://lib/application/anki_official/render/official_anki_reviewer_protocol.dart",
+          "version": "repo-file-v1:sha256:6590863cfa00db65af37c87eb2d5d671e3e4adecb04ef980f1ed3886638a403d"
+        }
+      ]
+    },
+    {
+      "id": "claim_04c9b0c5c0964d0aa9cd8db2c6d7f7a3",
+      "statement": "OfficialAnkiMaintenanceLease is a profile-scoped expiring ownership row that prevents concurrent destructive maintenance, while maintenance jobs are persisted with idempotent enqueue, retry states, attempt counts, byte statistics, and stable error codes.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/lifecycle/official_anki_maintenance.dart",
+          "version": "repo-file-v1:sha256:3ba5691d059b61e05b898e95c696472a9f11f7eb32a3bf52075b9e561d9137d2"
+        }
+      ]
+    },
+    {
+      "id": "claim_a3b825f2ef38460ead2625d22e99e670",
+      "statement": "Startup recovery is the single official entry for lease acquisition, repair/census, re-anchoring, and pending cleanup; the repair executor drives pending v2 retire sequences before draining maintenance jobs and logs per-source failures without stopping all recovery.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/lifecycle/official_anki_repair_executor.dart",
+          "version": "repo-file-v1:sha256:26f403f21a9b5bd1728c38992824a8ddb32a7496cf41ff95e5fd3a7fd97327d5"
+        },
+        {
+          "resource": "repo://lib/application/anki_official/lifecycle/official_anki_startup_recovery.dart",
+          "version": "repo-file-v1:sha256:62b52b2b39a3a4855f86789de8b9b3f95dbc4685c824683b891ecf5bffdefabb"
+        }
+      ]
+    },
+    {
+      "id": "claim_d472ba18def94c7ab05d6300ba9165c4",
+      "statement": "OfficialAnkiStorageAudit is read-only and emits metadata-only receipts containing IDs, hashes, counts, bytes, phases, and error codes rather than card text, HTML, typed answers, or media paths.",
+      "evidence": [
+        {
+          "resource": "repo://lib/application/anki_official/lifecycle/official_anki_storage_audit.dart",
+          "version": "repo-file-v1:sha256:b464739bf823a1bc31b8e34b407859f8d14d7ad22fa4a80dfb195842ce441cb3"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

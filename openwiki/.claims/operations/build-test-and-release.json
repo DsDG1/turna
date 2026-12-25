@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:fd772e618988be214b914ef3490f2f0c15b62d38d9c35a32b1dc30be809be6e1",
+  "claims": [
+    {
+      "id": "claim_d1f25580e50c483b901d776589fb43b0",
+      "statement": "make gen and tool/run_codegen.py are the supported codegen path because they select the correct Flutter/Dart SDK rather than depending on whichever binary is first on PATH.",
+      "evidence": [
+        {
+          "resource": "repo://Makefile",
+          "version": "repo-file-v1:sha256:c0114817a81afa6f1512a0f6945837e3a8806835107cd0c2079e218daccffbe7"
+        },
+        {
+          "resource": "repo://tool/run_codegen.py",
+          "version": "repo-file-v1:sha256:3f37801a3699ac0224d53b9fb158523d9c0c92b01468917bd676eb8f067e67be"
+        }
+      ]
+    },
+    {
+      "id": "claim_331db54e7782485b923e104b833db864",
+      "statement": "Flutter analysis and tests are governed by root analyzer and test configuration, while generated files should be regenerated rather than hand-edited.",
+      "evidence": [
+        {
+          "resource": "repo://analysis_options.yaml",
+          "version": "repo-file-v1:sha256:19eb6c9a9b0a2a2ff7511311b30a662adf84f162685854f4ad694feee463830b"
+        },
+        {
+          "resource": "repo://dart_test.yaml",
+          "version": "repo-file-v1:sha256:b91f240abebceaa4eef3f9a49bb7370e28fb03cdf7ef907460ed5e1b341c370a"
+        }
+      ]
+    },
+    {
+      "id": "claim_3ae27c83d3d04e2c96c432ade218a061",
+      "statement": "Python authoring validation uses tool/run_python_tests.py, while the Rust GUI workspace has its own clippy/test gates in gui_rs_ci.yml; Flutter checks remain separate.",
+      "evidence": [
+        {
+          "resource": "repo://tool/run_python_tests.py",
+          "version": "repo-file-v1:sha256:e656825d13c2380aedb607cd7349a45ae86aff36d8cbfd093af40e5cc87177e0"
+        },
+        {
+          "resource": "repo://.github/workflows/gui_rs_ci.yml",
+          "version": "repo-file-v1:sha256:785341f9d36979388cde0f957599a7d94f4ec6c9fe72ec5d4bbc96e5e2d2537a"
+        },
+        {
+          "resource": "repo://.github/workflows/flutter_ci.yml",
+          "version": "repo-file-v1:sha256:4443c9e1800ced08c9b8a51cf9db3e2720e12fec6e8341bbe2aaaef47d348a57"
+        }
+      ]
+    },
+    {
+      "id": "claim_acb6505aa98141fdb3e6088ac57d8b79",
+      "statement": "Course-validation CI owns structural validation, lint, and authoring-tool test gates for course assets and tools, distinct from mobile app CI.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/course_validation.yml",
+          "version": "repo-file-v1:sha256:be8706c1233d082f311ab3b8cbea3bb18f5511082bfa69449d901af8cefd667f"
+        },
+        {
+          "resource": "repo://tool/course_cli.py",
+          "version": "repo-file-v1:sha256:70946b1ec93067f971b5919a9c6c838c79c20dc0588265fe916efeceec20002b"
+        }
+      ]
+    },
+    {
+      "id": "claim_343563905faa4aacaf79513bdfebad0c",
+      "statement": "Flutter CI, Android Firebase distribution, and release scripting are separate gates, with release tooling owning artifact naming and version invariants.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/firebase_app_distribution.yml",
+          "version": "repo-file-v1:sha256:9446adbca547df022e6e191d471b6cd4ea8e55b6ca3a96f881daf9532c4c698f"
+        },
+        {
+          "resource": "repo://.github/workflows/flutter_ci.yml",
+          "version": "repo-file-v1:sha256:8b769ab4dab5aa9b07f038d4eedd393aabaa4314b171590301e41b906cc2d296"
+        },
+        {
+          "resource": "repo://tool/build_release.py",
+          "version": "repo-file-v1:sha256:4f2172b509883f2751c11d6d7c6f81f230ada7efb733d9d83f3665d5fe15b142"
+        }
+      ]
+    },
+    {
+      "id": "claim_cccc67f3385f42cebc2a334e3e9b3900",
+      "statement": "Official Anki CI validates a pinned, patched native engine and versioned contract rather than treating the upstream Anki submodule as an ordinary cargo dependency.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/official_anki.yml",
+          "version": "repo-file-v1:sha256:8308fb9650ae25f24881ae63a1522db1118c9ed8a43dfeab6f832bae913c5c37"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/README.md",
+          "version": "repo-file-v1:sha256:fa0353685c0c7ad801668f4a9f985104983245346154600fd642a745afa05f81"
+        }
+      ]
+    },
+    {
+      "id": "claim_f032f7ff6b504d1481e2be656fa0e761",
+      "statement": "make build-ohos delegates to the centralized OHOS build script/workflow because forked Flutter dependencies, native libraries, signing, hvigor ordering, and packaging are correctness-sensitive.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/ohos_ci.yml",
+          "version": "repo-file-v1:sha256:4ab2bcc4ce2a677d0fc6e8bb8a4247505035fd68c59e1bce582af9e3d6c12047"
+        },
+        {
+          "resource": "repo://Makefile",
+          "version": "repo-file-v1:sha256:c0114817a81afa6f1512a0f6945837e3a8806835107cd0c2079e218daccffbe7"
+        },
+        {
+          "resource": "repo://tool/build_ohos.py",
+          "version": "repo-file-v1:sha256:b9d7ec6c85ac435699e9e54494bda5e9eee877ed3ee6f298d3c9a85cb2c2fa82"
+        }
+      ]
+    },
+    {
+      "id": "claim_a6574915ff314815a264238ebde05948",
+      "statement": "Rust GUI release packaging is a separate workflow from mobile app release and builds single-file native executables after its own clippy and test checks.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/gui_rs_release.yml",
+          "version": "repo-file-v1:sha256:64dba52478f555ba5a6252e282340ce9bbe9aadf9ef303374591a3cb4785d5d6"
+        }
+      ]
+    },
+    {
+      "id": "claim_2e9afe292d224f0cb1fdcfb9fa4684e4",
+      "statement": "Build and platform artifacts are reproducible outputs rather than source truth; generated native frameworks, OHOS outputs, app packages, and release archives should not be hand-edited or committed when their scripts generate them.",
+      "evidence": [
+        {
+          "resource": "repo://.gitignore",
+          "version": "repo-file-v1:sha256:22d6a5d6c9c800222646b7291f30d1aeb79410e959671783d015e87e7e74e6b9"
+        },
+        {
+          "resource": "repo://native/turna_anki_core/README.md",
+          "version": "repo-file-v1:sha256:fa0353685c0c7ad801668f4a9f985104983245346154600fd642a745afa05f81"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-07T18:54:15.095Z"
+  }
+}

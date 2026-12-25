@@ -343,20 +343,24 @@ class OfficialAnkiV2ViewRebuilder {
     final excludedDecks = mapping?.excludedDeckIds ?? const <int>{};
     final total = cards.length;
     onArrange?.call(0, total);
-    // 牌组路径 → 放置键（section/unit/lesson）。lessonId 不在此定：
-    // 同组卡按 cardId 稳定序切片后再定 part（见 _chunkedRows）。
+    // 牌组路径 → 放置键（section/unit/lesson）。按 deckId 缓存 _Placement，
+    // 避免 10k 张卡重复计算相同 deck 路径的 SHA-256。
+    final placementByDeck = <int, _Placement>{};
     final placed = <_PlacedCard>[];
     for (var i = 0; i < cards.length; i++) {
       final card = cards[i];
-      final path = deckPaths[card.deckId] ?? const <String>[];
-      final topDeckId = _topDeckId(card.deckId, deckPaths, topDeckIdByName);
       // 用户明确跳过的 notetype 不进课程树（与 v1 映射语义一致）。
       final skippedCard =
           card.notetypeId != null && skipped.contains(card.notetypeId);
       if (!skippedCard && !excludedDecks.contains(card.deckId)) {
+        final placement = placementByDeck.putIfAbsent(card.deckId, () {
+          final path = deckPaths[card.deckId] ?? const <String>[];
+          final topDeckId = _topDeckId(card.deckId, deckPaths, topDeckIdByName);
+          return _place(source.sourceId, path, placements[topDeckId]);
+        });
         placed.add(_PlacedCard(
           card: card,
-          placement: _place(source.sourceId, path, placements[topDeckId]),
+          placement: placement,
         ));
       }
       if ((i + 1) % _arrangeYieldEvery == 0) {
@@ -404,31 +408,34 @@ class OfficialAnkiV2ViewRebuilder {
       byGroup.putIfAbsent(groupKey, () => []).add(entry);
     }
     final rows = <OfficialAnkiV2ViewRow>[];
+    final wordIdPrefix = 'official-anki-${officialAnkiProfileKey(profileId)}-c';
     var emitted = 0;
     for (final groupEntry in byGroup.entries) {
       final group = groupEntry.value
         ..sort((a, b) => a.card.cardId.compareTo(b.card.cardId));
+      // Compute the lessonId base hash ONCE per group (part=1 template) instead
+      // of running SHA-256 on every card in the group.
+      final part1Id = officialAnkiLessonId(
+        sourceId: source.sourceId,
+        groupKey: groupEntry.key,
+        part: 1,
+      );
+      final lessonIdPrefix = part1Id.substring(0, part1Id.length - 1);
       for (var i = 0; i < group.length; i++) {
         final placedCard = group[i];
         final placement = placedCard.placement;
+        final part = (i ~/ size) + 1;
         rows.add(OfficialAnkiV2ViewRow(
           sourceId: source.sourceId,
           cardId: placedCard.card.cardId,
           noteId: placedCard.card.noteId,
           deckId: placedCard.card.deckId,
-          wordId: officialAnkiWordId(
-            profileId: profileId,
-            cardId: placedCard.card.cardId,
-          ),
+          wordId: '$wordIdPrefix${placedCard.card.cardId}',
           sectionKey: placement.sectionKey,
           sectionId: placement.sectionId,
           unitId: placement.unitId,
           unitKey: placement.unitKey,
-          lessonId: officialAnkiLessonId(
-            sourceId: source.sourceId,
-            groupKey: groupEntry.key,
-            part: (i ~/ size) + 1,
-          ),
+          lessonId: part == 1 ? part1Id : '$lessonIdPrefix$part',
           lessonKey: placement.lessonKey,
           sourceHash: source.sourceHash,
         ));

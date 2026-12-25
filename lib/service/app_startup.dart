@@ -15,15 +15,11 @@ import 'package:turna/application/anki_official/lifecycle/official_anki_startup_
 import 'package:turna/application/anki_official/official_anki_composition.dart';
 import 'package:turna/application/course_provider.dart';
 import 'package:turna/application/game_provider.dart';
-import 'package:turna/application/grammar_review_provider.dart';
-import 'package:turna/application/language_registry.dart';
 import 'package:turna/application/settings_provider.dart';
-import 'package:turna/application/srs_provider.dart';
+import 'package:turna/application/update/foreground_update_coordinator.dart';
+import 'package:turna/application/update/update_controller.dart';
 import 'package:turna/core/logger.dart';
 import 'package:turna/core/ohos_target.dart';
-import 'package:turna/courses/languages/expressions.dart';
-import 'package:turna/courses/languages/grammar_points.dart';
-import 'package:turna/courses/languages/vocab.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/domain/course/course_scope.dart';
 import 'package:turna/firebase_options.dart';
@@ -32,6 +28,34 @@ import 'package:turna/service/locator.dart';
 import 'package:turna/service/tts_availability_checker.dart';
 
 bool _startupRunning = false;
+bool _updateStartupNotified = false;
+
+Future<void> _notifyUpdateStartupReady() async {
+  if (_updateStartupNotified) return;
+  _updateStartupNotified = true;
+  if (getIt.isRegistered<UpdateController>()) {
+    try {
+      await getIt<UpdateController>().onStartupReady();
+    } catch (error, stackTrace) {
+      logger.w(
+        'Update startup hook failed',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+  }
+  if (getIt.isRegistered<ForegroundUpdateCoordinator>()) {
+    try {
+      getIt<ForegroundUpdateCoordinator>().onStartupReady();
+    } catch (error, stackTrace) {
+      logger.w(
+        'Foreground update startup hook failed',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+  }
+}
 
 /// Splash copy for the post-frame seed. Database open/migrate stays before
 /// [runApp] so a failed migrate can swap the handle before anything reads it.
@@ -49,13 +73,79 @@ class TurnaStartupProgress extends ChangeNotifier {
 
 final TurnaStartupProgress turnaStartupProgress = TurnaStartupProgress();
 
-/// Finishes seeding and the first course load after the splash can paint.
+/// Pre-first-frame fast boot for already-seeded installs.
 ///
-/// [retrySeed] replaces a failed seed gate so a splash retry is not stuck
-/// on the same future. Later steps ([CourseProvider.load]) stay idempotent.
+/// Reads only the active course's section shells and first section's L1 tree
+/// directly from the already-open SQLite DB so [HomeRoute] passes
+/// [CourseReadyGuard] on frame 1 with no [SplashPage] and no course-validation
+/// spinner. Returns `false` on a fresh/empty DB (or any error), letting the
+/// router redirect to [SplashRoute] for first-time seeding.
+Future<bool> tryFastBootCourse() async {
+  try {
+    if (!getIt.isRegistered<CourseProvider>() ||
+        !getIt.isRegistered<GameProvider>() ||
+        !getIt.isRegistered<AppPrefs>()) {
+      return false;
+    }
+    final persistedScope = CourseScopeCodec.decode(
+      getIt<AppPrefs>().courseScope.getValue(),
+    );
+    await Future.wait([
+      getIt<GameProvider>().ensureUserGameFields(),
+      if (persistedScope is OfficialAnkiCourseScope)
+        OfficialAnkiCompositionRoot.initializeReadOnlyLocator(
+          supportDir: cachedAppSupportDir,
+        ),
+    ]);
+    final loaded = await getIt<CourseProvider>().tryFastLoadFromDb();
+    if (loaded) {
+      turnaStartupProgress.update(TurnaStartupPhase.ready);
+    }
+    return loaded;
+  } catch (e, st) {
+    logger.w(
+      'Fast pre-frame course boot skipped; falling back to splash startup',
+      error: e,
+      stackTrace: st,
+    );
+    return false;
+  }
+}
+
+/// Finishes seeding and hydration after the first frame paints.
+///
+/// On a normal already-seeded launch where [tryFastBootCourse] already
+/// populated [CourseProvider], [HomePage] is already visible: this method runs
+/// all secondary hydration (vocabulary, SRS, AI credentials, full catalog,
+/// background seed/version check) off the UI critical path without ever
+/// flashing a loading spinner.
+///
+/// On a fresh install (or [retrySeed]), it runs initial DB seeding, loads the
+/// course tree immediately without waiting on Keystore/vocab/SRS, and then
+/// kicks off secondary hydration in the background.
 Future<void> continueTurnaStartup({bool retrySeed = false}) async {
   if (_startupRunning) return;
   _startupRunning = true;
+  final alreadyLoaded = !retrySeed &&
+      getIt.isRegistered<CourseProvider>() &&
+      getIt<CourseProvider>().isLoaded;
+
+  if (alreadyLoaded) {
+    try {
+      await _hydrateInBackgroundAfterFastBoot();
+    } catch (e, st) {
+      logger.w(
+        'Background startup hydration encountered an error',
+        error: e,
+        stackTrace: st,
+      );
+    } finally {
+      _startupRunning = false;
+    }
+    unawaited(_notifyUpdateStartupReady());
+    return;
+  }
+
   turnaStartupProgress.update(TurnaStartupPhase.seeding);
   try {
     if (retrySeed) {
@@ -65,29 +155,14 @@ Future<void> continueTurnaStartup({bool retrySeed = false}) async {
       retryCourseDatabaseReady();
     }
     await ensureCourseDatabaseReady();
-    turnaStartupProgress.update(TurnaStartupPhase.validating);
-    await _hydrateAfterSeed();
+    await _hydrateCriticalForFirstLaunch();
     if (getIt.isRegistered<CourseProvider>()) {
       getIt<CourseProvider>().clearBootFailure();
     }
     turnaStartupProgress.update(TurnaStartupPhase.ready);
-    // Firebase is registered for Android (turna-d0d5e) only and deferred past
-    // the first frame so splash painting never blocks on native Firebase init.
-    if (!isHarmonyOsTarget &&
-        !kIsWeb &&
-        defaultTargetPlatform == TargetPlatform.android) {
-      try {
-        await Firebase.initializeApp(
-          options: DefaultFirebaseOptions.currentPlatform,
-        );
-      } catch (e, st) {
-        logger.w(
-          'Firebase initialization failed; continuing startup',
-          error: e,
-          stackTrace: st,
-        );
-      }
-    }
+    _scheduleBackgroundHydration();
+    await _runDeferredStartupTasks();
+    unawaited(_notifyUpdateStartupReady());
   } catch (e, st) {
     logger.e(
       'Startup continuation failed; splash stays until retry',
@@ -103,36 +178,93 @@ Future<void> continueTurnaStartup({bool retrySeed = false}) async {
   }
 }
 
-Future<void> _hydrateAfterSeed() async {
-  await getIt<AiEngineConfigHolder>().loadPersisted();
+/// Minimal critical path after first-time seeding so [SplashPage] exits to
+/// [HomePage] immediately without waiting on Keystore probes or full
+/// vocabulary/SRS hydration.
+Future<void> _hydrateCriticalForFirstLaunch() async {
+  await Future.wait([
+    getIt<GameProvider>().ensureUserGameFields(),
+    OfficialAnkiCompositionRoot.initializeReadOnlyLocator(
+      supportDir: cachedAppSupportDir,
+    ),
+  ]);
+  await getIt<CourseProvider>().load(deferPracticeSync: true);
+}
 
-  // Must happen here, before `ready`, and not only from HomePage.initSession:
-  // the splash gate is `game.initialized && course.isLoaded`, and
-  // `ensureUserGameFields` is the only writer of that flag. When the only
-  // caller was HomePage, a profile with no prefs — fresh install, cleared
-  // data, a cloud-test device — could never open the gate it was itself
-  // waiting on: the splash sat on the spinner with no status label (the label
-  // is suppressed once the course is loaded) and never navigated. Observed on
-  // device 2026-10-20 as "app failed to start". Idempotent for profiles that
-  // already carry the flag.
-  await getIt<GameProvider>().ensureUserGameFields();
+/// Post-frame background work after [tryFastBootCourse] already opened
+/// [HomePage]. Runs catalog/practice hydration, AI credential load, and the
+/// read-only asset version check concurrently without blocking the UI.
+Future<void> _hydrateInBackgroundAfterFastBoot() async {
+  // Kick off practice/catalog hydration, AI config, and deferred tasks right
+  // away so the user never waits on them.
+  unawaited(() async {
+    try {
+      await OfficialAnkiCompositionRoot.initializeReadOnlyLocator(
+        supportDir: cachedAppSupportDir,
+      );
+    } catch (e) {
+      logger.d('[OfficialAnki] read-only locator init skipped: $e');
+    }
+    try {
+      await getIt<CourseProvider>().completeBackgroundHydration();
+    } catch (e, st) {
+      logger.w(
+        'CourseProvider background hydration failed',
+        error: e,
+        stackTrace: st,
+      );
+    }
+  }());
 
-  final persistedScope = CourseScopeCodec.decode(
-    getIt<AppPrefs>().courseScope.getValue(),
-  );
-  final preheatLanguage =
-      persistedScope is BuiltinCourseScope ? persistedScope.languageCode : null;
-  await loadVocabulary(preheatLanguage);
-  await loadGrammarPoints(preheatLanguage);
-  await loadExpressions(preheatLanguage);
+  unawaited(() async {
+    try {
+      await getIt<AiEngineConfigHolder>().loadPersisted();
+    } catch (e) {
+      logger.d('[AI] credential load skipped on startup: $e');
+    }
+  }());
 
-  final srsLanguage = preheatLanguage ?? LanguageRegistry.instance.defaultCode;
-  await getIt<SrsProvider>().setLanguageFilter(srsLanguage);
-  await getIt<GrammarReviewProvider>().setLanguageFilter(srsLanguage);
+  unawaited(() async {
+    try {
+      await ensureCourseDatabaseReady();
+      if (lastCourseSeedWrote && getIt.isRegistered<CourseProvider>()) {
+        await getIt<CourseProvider>().handleBackgroundReseed();
+      }
+    } catch (e, st) {
+      logger.w(
+        'Background course version check/reseed failed',
+        error: e,
+        stackTrace: st,
+      );
+    }
+  }());
 
-  await OfficialAnkiCompositionRoot.initializeReadOnlyLocator();
-  await getIt<CourseProvider>().load();
+  await _runDeferredStartupTasks();
+}
 
+void _scheduleBackgroundHydration() {
+  unawaited(() async {
+    try {
+      await getIt<CourseProvider>().completeBackgroundHydration();
+    } catch (e, st) {
+      logger.w(
+        'CourseProvider post-seed hydration failed',
+        error: e,
+        stackTrace: st,
+      );
+    }
+  }());
+
+  unawaited(() async {
+    try {
+      await getIt<AiEngineConfigHolder>().loadPersisted();
+    } catch (e) {
+      logger.d('[AI] credential load skipped on startup: $e');
+    }
+  }());
+}
+
+Future<void> _runDeferredStartupTasks() async {
   // AI practice library: rewrite jobs whose process died as interrupted, apply
   // the retention policy, and hydrate the in-memory list. Deferred off the
   // startup critical path — the hub also retries `ensureLoaded()` on open.
@@ -167,12 +299,9 @@ Future<void> _hydrateAfterSeed() async {
   if (!kIsWeb) {
     // Both of these cross a platform channel (TTS engine selection, local
     // notification rescheduling) and neither can change what the first frame
-    // shows. They used to be awaited here, so `ready` — and therefore the
-    // splash gate — waited on two channel round-trips that the user can never
-    // observe. configureSystemEngine is documented as safe under concurrent
+    // shows. configureSystemEngine is documented as safe under concurrent
     // callers and swallows its own failures; applyFromSettings is best-effort
-    // by contract. Deferring them keeps startup failure semantics unchanged
-    // (neither can fail startup now, and neither could meaningfully before).
+    // by contract.
     unawaited(() async {
       try {
         await getIt<TtsAvailabilityChecker>().configureSystemEngine();
@@ -189,5 +318,23 @@ Future<void> _hydrateAfterSeed() async {
         logger.d('[Reminder] applyFromSettings skipped on startup: $e');
       }
     }());
+  }
+
+  // Firebase is registered for Android (turna-d0d5e) only and deferred past
+  // the first frame so startup painting never blocks on native Firebase init.
+  if (!isHarmonyOsTarget &&
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android) {
+    try {
+      await Firebase.initializeApp(
+        options: DefaultFirebaseOptions.currentPlatform,
+      );
+    } catch (e, st) {
+      logger.w(
+        'Firebase initialization failed; continuing startup',
+        error: e,
+        stackTrace: st,
+      );
+    }
   }
 }

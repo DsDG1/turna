@@ -2,7 +2,7 @@
 import 'package:flutter/foundation.dart';
 
 /// Index constants for the bottom-nav tabs owned by [HomePage].
-class TabDestination {
+abstract final class TabDestination {
   static const int learn = 0;
   static const int play = 1;
   static const int profile = 2;

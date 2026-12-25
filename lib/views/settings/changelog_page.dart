@@ -152,7 +152,7 @@ const String kDefaultChangelogAssetPath = 'assets/changelog.md';
 /// 关于页「更新日志」Tab 由 [AboutTurnaPage] 直接嵌入,不走独立路由
 /// （原 ChangelogPage 路由无生产入口,已随死入口清理删除）。「一键复制」
 /// 按钮在 [_ReleaseList] 正文里,复制的始终是当前实际展示的内容。
-class ChangelogFromAsset extends StatelessWidget {
+class ChangelogFromAsset extends StatefulWidget {
   /// 加载的资源路径,默认 `assets/changelog.md`。
   final String assetPath;
 
@@ -170,9 +170,37 @@ class ChangelogFromAsset extends StatelessWidget {
   });
 
   @override
+  State<ChangelogFromAsset> createState() => _ChangelogFromAssetState();
+}
+
+class _ChangelogFromAssetState extends State<ChangelogFromAsset> {
+  late Future<({String raw, List<ChangelogRelease> releases})> _parsedFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _parsedFuture = _loadParsed(widget.assetPath);
+  }
+
+  @override
+  void didUpdateWidget(covariant ChangelogFromAsset oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.assetPath != widget.assetPath) {
+      _parsedFuture = _loadParsed(widget.assetPath);
+    }
+  }
+
+  static Future<({String raw, List<ChangelogRelease> releases})> _loadParsed(
+    String path,
+  ) async {
+    final raw = await rootBundle.loadString(path);
+    return (raw: raw, releases: parseChangelogMarkdown(raw));
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return FutureBuilder<String>(
-      future: rootBundle.loadString(assetPath),
+    return FutureBuilder<({String raw, List<ChangelogRelease> releases})>(
+      future: _parsedFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return Center(
@@ -196,23 +224,27 @@ class ChangelogFromAsset extends StatelessWidget {
         }
         if (snapshot.hasError || !snapshot.hasData) {
           return _ReleaseList(
-            releases: fallbackReleases,
-            banner: showFallbackBanner ? AppStrings.changeloadFallback : null,
+            releases: widget.fallbackReleases,
+            banner: widget.showFallbackBanner
+                ? AppStrings.changeloadFallback
+                : null,
             sourceText: null,
           );
         }
-        final releases = parseChangelogMarkdown(snapshot.data!);
-        if (releases.isEmpty) {
+        final data = snapshot.data!;
+        if (data.releases.isEmpty) {
           return _ReleaseList(
-            releases: fallbackReleases,
-            banner: showFallbackBanner ? AppStrings.changeloadFallback : null,
+            releases: widget.fallbackReleases,
+            banner: widget.showFallbackBanner
+                ? AppStrings.changeloadFallback
+                : null,
             sourceText: null,
           );
         }
         return _ReleaseList(
-          releases: releases,
+          releases: data.releases,
           banner: null,
-          sourceText: snapshot.data,
+          sourceText: data.raw,
         );
       },
     );

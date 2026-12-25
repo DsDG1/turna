@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 // Flutter imports:
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -22,6 +24,8 @@ import 'package:turna/core/spacing.dart';
 import 'package:turna/core/text_styles.dart';
 import 'package:turna/core/theme.dart';
 import 'package:turna/core/turna_icon_id.dart';
+import 'package:turna/courses/course_loader.dart';
+import 'package:turna/courses/languages/language_content_store.dart';
 import 'package:turna/di/injection.dart';
 import 'package:turna/l10n/app_strings.dart';
 import 'package:turna/views/ai/components/ai_error_banner.dart';
@@ -66,6 +70,20 @@ class _DictionaryPageState extends State<DictionaryPage> {
   void initState() {
     super.initState();
     _hits = listDictionaryEntries();
+    if (!LanguageContentStore.active.isLoaded &&
+        CourseLoader.databaseOrNull() != null) {
+      unawaited(
+        LanguageContentStore.activate(LanguageContentStore.activeCode)
+            .then((_) {
+          if (!mounted) return;
+          setState(() {
+            _hits = _query.trim().isEmpty
+                ? listDictionaryEntries()
+                : searchDictionary(_query);
+          });
+        }).catchError((Object _) {}),
+      );
+    }
   }
 
   /// 每次按键：搜索框尾部转 spinner（「输入中」态由 [TurnaSearchField]
@@ -493,11 +511,11 @@ class _DictionaryAiSheetState extends State<_DictionaryAiSheet> {
     final config = context.read<AiEngineConfigHolder>().config;
     if (!config.isComplete) return;
     await context.read<DictionaryAiProvider>().enrich(
-      config: config,
-      language: context.read<LanguageProvider>().displayName,
-      term: widget.hit.title,
-      translation: widget.hit.subtitle,
-    );
+          config: config,
+          language: context.read<LanguageProvider>().displayName,
+          term: widget.hit.title,
+          translation: widget.hit.subtitle,
+        );
   }
 
   @override

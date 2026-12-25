@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart' show FlutterError;
 import 'package:flutter/services.dart' show AssetBundle, rootBundle;
@@ -12,6 +13,7 @@ import 'package:turna/courses/course_json_parser.dart';
 import 'package:turna/courses/course_validator.dart';
 import 'package:turna/domain/course/language_codes.dart';
 import 'package:turna/domain/course/section.dart';
+import 'package:turna/service/locator.dart' show cachedAppDocumentsDir;
 
 /// The index and expression versions used by the existing reseed key.
 typedef CourseContentVersion = ({int index, int expressions});
@@ -42,6 +44,8 @@ class CourseContentSource {
   final AssetBundle _bundle;
   final Future<Directory?> Function() _updatesDirectory;
   final Map<(String, String), Future<_ContentSnapshot>> _selections = {};
+  final Map<(String, String), Future<CourseContentVersion?>> _bundledVersions =
+      {};
 
   /// Compares versions by index first, then by expressions.
   static int compareVersions(CourseContentVersion a, CourseContentVersion b) {
@@ -121,6 +125,125 @@ class CourseContentSource {
     return content.version;
   }
 
+  /// Returns the version from bundled assets only, ignoring downloaded OTA
+  /// directories. Returns `null` when the language or its bundled metadata is
+  /// unavailable.
+  Future<CourseContentVersion?> bundledVersionFor(String languageCode) async {
+    final registry = LanguageRegistry.instance;
+    if (!registry.isLoaded) await registry.load(bundle: _bundle);
+    final code = LanguageCodes.canonicalize(languageCode);
+    if (!registry.languages.any((language) => language.code == code)) {
+      return null;
+    }
+    final baseDir = registry.byCode(code).assetBaseDir;
+    final key = (code, baseDir);
+    return _bundledVersions.putIfAbsent(key, () async {
+      try {
+        final bundled = await _readMetadata(
+          (path) => _bundle.loadString('$baseDir/$path'),
+          code,
+          downloaded: false,
+        );
+        return bundled.version;
+      } catch (error, stackTrace) {
+        logger.w(
+          'Bundled course metadata unavailable for $code',
+          error: error,
+          stackTrace: stackTrace,
+        );
+        return null;
+      }
+    });
+  }
+
+  /// Lightweight metadata-only peek (`index.json` + optional `expressions.json`)
+  /// for startup version checks. Unlike [readerFor] / [versionFor], this does
+  /// **not** read every section file or run full [validateCourse] on a
+  /// downloaded update directory — callers that only need to verify whether
+  /// SQLite already holds the latest version avoid re-validating the whole
+  /// course on every launch. When a reseed is actually required, callers fall
+  /// through to [readerFor] which runs full validation with bundled fallback.
+  Future<
+      ({
+        CourseContentVersion version,
+        String indexRaw,
+        String? expressionsRaw
+      })?> peekMetadata(String languageCode) async {
+    final registry = LanguageRegistry.instance;
+    if (!registry.isLoaded) await registry.load(bundle: _bundle);
+    final code = LanguageCodes.canonicalize(languageCode);
+    if (!registry.languages.any((language) => language.code == code)) {
+      return null;
+    }
+    final baseDir = registry.byCode(code).assetBaseDir;
+    final cached = _selections[(code, baseDir)];
+    if (cached != null) {
+      try {
+        final snapshot = await cached;
+        return (
+          version: snapshot.version,
+          indexRaw: snapshot.files['index.json']!,
+          expressionsRaw: snapshot.files['expressions.json'],
+        );
+      } catch (_) {
+        // Fall through to fresh metadata peek.
+      }
+    }
+
+    _ContentSnapshot? bundled;
+    try {
+      bundled = await _readMetadata(
+        (path) => _bundle.loadString('$baseDir/$path'),
+        code,
+        downloaded: false,
+      );
+    } catch (_) {
+      bundled = null;
+    }
+
+    try {
+      final root = await _updatesDirectory();
+      if (root != null && RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(code)) {
+        final directory = Directory(p.join(root.path, code));
+        if (await directory.exists()) {
+          final resolvedRoot = await directory.resolveSymbolicLinks();
+          Future<String> read(String path) async {
+            validateRelativePath(path);
+            final file = File(p.joinAll([directory.path, ...path.split('/')]));
+            final resolvedFile = await file.resolveSymbolicLinks();
+            if (!p.isWithin(resolvedRoot, resolvedFile)) {
+              throw const FormatException(
+                'Course JSON escapes update directory',
+              );
+            }
+            return file.readAsString();
+          }
+
+          final update = await _readMetadata(read, code, downloaded: true);
+          if (bundled == null ||
+              compareVersions(update.version, bundled.version) > 0) {
+            return (
+              version: update.version,
+              indexRaw: update.files['index.json']!,
+              expressionsRaw: update.files['expressions.json'],
+            );
+          }
+        }
+      }
+    } catch (_) {
+      // Unusable downloaded metadata falls back to bundled assets.
+    }
+
+    if (bundled != null) {
+      return (
+        version: bundled.version,
+        indexRaw: bundled.files['index.json']!,
+        expressionsRaw: bundled.files['expressions.json'],
+      );
+    }
+    return null;
+  }
+
   /// Drops source selections after a complete update is installed or removed.
   ///
   /// In-flight readers retain their snapshot. The caller must also reseed and
@@ -128,10 +251,12 @@ class CourseContentSource {
   void invalidate([String? languageCode]) {
     if (languageCode == null) {
       _selections.clear();
+      _bundledVersions.clear();
       return;
     }
     final code = LanguageCodes.canonicalize(languageCode);
     _selections.removeWhere((key, _) => key.$1 == code);
+    _bundledVersions.removeWhere((key, _) => key.$1 == code);
   }
 
   Future<(String, _ContentSnapshot)> _contentFor(String languageCode) async {
@@ -215,8 +340,12 @@ class CourseContentSource {
     String code, {
     required bool downloaded,
   }) async {
-    final files = <String, String>{'index.json': await read('index.json')};
-    final index = jsonDecode(files['index.json']!);
+    final (indexRaw, expressions) = await (
+      read('index.json'),
+      _readOptional(read, 'expressions.json'),
+    ).wait;
+    final files = <String, String>{'index.json': indexRaw};
+    final index = jsonDecode(indexRaw);
     if (index
         case Map<String, dynamic> indexMap && {'sections': List<Object?> _}) {
       final version =
@@ -227,7 +356,6 @@ class CourseContentSource {
               LanguageCodes.canonicalize(language) != code)) {
         throw FormatException('Course index language does not match $code');
       }
-      final expressions = await _readOptional(read, 'expressions.json');
       var expressionsVersion = 0;
       if (expressions != null) {
         files['expressions.json'] = expressions;
@@ -264,7 +392,7 @@ class CourseContentSource {
   ) async {
     final files = Map<String, String>.of(metadata.files);
     final index = jsonDecode(files['index.json']!) as Map<String, dynamic>;
-    final sections = <Section>[];
+    final sectionSpecs = <(String id, String path)>[];
     final paths = <String>{};
     for (final entry in index['sections'] as List<dynamic>) {
       if (entry case {'id': String id, 'file': String path}) {
@@ -272,31 +400,49 @@ class CourseContentSource {
         if (!path.startsWith('sections/') || !paths.add(path)) {
           throw FormatException('Invalid or duplicate section path: $path');
         }
-        final raw = await read(path);
-        final section = parseSection(raw);
-        if (section.id != id) {
-          throw FormatException('Section id does not match index: $path');
-        }
-        sections.add(section);
-        files[path] = raw;
+        sectionSpecs.add((id, path));
       } else {
         throw const FormatException('Invalid course section index entry');
       }
     }
-    if (sections.isEmpty) {
+    if (sectionSpecs.isEmpty) {
       throw const FormatException('Downloaded course has no sections');
     }
-    files['vocab.json'] = await read('vocab.json');
-    final grammar = await _readOptional(read, 'grammar_points.json');
-    if (grammar != null) files['grammar_points.json'] = grammar;
-    validateCourse(
-      sections,
-      parseVocabulary(files['vocab.json']!),
-      files['expressions.json'] == null
-          ? const []
-          : parseExpressions(files['expressions.json']!),
-      grammar == null ? const [] : parseGrammarPoints(grammar),
-    );
+
+    // Read all section JSONs, vocab.json, and grammar_points.json concurrently.
+    final (sectionRaws, vocabRaw, grammarRaw) = await (
+      Future.wait([for (final (_, path) in sectionSpecs) read(path)]),
+      read('vocab.json'),
+      _readOptional(read, 'grammar_points.json'),
+    ).wait;
+
+    for (var i = 0; i < sectionSpecs.length; i++) {
+      files[sectionSpecs[i].$2] = sectionRaws[i];
+    }
+    files['vocab.json'] = vocabRaw;
+    if (grammarRaw != null) files['grammar_points.json'] = grammarRaw;
+
+    final expressionsRaw = files['expressions.json'];
+    // Offload heavy JSON parsing + full course graph validation to a worker
+    // isolate so OTA updates never freeze the UI isolate at startup.
+    await Isolate.run(() {
+      final sections = <Section>[];
+      for (var i = 0; i < sectionSpecs.length; i++) {
+        final (expectedId, path) = sectionSpecs[i];
+        final section = parseSection(sectionRaws[i]);
+        if (section.id != expectedId) {
+          throw FormatException('Section id does not match index: $path');
+        }
+        sections.add(section);
+      }
+      validateCourse(
+        sections,
+        parseVocabulary(vocabRaw),
+        expressionsRaw == null ? const [] : parseExpressions(expressionsRaw),
+        grammarRaw == null ? const [] : parseGrammarPoints(grammarRaw),
+      );
+    });
+
     return (
       version: metadata.version,
       files: Map<String, String>.unmodifiable(files),
@@ -324,7 +470,8 @@ class CourseContentSource {
   }
 
   static Future<Directory?> _defaultUpdatesDirectory() async {
-    final documents = await getApplicationDocumentsDirectory();
+    final documents =
+        cachedAppDocumentsDir ?? await getApplicationDocumentsDirectory();
     return Directory(p.join(documents.path, 'content_updates'));
   }
 }

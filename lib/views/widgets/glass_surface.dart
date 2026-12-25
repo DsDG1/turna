@@ -81,8 +81,9 @@ class GlassSurface extends StatelessWidget {
     final r = radius ?? TurnaTheme.borderRadius;
     final interactive = onTap != null || onLongPress != null;
     final glassOn = TurnaTheme.glassEnabled(context);
-    // 高对比下模糊会自动关掉：视线要的是轮廓与对比，不是材质。
-    final useFrost = frost && glassOn;
+    // 高对比或减少动画下模糊会自动关掉：视线要的是轮廓与对比，不是材质。
+    final useFrost =
+        frost && glassOn && !MediaQuery.disableAnimationsOf(context);
     final effectiveLevel = useFrost ? GlassLevel.l2Frost : level;
 
     // 阴影与 fill 分开取：fill 传空阴影，阴影挂外层 Container。
@@ -183,21 +184,11 @@ class GlassSurface extends StatelessWidget {
       );
     }
 
-    final card = DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: r,
-        boxShadow: useFrost ? const <BoxShadow>[] : shadow,
-      ),
+    // 模糊层已经自带 RepaintBoundary + 裁切，阴影直接挂外层单个 DecoratedBox。
+    final shell = DecoratedBox(
+      decoration: BoxDecoration(borderRadius: r, boxShadow: shadow),
       child: content,
     );
-
-    // 模糊层已经自带 RepaintBoundary + 裁切，阴影改挂最外层普通 Box。
-    final shell = useFrost
-        ? DecoratedBox(
-            decoration: BoxDecoration(borderRadius: r, boxShadow: shadow),
-            child: card,
-          )
-        : card;
 
     Widget result = shell;
     if (semanticsHint != null && interactive) {

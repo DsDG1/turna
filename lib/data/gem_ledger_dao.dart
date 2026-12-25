@@ -348,26 +348,30 @@ class GemLedgerDao implements IGemLedger {
     if (!opened) return false;
 
     final now = DateTime.now().millisecondsSinceEpoch;
-    for (final itemId in unlockedItemIds) {
-      await _db.customStatement(
-        'INSERT OR IGNORE INTO gem_ledger '
-        '(transaction_id, event_id, kind, amount, reason, item_id, '
-        ' created_at, status) VALUES (?, NULL, ?, 0, ?, ?, ?, '
-        " 'committed')",
-        [
-          'migration_entitlement_$itemId',
-          GemLedgerKind.migration.name,
-          'legacy unlock migration',
-          itemId,
-          now,
-        ],
-      );
-      await _db.customStatement(
-        'INSERT OR IGNORE INTO cosmetic_entitlements '
-        '(item_id, acquired_by_transaction, acquired_at, catalog_version) '
-        "VALUES (?, ?, ?, 0)",
-        [itemId, 'migration_entitlement_$itemId', now],
-      );
+    if (unlockedItemIds.isNotEmpty) {
+      await _db.transaction(() async {
+        for (final itemId in unlockedItemIds) {
+          await _db.customStatement(
+            'INSERT OR IGNORE INTO gem_ledger '
+            '(transaction_id, event_id, kind, amount, reason, item_id, '
+            ' created_at, status) VALUES (?, NULL, ?, 0, ?, ?, ?, '
+            " 'committed')",
+            [
+              'migration_entitlement_$itemId',
+              GemLedgerKind.migration.name,
+              'legacy unlock migration',
+              itemId,
+              now,
+            ],
+          );
+          await _db.customStatement(
+            'INSERT OR IGNORE INTO cosmetic_entitlements '
+            '(item_id, acquired_by_transaction, acquired_at, catalog_version) '
+            'VALUES (?, ?, ?, 0)',
+            [itemId, 'migration_entitlement_$itemId', now],
+          );
+        }
+      });
     }
 
     // The projection may legitimately differ after later earn/spend rows or

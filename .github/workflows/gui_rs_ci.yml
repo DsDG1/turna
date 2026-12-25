@@ -1,0 +1,178 @@
+name: Turna GUI (Rust) CI
+
+on:
+  push:
+    branches:
+      - master
+      - Notwish
+    paths:
+      - 'tool/gui_rs/**'
+      - '.github/workflows/gui_rs_ci.yml'
+      - 'assets/courses/nouveau-turkish/**'
+      - 'tool/course_cli.py'
+      - 'tool/course_pedagogy.py'
+  pull_request:
+    branches:
+      - master
+      - Notwish
+    paths:
+      - 'tool/gui_rs/**'
+      - '.github/workflows/gui_rs_ci.yml'
+      - 'assets/courses/nouveau-turkish/**'
+      - 'tool/course_cli.py'
+      - 'tool/course_pedagogy.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  clippy:
+    name: Clippy (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: tool/gui_rs
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tool/gui_rs
+          key: clippy
+          cache-on-failure: true
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy lint gate
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: tool/gui_rs
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tool/gui_rs
+          key: test
+          cache-on-failure: true
+
+      - name: Configure git identity for workspace tests
+        run: |
+          git config --global user.name "turna-ci"
+          git config --global user.email "ci@turna.invalid"
+
+      - name: Run full workspace tests with timing
+        shell: bash
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          cargo test --locked --workspace
+          end=$(date +%s)
+          printf '{"suite":"rust-gui-%s","seconds":%d}\n' "${{ matrix.os }}" "$((end-start))" > test-timing-rust.json
+          echo "### Rust workspace tests (${{ matrix.os }}): $((end-start))s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Rust test timing artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-timing-rust-${{ matrix.os }}
+          path: test-timing-rust.json
+          retention-days: 14
+
+  perf-gate:
+    name: Headless Perf Gate (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: tool/gui_rs
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tool/gui_rs
+          key: perf
+          cache-on-failure: true
+
+      - name: Run headless frame budget gate
+        run: cargo test --locked --release -p turna-gui perf_gate -- --ignored --nocapture
+
+  release-smoke:
+    name: Release Build (windows-latest)
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: tool/gui_rs
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tool/gui_rs
+          key: release
+          cache-on-failure: true
+
+      - name: Build single-file release executable
+        run: cargo build --locked --release -p turna-gui

@@ -111,9 +111,7 @@ def decrypt_collection(collection_path: Path, key: bytes, iv: bytes) -> dict:
             segments_ok += ok
             segments_failed += failed
             if new_flds != flds:
-                conn.execute(
-                    "UPDATE notes SET flds = ? WHERE id = ?", (new_flds, note_id)
-                )
+                conn.execute("UPDATE notes SET flds = ? WHERE id = ?", (new_flds, note_id))
                 notes_changed += 1
         conn.commit()
         return {
@@ -129,9 +127,10 @@ def decrypt_collection(collection_path: Path, key: bytes, iv: bytes) -> dict:
 def repack_with_collection(
     src_apkg: Path, dst_apkg: Path, collection_name: str, collection_path: Path
 ) -> None:
-    with zipfile.ZipFile(src_apkg) as zin, zipfile.ZipFile(
-        dst_apkg, "w", zipfile.ZIP_DEFLATED
-    ) as zout:
+    with (
+        zipfile.ZipFile(src_apkg) as zin,
+        zipfile.ZipFile(dst_apkg, "w", zipfile.ZIP_DEFLATED) as zout,
+    ):
         for item in zin.infolist():
             if item.filename == collection_name:
                 zout.writestr(item, collection_path.read_bytes())
@@ -140,9 +139,7 @@ def repack_with_collection(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Decrypt ≯#...#≮ segments in .apkg note fields."
-    )
+    parser = argparse.ArgumentParser(description="Decrypt ≯#...#≮ segments in .apkg note fields.")
     parser.add_argument("input", nargs="?", type=Path, help="input .apkg")
     parser.add_argument("-o", "--output", type=Path, help="output .apkg")
     parser.add_argument(
@@ -182,9 +179,7 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
-        collection_name = next(
-            (n for n in COLLECTION_NAMES if n in names), None
-        )
+        collection_name = next((n for n in COLLECTION_NAMES if n in names), None)
         if collection_name is None:
             print(
                 "error: no collection.anki2/anki21 found in package",
@@ -198,16 +193,12 @@ def main() -> int:
             tmp_collection.write_bytes(zf.read(collection_name))
 
         stats = decrypt_collection(tmp_collection, key_bytes, iv_bytes)
-        repack_with_collection(
-            args.input, args.output, collection_name, tmp_collection
-        )
+        repack_with_collection(args.input, args.output, collection_name, tmp_collection)
 
     print(
         "done: {notes_changed}/{notes_scanned} notes updated, "
         "{segments_decrypted} segments decrypted, "
-        "{segments_failed} failed (left as-is) -> {out}".format(
-            out=args.output, **stats
-        )
+        "{segments_failed} failed (left as-is) -> {out}".format(out=args.output, **stats)
     )
     return 0 if stats["segments_failed"] == 0 else 2
 

@@ -7,8 +7,8 @@ import 'package:turna/application/ai/ai_json_text.dart';
 /// Deterministic, network-free JSON recovery and structural self-healing for
 /// AI-generated course outlines and lessons.
 ///
-/// Mirrors and extends `tool/gui/src/backend/ai/resource_fix.py` and the
-/// rule-based pre-fix pass in `tool/gui/src/backend/ai_pipeline.py`: fixing
+/// Mirrors and extends `the retired Python editor` and the
+/// rule-based pre-fix pass in `the retired Python editor`: fixing
 /// common LLM formatting slips deterministically before running the validator
 /// prevents wasted repair calls and eliminates structural mismatches between
 /// templates (`intro`/`practice` → `subLessons`, `mastery` → single `stage`,
