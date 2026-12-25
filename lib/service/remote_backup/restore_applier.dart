@@ -260,6 +260,7 @@ class RestoreApplier {
         _stagedFile(RestoreStagingLayout.mediaManifestEntry)
             .readAsStringSync());
     final mediaDir = RestoreStagingLayout.media(_appSupport);
+    final canonicalMediaDir = p.canonicalize(mediaDir.path);
     for (final entry in mediaManifest.entries) {
       final logical = entry.key;
       if (logical.contains('..') || p.isAbsolute(logical)) {
@@ -274,9 +275,16 @@ class RestoreApplier {
       } else {
         throw FormatException('未知媒体前缀: $logical');
       }
-      final source = File(p.join(mediaDir.path, entry.value.sha256));
+      final sha = entry.value.sha256;
+      if (!isValidSha256Hex(sha)) {
+        throw FormatException('非法的媒体对象摘要: ${formatSha256Prefix(sha)}');
+      }
+      final source = File(p.join(mediaDir.path, sha));
+      if (!p.isWithin(canonicalMediaDir, p.canonicalize(source.path))) {
+        throw FormatException('非法的媒体对象路径: ${formatSha256Prefix(sha)}');
+      }
       if (!await source.exists()) {
-        throw StateError('媒体对象缺失: ${entry.value.sha256.substring(0, 8)}…');
+        throw StateError('媒体对象缺失: ${formatSha256Prefix(sha)}');
       }
       final target = File(targetPath);
       await target.parent.create(recursive: true);

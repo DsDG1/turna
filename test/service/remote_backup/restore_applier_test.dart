@@ -335,4 +335,49 @@ void main() {
     expect(engine, isNot(contains('sk-planted-by-a-hostile-server')));
     expect((jsonDecode(engine) as Map<String, dynamic>)['apiKey'], '');
   });
+
+  test('tampered media_manifest sha256 cannot read files outside mediaDir',
+      () async {
+    await stageRestore();
+    final secretOutsideMedia = File(p.join(appSupport.path, 'secret.txt'))
+      ..writeAsStringSync('top-secret');
+    final staging = RestoreStagingLayout.root(appSupport);
+    final manifestFile =
+        File(p.join(staging.path, RestoreStagingLayout.mediaManifestEntry));
+
+    for (final badSha in <String>[
+      '../../secret.txt',
+      secretOutsideMedia.path,
+    ]) {
+      manifestFile.writeAsStringSync(jsonEncode(<String, dynamic>{
+        'anki_media/imp1/leaked.txt': <String, dynamic>{
+          'sha256': badSha,
+          'bytes': 10,
+        },
+      }));
+      regenerateSums(
+        staging,
+        await BackupSnapshotService(
+          db: db,
+          packageInfo: PackageInfo(
+            appName: 'turna',
+            packageName: 'me.dsdogs.turna',
+            version: '0.4.0',
+            buildNumber: '42',
+          ),
+          officialProfileRoot: profileRoot,
+          legacyMediaRoot: Directory(p.join(appSupport.path, 'anki_media')),
+        ).build(stagingDir: Directory('${staging.path}.unused')),
+      );
+
+      final outcome = await buildApplier().applyIfPending();
+      expect(outcome, RestoreApplyOutcome.retryScheduled);
+      expect(
+        File(p.join(appDocuments.path, 'anki_media', 'imp1', 'leaked.txt'))
+            .existsSync(),
+        isFalse,
+        reason: 'must never copy a file from outside mediaDir (sha256=$badSha)',
+      );
+    }
+  });
 }
