@@ -9,6 +9,46 @@ const int kRemoteBackupManifestSchema = 1;
 /// Media objects are content-addressed and never garbage-collected (v1).
 const int kRemoteBackupRetention = 5;
 
+final RegExp _validBackupIdPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
+
+/// Returns true when [backupId] is a single safe path segment (alphanumeric
+/// start, no path separators, never `.` or `..`).
+bool isValidBackupId(String backupId) =>
+    _validBackupIdPattern.hasMatch(backupId);
+
+/// Validates [backupId] or throws a [FormatException].
+String validateBackupId(String backupId) {
+  if (!isValidBackupId(backupId)) {
+    throw FormatException('Invalid backupId: $backupId');
+  }
+  return backupId;
+}
+
+/// Returns true when [objectPath] is a safe relative POSIX path with no
+/// leading/trailing slashes, backslashes, or dot-segments (`.` / `..`).
+bool isValidCoreZipObject(String objectPath) {
+  if (objectPath.isEmpty ||
+      objectPath.startsWith('/') ||
+      objectPath.contains('\\') ||
+      objectPath.contains('\x00')) {
+    return false;
+  }
+  for (final segment in objectPath.split('/')) {
+    if (segment.isEmpty || segment == '.' || segment == '..') {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Validates [objectPath] or throws a [FormatException].
+String validateCoreZipObject(String objectPath) {
+  if (!isValidCoreZipObject(objectPath)) {
+    throw FormatException('Invalid coreZipObject: $objectPath');
+  }
+  return objectPath;
+}
+
 class RemoteBackupManifestFutureVersion implements Exception {
   @override
   String toString() => 'Remote manifest uses a newer schema than this app';
@@ -47,11 +87,12 @@ class RemoteBackupManifestEntry {
 
   static RemoteBackupManifestEntry fromJson(Map<String, dynamic> json) =>
       RemoteBackupManifestEntry(
-        backupId: (json['backupId'] as String?) ?? '',
+        backupId: validateBackupId((json['backupId'] as String?) ?? ''),
         createdAtUtc:
             DateTime.tryParse((json['createdAtUtc'] as String?) ?? '') ??
                 DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-        coreZipObject: (json['coreZipObject'] as String?) ?? '',
+        coreZipObject:
+            validateCoreZipObject((json['coreZipObject'] as String?) ?? ''),
         coreZipSha256: (json['coreZipSha256'] as String?) ?? '',
         coreZipBytes: (json['coreZipBytes'] as int?) ?? 0,
         mediaCount: (json['mediaCount'] as int?) ?? 0,
@@ -129,7 +170,7 @@ class RemoteBackupManifest {
     ];
     final seen = <String>{};
     return candidates
-        .where((e) => e.backupId.isNotEmpty && seen.add(e.backupId))
+        .where((e) => isValidBackupId(e.backupId) && seen.add(e.backupId))
         .take(kRemoteBackupRetention)
         .toList();
   }
@@ -160,7 +201,7 @@ class RemoteBackupManifest {
     }
     final historyRaw = json['history'];
     return RemoteBackupManifest(
-      backupId: (json['backupId'] as String?) ?? '',
+      backupId: validateBackupId((json['backupId'] as String?) ?? ''),
       createdAtUtc:
           DateTime.tryParse((json['createdAtUtc'] as String?) ?? '') ??
               DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
@@ -171,7 +212,8 @@ class RemoteBackupManifest {
       platform: (json['platform'] as String?) ?? '',
       driftSchema: (json['driftSchema'] as int?) ?? 0,
       catalogSchema: (json['catalogSchema'] as int?) ?? 0,
-      coreZipObject: (json['coreZipObject'] as String?) ?? '',
+      coreZipObject:
+          validateCoreZipObject((json['coreZipObject'] as String?) ?? ''),
       coreZipSha256: (json['coreZipSha256'] as String?) ?? '',
       coreZipBytes: (json['coreZipBytes'] as int?) ?? 0,
       mediaCount: (json['mediaCount'] as int?) ?? 0,

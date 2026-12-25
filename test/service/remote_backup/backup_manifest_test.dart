@@ -15,7 +15,7 @@ RemoteBackupManifest buildManifest({String backupId = 'bk-1'}) =>
       platform: 'android',
       driftSchema: 18,
       catalogSchema: 8,
-      coreZipObject: '/TurnaBackup/backups/bk-1/core.zip',
+      coreZipObject: 'backups/$backupId/core.zip',
       coreZipSha256: 'deadbeef',
       coreZipBytes: 1234,
       mediaCount: 7,
@@ -54,7 +54,7 @@ void main() {
         RemoteBackupManifestEntry(
           backupId: 'bk-$i',
           createdAtUtc: DateTime.utc(2026, 8, 20),
-          coreZipObject: '/TurnaBackup/backups/bk-$i/core.zip',
+          coreZipObject: 'backups/bk-$i/core.zip',
           coreZipSha256: '$i',
           coreZipBytes: i,
           mediaCount: 0,
@@ -110,6 +110,85 @@ void main() {
     expect(restored.keys, containsAll(manifest.keys));
     expect(restored['anki_media/imp1/a.mp3']?.bytes, 10);
     expect(restored['official/collection.media/b.png']?.sha256, 'bb');
+  });
+
+  group('manifest identifier and path validation', () {
+    test('rejects unsafe backupId values in head and history entries', () {
+      const badIds = <String>[
+        '',
+        '.',
+        '..',
+        '../secret',
+        'bk-1/../other',
+        'bk-1/sub',
+        r'bk-1\sub',
+        '/bk-1',
+        '.hidden',
+      ];
+      for (final badId in badIds) {
+        final headJson = buildManifest().toJson()..['backupId'] = badId;
+        expect(
+          () => RemoteBackupManifest.fromJson(headJson),
+          throwsFormatException,
+          reason: 'head backupId "$badId" must be rejected',
+        );
+
+        final entryJson = buildManifest().toEntry().toJson()
+          ..['backupId'] = badId;
+        expect(
+          () => RemoteBackupManifestEntry.fromJson(entryJson),
+          throwsFormatException,
+          reason: 'entry backupId "$badId" must be rejected',
+        );
+
+        final manifestWithBadHistory = buildManifest().toJson()
+          ..['history'] = [entryJson];
+        expect(
+          () => RemoteBackupManifest.fromJson(manifestWithBadHistory),
+          throwsFormatException,
+          reason: 'history backupId "$badId" must be rejected',
+        );
+      }
+    });
+
+    test('rejects absolute or traversal coreZipObject paths', () {
+      const badPaths = <String>[
+        '',
+        '/TurnaBackup/backups/bk-1/core.zip',
+        '/etc/passwd',
+        '../secret.zip',
+        'backups/../secret.zip',
+        'backups/./bk-1/core.zip',
+        r'backups\..\secret.zip',
+        'backups//bk-1/core.zip',
+        'backups/bk-1/core.zip/',
+      ];
+      for (final badPath in badPaths) {
+        final headJson = buildManifest().toJson()..['coreZipObject'] = badPath;
+        expect(
+          () => RemoteBackupManifest.fromJson(headJson),
+          throwsFormatException,
+          reason: 'head coreZipObject "$badPath" must be rejected',
+        );
+
+        final entryJson = buildManifest().toEntry().toJson()
+          ..['coreZipObject'] = badPath;
+        expect(
+          () => RemoteBackupManifestEntry.fromJson(entryJson),
+          throwsFormatException,
+          reason: 'entry coreZipObject "$badPath" must be rejected',
+        );
+      }
+    });
+
+    test('accepts standard and legacy-compatible backupId formats', () {
+      for (final id in ['bk-1', 'bk-1700000000000-a1b2', 'bk_1.2-rc1']) {
+        final json = buildManifest(backupId: id).toJson();
+        final parsed = RemoteBackupManifest.fromJson(json);
+        expect(parsed.backupId, id);
+        expect(parsed.coreZipObject, 'backups/$id/core.zip');
+      }
+    });
   });
 }
 

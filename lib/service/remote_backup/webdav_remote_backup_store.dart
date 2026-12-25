@@ -23,11 +23,12 @@ class WebDavRemoteBackupStore extends RemoteBackupStore {
   String get _backupsDir => '$_root/backups';
   String get _mediaDir => '$_root/media';
   String get _manifestPath => '$_root/manifest.json';
-  String _backupDir(String backupId) => '$_backupsDir/$backupId';
+  String _backupDir(String backupId) =>
+      '$_backupsDir/${validateBackupId(backupId)}';
 
   /// Path recorded inside manifests, relative to the remote root.
   static String coreZipObjectFor(String backupId) =>
-      'backups/$backupId/core.zip';
+      'backups/${validateBackupId(backupId)}/core.zip';
 
   @override
   Future<void> ensureLayout() async {
@@ -54,8 +55,9 @@ class WebDavRemoteBackupStore extends RemoteBackupStore {
 
   @override
   Future<void> uploadCoreZip(String backupId, File coreZip) async {
-    await _client.mkcolRecursive(_backupDir(backupId));
-    await _client.putFile('${_backupDir(backupId)}/core.zip', coreZip);
+    final dir = _backupDir(backupId);
+    await _client.mkcolRecursive(dir);
+    await _client.putFile('$dir/core.zip', coreZip);
   }
 
   @override
@@ -68,9 +70,12 @@ class WebDavRemoteBackupStore extends RemoteBackupStore {
 
   @override
   Future<void> downloadCoreZip(RemoteBackupManifest manifest, File dest) async {
-    final object = manifest.coreZipObject;
-    final remote =
-        object.startsWith('/') ? object : p.posix.join(_root, object);
+    final object = validateCoreZipObject(manifest.coreZipObject);
+    final normalizedRoot = p.posix.normalize(_root);
+    final remote = p.posix.normalize(p.posix.join(normalizedRoot, object));
+    if (!p.posix.isWithin(normalizedRoot, remote)) {
+      throw FormatException('coreZipObject escapes backup root: $object');
+    }
     await _client.getToFile(remote, dest);
   }
 
@@ -79,6 +84,6 @@ class WebDavRemoteBackupStore extends RemoteBackupStore {
       _client.getToFile('$_mediaDir/$sha256', dest);
 
   @override
-  Future<void> deleteBackup(String backupId) =>
+  Future<void> deleteBackup(String backupId) async =>
       _client.delete(_backupDir(backupId));
 }

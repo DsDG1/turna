@@ -120,6 +120,58 @@ void main() {
     final back = await client.getBytes('/TurnaBackup/manifest.json');
     expect(String.fromCharCodes(back), '{"ok":true}');
   });
+
+  test('rejects dot-segments and backslashes in remote paths', () async {
+    await client.mkcolRecursive('/TurnaBackup');
+    await client.putBytes('/TurnaBackup/keep.txt', utf8Json);
+
+    final dir = await Directory.systemTemp.createTemp('webdav_traversal');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final dest = File('${dir.path}/out.bin');
+
+    const badPaths = <String>[
+      '/TurnaBackup/../secret.txt',
+      '/TurnaBackup/./keep.txt',
+      '/TurnaBackup/..',
+      '..',
+      '.',
+      r'/TurnaBackup\..\secret.txt',
+    ];
+    for (final path in badPaths) {
+      await expectLater(
+        client.getBytes(path),
+        throwsA(isA<WebDavException>()),
+        reason: 'getBytes must reject "$path"',
+      );
+      await expectLater(
+        client.getToFile(path, dest),
+        throwsA(isA<WebDavException>()),
+        reason: 'getToFile must reject "$path"',
+      );
+      await expectLater(
+        client.putBytes(path, utf8Json),
+        throwsA(isA<WebDavException>()),
+        reason: 'putBytes must reject "$path"',
+      );
+      await expectLater(
+        client.delete(path),
+        throwsA(isA<WebDavException>()),
+        reason: 'delete must reject "$path"',
+      );
+      await expectLater(
+        client.mkcolRecursive(path),
+        throwsA(isA<WebDavException>()),
+        reason: 'mkcolRecursive must reject "$path"',
+      );
+      await expectLater(
+        client.move('/TurnaBackup/keep.txt', path),
+        throwsA(isA<WebDavException>()),
+        reason: 'move destination must reject "$path"',
+      );
+    }
+    expect(await client.exists('/TurnaBackup/keep.txt'), isTrue,
+        reason: 'rejected operations must leave server files untouched');
+  });
 }
 
 const utf8Json = [

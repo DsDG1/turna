@@ -89,7 +89,13 @@ class WebDavClient {
 
   Uri _uri(String remotePath) {
     final clean = remotePath.startsWith('/') ? remotePath : '/$remotePath';
-    final encoded = clean.split('/').map(Uri.encodeComponent).join('/');
+    final segments = clean.split('/');
+    for (final segment in segments) {
+      if (segment == '.' || segment == '..' || segment.contains('\\')) {
+        throw WebDavException('不安全的远端路径: $remotePath');
+      }
+    }
+    final encoded = segments.map(Uri.encodeComponent).join('/');
     return _base.replace(path: '${_base.path}$encoded');
   }
 
@@ -171,6 +177,7 @@ class WebDavClient {
   /// Creates every missing path segment. Tolerates collections that already
   /// exist (405) — the common case after the first backup.
   Future<void> mkcolRecursive(String path) async {
+    _uri(path);
     final segments =
         path.split('/').where((segment) => segment.isNotEmpty).toList();
     var built = '';
@@ -197,8 +204,8 @@ class WebDavClient {
     File file, {
     void Function(int sent, int total)? onProgress,
   }) async {
-    final length = await file.length();
     final uri = _uri(path);
+    final length = await file.length();
     final request = http.StreamedRequest('PUT', uri);
     _authorize(request);
     request.contentLength = length;
