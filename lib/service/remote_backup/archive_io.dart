@@ -36,6 +36,115 @@ String archiveFileSha256(String path) {
   return digestSink.digest.toString();
 }
 
+/// Exception thrown when an archive exceeds configured byte or entry-count
+/// extraction limits.
+///
+/// Extends [FormatException] so callers that already catch [FormatException]
+/// treat limit violations as invalid archives, while callers such as
+/// `TurnaMigrationImporter` can map limit violations to a dedicated rejection.
+class ArchiveLimitExceededException extends FormatException {
+  const ArchiveLimitExceededException(super.message);
+}
+
+/// An [OutputStream] wrapper that counts actual bytes written for a single
+/// archive entry and across the entire archive, throwing
+/// [ArchiveLimitExceededException] before writing past [maxEntryBytes] or
+/// [maxTotalBytes].
+class BoundedOutputStream extends OutputStream {
+  BoundedOutputStream(
+    this._inner, {
+    required this.entryName,
+    required this.maxEntryBytes,
+    required this.maxTotalBytes,
+    int priorTotalBytes = 0,
+  })  : _priorTotalBytes = priorTotalBytes,
+        super(byteOrder: _inner.byteOrder);
+
+  final OutputStream _inner;
+  final String entryName;
+  final int maxEntryBytes;
+  final int maxTotalBytes;
+  final int _priorTotalBytes;
+  int _bytesWritten = 0;
+
+  /// Actual number of decompressed bytes written to this stream so far.
+  int get bytesWritten => _bytesWritten;
+
+  void _consume(int count) {
+    if (count <= 0) return;
+    final nextEntryBytes = _bytesWritten + count;
+    if (nextEntryBytes > maxEntryBytes) {
+      throw ArchiveLimitExceededException(
+        '归档条目 "$entryName" 解压后超过单文件上限 ($maxEntryBytes 字节)',
+      );
+    }
+    final nextTotalBytes = _priorTotalBytes + nextEntryBytes;
+    if (nextTotalBytes > maxTotalBytes) {
+      throw ArchiveLimitExceededException('归档解压总大小超过上限 ($maxTotalBytes 字节)');
+    }
+    _bytesWritten = nextEntryBytes;
+  }
+
+  @override
+  ByteOrder get byteOrder => _inner.byteOrder;
+
+  @override
+  set byteOrder(ByteOrder value) => _inner.byteOrder = value;
+
+  @override
+  int get length => _inner.length;
+
+  @override
+  bool get isOpen => _inner.isOpen;
+
+  @override
+  void open() => _inner.open();
+
+  @override
+  Future<void> close() => _inner.close();
+
+  @override
+  void closeSync() => _inner.closeSync();
+
+  @override
+  void clear() => _inner.clear();
+
+  @override
+  void flush() => _inner.flush();
+
+  @override
+  void writeByte(int value) {
+    _consume(1);
+    _inner.writeByte(value);
+  }
+
+  @override
+  void writeBytes(List<int> bytes, {int? length}) {
+    final count = length ?? bytes.length;
+    _consume(count);
+    _inner.writeBytes(bytes, length: count);
+  }
+
+  @override
+  void writeStream(InputStream stream) {
+    const chunkSize = 64 * 1024;
+    while (!stream.isEOS) {
+      final chunk = stream.readBytes(chunkSize).toUint8List();
+      if (chunk.isEmpty) break;
+      writeBytes(chunk);
+    }
+  }
+
+  @override
+  void writeBackReference(int distance, int count) {
+    _consume(count);
+    _inner.writeBackReference(distance, count);
+  }
+
+  @override
+  Uint8List subset(int start, [int? end]) => _inner.subset(start, end);
+}
+
 /// Extracts a ZIP archive into [destDir] by streaming each entry straight to
 /// disk, the same pattern `package:archive`'s own `extractFileToDisk` uses.
 /// Neither the archive bytes nor any entry's content is fully held in memory,
@@ -43,32 +152,78 @@ String archiveFileSha256(String path) {
 ///
 /// [resolveEntryPath] maps an archive entry name to a path relative to
 /// [destDir]; it may throw to abort extraction (unsafe-name rejection).
-/// [onEntry] runs just before an entry is written, receiving the entry's
-/// declared uncompressed size, so callers can enforce size caps before any
-/// data is written to disk.
+/// [maxTotalBytes], [maxEntryBytes], and [maxEntries] bound actual
+/// decompressed bytes written and extracted file count regardless of declared
+/// ZIP header sizes; exceeding any cap throws [ArchiveLimitExceededException]
+/// (a [FormatException]) immediately and removes any files already extracted.
+/// Optional [onEntry] runs just before an entry is written, receiving the
+/// entry's declared uncompressed size for progress reporting.
 Future<void> extractArchiveToDisk(
   String archivePath,
   String destDir, {
   required String Function(String entryName) resolveEntryPath,
-  required void Function(String entryName, int uncompressedSize) onEntry,
+  required int maxTotalBytes,
+  required int maxEntryBytes,
+  required int maxEntries,
+  void Function(String entryName, int uncompressedSize)? onEntry,
 }) async {
+  RangeError.checkNotNegative(maxTotalBytes, 'maxTotalBytes');
+  RangeError.checkNotNegative(maxEntryBytes, 'maxEntryBytes');
+  RangeError.checkNotNegative(maxEntries, 'maxEntries');
+
   final input = InputFileStream(archivePath);
+  final extractedFiles = <String>[];
+  var entryCount = 0;
+  var totalBytesWritten = 0;
   try {
     final archive = ZipDecoder().decodeStream(input);
     for (final entry in archive) {
+      if (entry.isSymbolicLink) {
+        throw FormatException('不安全的归档符号链接: ${entry.name}');
+      }
       if (!entry.isFile) continue;
-      onEntry(entry.name, entry.size);
+      entryCount++;
+      if (entryCount > maxEntries) {
+        throw ArchiveLimitExceededException('归档文件数量超过上限 ($maxEntries)');
+      }
+      onEntry?.call(entry.name, entry.size);
       final outputPath = p.join(destDir, resolveEntryPath(entry.name));
       Directory(p.dirname(outputPath)).createSync(recursive: true);
-      final output = OutputFileStream(outputPath);
+      extractedFiles.add(outputPath);
+      final rawOutput = OutputFileStream(outputPath);
+      final boundedOutput = BoundedOutputStream(
+        rawOutput,
+        entryName: entry.name,
+        maxEntryBytes: maxEntryBytes,
+        maxTotalBytes: maxTotalBytes,
+        priorTotalBytes: totalBytesWritten,
+      );
       try {
-        entry.writeContent(output);
+        entry.writeContent(boundedOutput);
       } finally {
-        await output.close();
+        await rawOutput.close();
       }
+      totalBytesWritten += boundedOutput.bytesWritten;
     }
+  } catch (_) {
+    _cleanupExtractedFiles(extractedFiles);
+    rethrow;
   } finally {
     await input.close();
+  }
+}
+
+/// Best-effort cleanup of files written during an aborted extraction.
+void _cleanupExtractedFiles(List<String> paths) {
+  for (final filePath in paths.reversed) {
+    try {
+      final file = File(filePath);
+      if (file.existsSync()) {
+        file.deleteSync();
+      }
+    } catch (_) {
+      // Best-effort cleanup; never mask the original extraction error.
+    }
   }
 }
 
