@@ -228,7 +228,7 @@ class TurnaMigrationImporter {
             priorTotalBytes: actualUncompressedBytes,
           );
           try {
-            entry.writeContent(boundedOutput);
+            writeArchiveEntryBounded(entry, boundedOutput);
           } finally {
             await rawOutput.close();
           }

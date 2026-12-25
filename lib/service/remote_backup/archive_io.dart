@@ -66,21 +66,37 @@ class BoundedOutputStream extends OutputStream {
   final int maxTotalBytes;
   final int _priorTotalBytes;
   int _bytesWritten = 0;
+  ArchiveLimitExceededException? _limitExceeded;
 
   /// Actual number of decompressed bytes written to this stream so far.
   int get bytesWritten => _bytesWritten;
 
+  /// Non-null once a write attempt has exceeded [maxEntryBytes] or
+  /// [maxTotalBytes]. Callers can inspect this after decompression in case the
+  /// underlying codec swallows `FormatException` subclasses.
+  ArchiveLimitExceededException? get limitExceeded => _limitExceeded;
+
   void _consume(int count) {
+    final existing = _limitExceeded;
+    if (existing != null) {
+      throw existing;
+    }
     if (count <= 0) return;
     final nextEntryBytes = _bytesWritten + count;
     if (nextEntryBytes > maxEntryBytes) {
-      throw ArchiveLimitExceededException(
+      final error = ArchiveLimitExceededException(
         '归档条目 "$entryName" 解压后超过单文件上限 ($maxEntryBytes 字节)',
       );
+      _limitExceeded = error;
+      throw error;
     }
     final nextTotalBytes = _priorTotalBytes + nextEntryBytes;
     if (nextTotalBytes > maxTotalBytes) {
-      throw ArchiveLimitExceededException('归档解压总大小超过上限 ($maxTotalBytes 字节)');
+      final error = ArchiveLimitExceededException(
+        '归档解压总大小超过上限 ($maxTotalBytes 字节)',
+      );
+      _limitExceeded = error;
+      throw error;
     }
     _bytesWritten = nextEntryBytes;
   }
@@ -145,6 +161,38 @@ class BoundedOutputStream extends OutputStream {
   Uint8List subset(int start, [int? end]) => _inner.subset(start, end);
 }
 
+/// Writes [entry] into [output] while guaranteeing that limit violations are
+/// always surfaced as [ArchiveLimitExceededException].
+///
+/// Newer `package:archive` releases (4.4+) wrap ZIP decompression in
+/// `guardDecode`, which swallows `FormatException` subclasses when
+/// `throwOnError` is false and throws `ArchiveLimitException` when decoded
+/// output exceeds a spoofed header size. Checking
+/// [BoundedOutputStream.limitExceeded] and translating `ArchiveLimitException`
+/// keeps limit enforcement consistent across `archive` 4.3+ releases.
+void writeArchiveEntryBounded(ArchiveFile entry, BoundedOutputStream output) {
+  try {
+    entry.writeContent(output);
+  } on ArchiveLimitExceededException {
+    rethrow;
+  } on ArchiveException catch (e) {
+    final exceeded = output.limitExceeded;
+    if (exceeded != null) {
+      throw exceeded;
+    }
+    if (e.runtimeType.toString() == 'ArchiveLimitException') {
+      throw ArchiveLimitExceededException(
+        '归档条目 "${output.entryName}" 实际解压大小超过声明上限: ${e.message}',
+      );
+    }
+    rethrow;
+  }
+  final exceeded = output.limitExceeded;
+  if (exceeded != null) {
+    throw exceeded;
+  }
+}
+
 /// Extracts a ZIP archive into [destDir] by streaming each entry straight to
 /// disk, the same pattern `package:archive`'s own `extractFileToDisk` uses.
 /// Neither the archive bytes nor any entry's content is fully held in memory,
@@ -199,7 +247,7 @@ Future<void> extractArchiveToDisk(
         priorTotalBytes: totalBytesWritten,
       );
       try {
-        entry.writeContent(boundedOutput);
+        writeArchiveEntryBounded(entry, boundedOutput);
       } finally {
         await rawOutput.close();
       }
