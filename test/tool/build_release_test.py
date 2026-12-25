@@ -166,9 +166,41 @@ class BuildReleaseTests(unittest.TestCase):
         self.assertEqual(src.name, "content_inventory_current.md")
 
     def test_validate_version_rejects_bad_characters(self) -> None:
-        for bad in ["", "a/b", "a\\b"]:
-            with self.assertRaises(SystemExit):
-                build_release.validate_version(bad)
+        bad_versions = [
+            "",
+            "a/b",
+            "a\\b",
+            "0.9.1$(touch canary)",
+            "0.9.1`id`",
+            '0.9.1" ; id',
+            "0.9.1'id'",
+            "0.9.1|id",
+            "0.9.1&id",
+            "0.9.1 2",
+            "0.9.1\ninjected=1",
+            "0.9.1\n",
+            "0.9.1\r\ninjected=1",
+            "-0.9.1",
+            ".0.9.1",
+            "0.9.1..2",
+        ]
+        for bad in bad_versions:
+            with self.subTest(version=bad):
+                with self.assertRaises(SystemExit):
+                    build_release.validate_version(bad)
+
+    def test_validate_version_accepts_valid_strings(self) -> None:
+        valid_versions = [
+            "0.9.1",
+            "0.8.0-future4",
+            "0.8.0+4",
+            "0.9.1+1-dist.42",
+            "0.9.1+4-dist.12",
+            "ci-smoke",
+        ]
+        for valid in valid_versions:
+            with self.subTest(version=valid):
+                self.assertEqual(build_release.validate_version(valid), valid)
 
 
 if __name__ == "__main__":

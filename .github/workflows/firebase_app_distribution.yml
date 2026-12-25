@@ -224,18 +224,21 @@ jobs:
           bash native/turna_anki_core/build-android/build.sh
 
       - name: Build release APK
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           sed -i '/^org\.gradle\.java\.home=/d' android/gradle.properties
           python3 tool/build_release.py \
-            --version "${{ steps.meta.outputs.version }}" \
+            --version "${VERSION}" \
             --skip-web \
             --skip-aab \
             --skip-content-validation
 
       - name: Generate APK SHA-256 checksum
+        env:
+          APK_PATH: ${{ steps.meta.outputs.apk_path }}
         run: |
           set -euo pipefail
-          APK_PATH="${{ steps.meta.outputs.apk_path }}"
           APK_DIR="$(dirname "${APK_PATH}")"
           APK_FILE="$(basename "${APK_PATH}")"
           (cd "${APK_DIR}" && sha256sum "${APK_FILE}" > "${APK_FILE}.sha256")
