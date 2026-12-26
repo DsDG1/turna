@@ -50,7 +50,7 @@ jobs:
         working-directory: tool/gui_rs
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux system libraries
         if: runner.os == 'Linux'
@@ -87,7 +87,7 @@ jobs:
         working-directory: tool/gui_rs
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux system libraries
         if: runner.os == 'Linux'
@@ -119,7 +119,7 @@ jobs:
           echo "### Rust workspace tests (${{ matrix.os }}): $((end-start))s" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Rust test timing artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-timing-rust-${{ matrix.os }}
           path: test-timing-rust.json
@@ -134,7 +134,7 @@ jobs:
         working-directory: tool/gui_rs
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux system libraries
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
@@ -162,7 +162,7 @@ jobs:
         working-directory: tool/gui_rs
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable

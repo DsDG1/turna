@@ -120,7 +120,7 @@ jobs:
           echo "### Root Python tests: $((end-start))s" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Python coverage and timing artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: python-quality-artifacts
           path: |
@@ -161,7 +161,7 @@ jobs:
           echo "### OpenWiki tests: $((end-start))s" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload OpenWiki test timing
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-timing-openwiki
           path: test-timing-openwiki.json
