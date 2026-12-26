@@ -47,10 +47,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -129,7 +129,7 @@ jobs:
           EOF
 
       - name: Upload coverage and timing artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: flutter-coverage-and-timing
           path: |
@@ -140,7 +140,7 @@ jobs:
       - name: Set up JDK 17
         # Match firebase_app_distribution.yml: ubuntu-latest defaults to JDK 25
         # (class file major version 69), which Gradle 8.14 rejects.
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -163,10 +163,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -192,7 +192,7 @@ jobs:
           echo "### Root Python tests: $((end-start))s" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Python coverage and timing artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: python-coverage-and-timing
           path: |
